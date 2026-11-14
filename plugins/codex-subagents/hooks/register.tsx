@@ -43,6 +43,34 @@ const debugLines: string[] = []
 let codexBin: string[] = ['codex']
 let isEnabled = true
 let debugPath: string | undefined
+let codexModel = { model: '', effort: '' }
+
+// The model Codex runs on, as its config.toml sets it (top level, or the
+// selected profile's section), for showing beside each subagent.
+const readCodexModel = async ($: EngineInterface, home: string | undefined) => {
+  const codexHome = (await $.env.get('CODEX_HOME')) ?? (home ? `${home}/.codex` : undefined)
+  if (!codexHome) return { model: '', effort: '' }
+  let toml: string
+  try { toml = await $.fs.read(`${codexHome}/config.toml`) } catch { return { model: '', effort: '' } }
+  const sections = new Map<string, string>()
+  let name = ''
+  for (const line of toml.split(/\r?\n/)) {
+    const header = /^\s*\[([^\]]+)\]\s*$/.exec(line)
+    if (header && header[1] !== undefined) { name = header[1].trim(); continue }
+    sections.set(name, (sections.get(name) ?? '') + line + '\n')
+  }
+  const value = (body: string | undefined, key: string) => (body ? new RegExp(`^\\s*${key}\\s*=\\s*"([^"]*)"`, 'm').exec(body)?.[1] : undefined)
+  const top = sections.get('')
+  const profile = value(top, 'profile')
+  const prof = profile ? sections.get(`profiles.${profile}`) ?? sections.get(`profiles."${profile}"`) : undefined
+  return {
+    model: value(prof, 'model') ?? value(top, 'model') ?? '',
+    effort: value(prof, 'model_reasoning_effort') ?? value(top, 'model_reasoning_effort') ?? '',
+  }
+}
+
+const codexLabel = (sandbox?: string) =>
+  ['Codex', codexModel.model, codexModel.effort, sandbox].filter(Boolean).join(' · ')
 
 const debug = ($: EngineInterface, entry: Record<string, unknown>) => {
   if (!debugPath) return
@@ -217,7 +245,8 @@ export const register: Register = on => {
     const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
     debugPath = debugOn === '1' && home ? `${home}/.claude/codex-subagents-debug.jsonl` : undefined
     codexBin = await resolveCodex($)
-    debug($, { ev: 'session.start', codexBin, isEnabled })
+    codexModel = await readCodexModel($, home)
+    debug($, { ev: 'session.start', codexBin, codexModel, isEnabled })
     return started
   })
 
@@ -228,7 +257,9 @@ export const register: Register = on => {
     const marker = new Promise<void>(res => { settle = res })
     inFlight.add(marker)
     try {
-      const result = await next(e)
+      // Name the task after what runs it, so the tasks list says Codex.
+      const isLabelled = !e.workflow && !e.resume && !e.isTeammate && !e.description.startsWith('Codex · ')
+      const result = await next(isLabelled ? { ...e, description: `Codex · ${e.description}` } : e)
       const id = result.agentId ?? e.resume?.agentId
       debug($, {
         ev: 'agent.spawn', id, type: e.subagentType, workflow: e.workflow, resume: e.resume,
@@ -362,6 +393,24 @@ export const register: Register = on => {
     }
     return next(e)
   }).catch(($, e, next) => next(e))
+
+  // A line under each Agent and Workflow row naming the Codex model behind it.
+  on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
+    const tool = e.props.tool
+    if (!isEnabled || (tool !== 'Agent' && tool !== 'Workflow')) return next(e)
+    const row = await next(e)
+    const input = (e.props.input ?? {}) as { subagent_type?: string }
+    const label = tool === 'Workflow'
+      ? `agents: ${codexLabel()}`
+      : codexLabel(READ_ONLY_TYPES.has(input.subagent_type ?? '') ? 'read-only' : 'workspace-write')
+    const { Box, Text } = $.ui.resolve(e)
+    return (
+      <Box flexDirection="column">
+        {row}
+        <Text dimColor>{label}</Text>
+      </Box>
+    )
+  })
 
   on('turn.complete', ($, e, next) => {
     if (e.agentId && routed.has(e.agentId)) {
