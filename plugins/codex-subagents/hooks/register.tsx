@@ -58,6 +58,17 @@ const readPinned = async ($: EngineInterface) => {
   return { model: model === 'config' ? '' : model, effort: effort === 'config' ? '' : effort }
 }
 
+// How a writing subagent is confined. `bypass` (the default) runs Codex with
+// --dangerously-bypass-approvals-and-sandbox: on Windows its workspace-write
+// sandbox grants write through ACLs on the workspace root, which a git
+// worktree outside the project, or one moved into it, does not carry.
+// CODEX_SUBAGENTS_SANDBOX=workspace-write keeps the sandbox. Read-only
+// agents (Explore, Plan, plan mode) always run in the read-only sandbox.
+let writeMode: 'bypass' | 'workspace-write' = 'bypass'
+
+const sandboxOf = (isReadOnly: boolean) =>
+  isReadOnly ? 'read-only' : writeMode === 'bypass' ? 'full access' : 'workspace-write'
+
 // The model Codex runs on, as its config.toml sets it (top level, or the
 // selected profile's section), for showing beside each subagent.
 const readCodexModel = async ($: EngineInterface, home: string | undefined) => {
@@ -144,13 +155,16 @@ type CodexRun = {
 }
 
 async function runCodex($: EngineInterface, r: Routed, text: string, signal: AbortSignal): Promise<CodexRun> {
+  const isBypass = !r.isReadOnly && writeMode === 'bypass'
   const sandbox = r.isReadOnly ? 'read-only' : 'workspace-write'
-  const common = ['--json', '--skip-git-repo-check', '-c', `sandbox_mode="${sandbox}"`, '-c', 'approval_policy="never"']
+  const common = ['--json', '--skip-git-repo-check']
+  if (isBypass) common.push('--dangerously-bypass-approvals-and-sandbox')
+  else common.push('-c', `sandbox_mode="${sandbox}"`, '-c', 'approval_policy="never"')
   if (pinned.model) common.push('-m', pinned.model)
   if (pinned.effort) common.push('-c', `model_reasoning_effort="${pinned.effort}"`)
   const argv = r.threadId
     ? [...codexBin, 'exec', 'resume', ...common, r.threadId, '-']
-    : [...codexBin, 'exec', ...common, '-s', sandbox, '-C', r.cwd, '-']
+    : [...codexBin, 'exec', ...common, ...(isBypass ? [] : ['-s', sandbox]), '-C', r.cwd, '-']
   const input = r.threadId ? text : wrapPrompt(r, text)
   debug($, { ev: 'codex.start', resume: r.threadId, input: clip(input) })
 
@@ -252,6 +266,20 @@ async function lastUserText($: EngineInterface, agentId: string): Promise<string
   return (last.content as ApiBlock[]).filter(b => b.type === 'text').map(b => b.text ?? '').join('\n')
 }
 
+// The git worktree the engine made for an Agent call with isolation: "worktree".
+// agent.spawn does not carry it; the agent's environment block does.
+async function worktreeOf($: EngineInterface, agentId: string): Promise<string | undefined> {
+  const msgs = await apiMessages($, agentId)
+  if (!msgs) return undefined
+  for (const m of msgs) {
+    const text = typeof m.content === 'string' ? m.content
+      : Array.isArray(m.content) ? (m.content as ApiBlock[]).map(b => b.text ?? '').join('\n') : ''
+    const found = /Primary working directory: ([^\r\n]+)\r?\n\s*- This is a git worktree/.exec(text)
+    if (found && found[1] !== undefined) return found[1].trim()
+  }
+  return undefined
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
@@ -261,6 +289,7 @@ export const register: Register = on => {
     debugPath = debugOn === '1' && home ? `${home}/.claude/codex-subagents-debug.jsonl` : undefined
     codexBin = await resolveCodex($)
     pinned = await readPinned($)
+    writeMode = (await $.env.get('CODEX_SUBAGENTS_SANDBOX'))?.trim() === 'workspace-write' ? 'workspace-write' : 'bypass'
     const fromConfig = await readCodexModel($, home)
     codexModel = { model: pinned.model || fromConfig.model, effort: pinned.effort || fromConfig.effort }
     debug($, { ev: 'session.start', codexBin, codexModel, isEnabled })
@@ -337,6 +366,11 @@ export const register: Register = on => {
     if (e.index === 0) {
       // A new turn: the spawn's task, or the message that woke the agent.
       r.pending = undefined
+      if (!r.threadId && !r.isWorkflow) {
+        const worktree = await worktreeOf($, id)
+        if (worktree) r.cwd = worktree
+        debug($, { ev: 'workdir', cwd: r.cwd, worktree })
+      }
       const woke = turnText.get(e.turnId)
       plan = deliver(await codex(r.threadId && woke ? woke : r.prompt))
     } else if (r.pending) {
@@ -419,7 +453,7 @@ export const register: Register = on => {
     const input = (e.props.input ?? {}) as { subagent_type?: string }
     const label = tool === 'Workflow'
       ? `agents: ${codexLabel()}`
-      : codexLabel(READ_ONLY_TYPES.has(input.subagent_type ?? '') ? 'read-only' : 'workspace-write')
+      : codexLabel(sandboxOf(READ_ONLY_TYPES.has(input.subagent_type ?? '')))
     const { Box, Text } = $.ui.resolve(e)
     return (
       <Box flexDirection="column">
