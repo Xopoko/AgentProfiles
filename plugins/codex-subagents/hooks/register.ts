@@ -1,0 +1,373 @@
+import type { Register, EngineInterface } from 'claude-code'
+
+// codex-subagents: every subagent the engine spawns (Agent tool, teammates,
+// Dynamic Workflow agent() calls) gets its model requests answered by the
+// Codex CLI instead of a Claude model. The main loop and the engine's own
+// forks (compaction, memory) are left alone.
+//
+// The engine expects some agents to hand their result over through a tool:
+// SubagentHandback({ message }) for an Agent-tool subagent in the desktop app,
+// StructuredOutput(<json>) for a workflow agent() with a schema. The mod makes
+// those calls itself with what Codex returned; a schema rejection goes back
+// to the same Codex thread to be fixed.
+
+type DeliveryTool = 'SubagentHandback' | 'StructuredOutput'
+type Outcome = { isError: boolean; text: string }
+
+type Routed = {
+  agentType: string
+  isReadOnly: boolean
+  isWorkflow: boolean
+  cwd: string
+  threadId?: string
+  prompt: string
+  lastAnswer: string
+  pending?: { tool: DeliveryTool; id: string; attempts: number }
+  noTool: Set<DeliveryTool>
+}
+
+type Plan =
+  | { kind: 'text'; answer: string }
+  | { kind: 'tool'; tool: DeliveryTool; input: unknown; attempts: number }
+
+const READ_ONLY_TYPES = new Set(['Explore', 'Plan', 'claude-code-guide'])
+const DEBUG_LIMIT = 400
+const TOOL_ID_PREFIX = 'toolu_codex_'
+
+const routed = new Map<string, Routed>()
+const turnText = new Map<string, string>()
+const inFlight = new Set<Promise<unknown>>()
+const outcomes = new Map<string, Outcome>()
+const debugLines: string[] = []
+
+let codexBin: string[] = ['codex']
+let isEnabled = true
+let debugPath: string | undefined
+
+const debug = ($: EngineInterface, entry: Record<string, unknown>) => {
+  if (!debugPath) return
+  debugLines.push(JSON.stringify({ t: new Date().toISOString(), ...entry }))
+  if (debugLines.length > DEBUG_LIMIT) debugLines.splice(0, debugLines.length - DEBUG_LIMIT)
+  void $.fs.write(debugPath, debugLines.join('\n') + '\n').catch(() => {})
+}
+
+const clip = (s: unknown, n = 400) => {
+  const text = typeof s === 'string' ? s : JSON.stringify(s)
+  return text === undefined ? undefined : text.length > n ? text.slice(0, n) + '…' : text
+}
+
+const resolveCodex = async ($: EngineInterface): Promise<string[]> => {
+  const override = await $.env.get('CODEX_SUBAGENTS_BIN')
+  if (override) return [override]
+  if ((await $.env.get('OS')) !== 'Windows_NT') return ['codex']
+  // On Windows the npm shim (codex.cmd) cannot be started without a shell:
+  // find the native codex.exe the npm package ships.
+  try {
+    const where = await $.process.run(['where.exe', 'codex'], { timeoutMs: 10000 })
+    for (const line of where.stdout.split(/\r?\n/)) {
+      const p = line.trim()
+      if (!p) continue
+      if (p.toLowerCase().endsWith('.exe')) return [p]
+      const dir = p.replace(/[\\/][^\\/]+$/, '')
+      for (const [pkg, arch] of [['codex-win32-x64', 'x86_64-pc-windows-msvc'], ['codex-win32-arm64', 'aarch64-pc-windows-msvc']]) {
+        const exe = `${dir}\\node_modules\\@openai\\codex\\node_modules\\@openai\\${pkg}\\vendor\\${arch}\\bin\\codex.exe`
+        if (await $.fs.exists(exe)) return [exe]
+      }
+    }
+  } catch {}
+  return ['codex.exe']
+}
+
+const wrapPrompt = (r: Routed, task: string) => {
+  const lines = [
+    `You are running as a delegated subagent (role: ${r.agentType}) for an orchestrating agent.`,
+    'Work autonomously in the current working directory. Do not ask questions; if you are blocked, say why in your final message.',
+  ]
+  if (r.isReadOnly) lines.push('This is a read-only task: investigate and report, do not modify any files.')
+  if (r.isWorkflow) {
+    lines.push('Your final message is returned verbatim to a script as the return value: return exactly the data asked for, in the form the task asks for, with no preamble. When the task names fields or asks for JSON or structured data, reply with a single JSON object and nothing else.')
+  } else {
+    lines.push('Your final message is returned verbatim to the orchestrator as your result: make it a complete, self-contained report (what you found or did, files changed, checks run and their results, anything unresolved).')
+  }
+  return `${lines.join('\n')}\n\nTASK:\n${task}`
+}
+
+type CodexRun = {
+  answer: string
+  threadId?: string
+  files: string[]
+  commands: number
+  errors: string[]
+  exitCode: number | null
+  stderrTail: string
+}
+
+async function runCodex($: EngineInterface, r: Routed, text: string, signal: AbortSignal): Promise<CodexRun> {
+  const sandbox = r.isReadOnly ? 'read-only' : 'workspace-write'
+  const common = ['--json', '--skip-git-repo-check', '-c', `sandbox_mode="${sandbox}"`, '-c', 'approval_policy="never"']
+  const argv = r.threadId
+    ? [...codexBin, 'exec', 'resume', ...common, r.threadId, '-']
+    : [...codexBin, 'exec', ...common, '-s', sandbox, '-C', r.cwd, '-']
+  const input = r.threadId ? text : wrapPrompt(r, text)
+  debug($, { ev: 'codex.start', resume: r.threadId, input: clip(input) })
+
+  const run: CodexRun = { answer: '', files: [], commands: 0, errors: [], exitCode: null, stderrTail: '' }
+  let buffer = ''
+  const handleLine = (line: string) => {
+    if (!line.trim()) return
+    let ev: any
+    try { ev = JSON.parse(line) } catch { return }
+    if (ev.type === 'thread.started' && typeof ev.thread_id === 'string') {
+      run.threadId = ev.thread_id
+      r.threadId = ev.thread_id
+    } else if (ev.type === 'item.completed' && ev.item) {
+      const item = ev.item
+      if (item.type === 'agent_message' && typeof item.text === 'string') run.answer = item.text
+      else if (item.type === 'command_execution') run.commands++
+      else if (item.type === 'file_change' && Array.isArray(item.changes)) {
+        for (const c of item.changes) if (c && typeof c.path === 'string' && !run.files.includes(c.path)) run.files.push(c.path)
+      } else if (item.type === 'error' && typeof item.message === 'string' && !item.message.startsWith('Under-development features')) {
+        run.errors.push(item.message)
+      }
+    } else if ((ev.type === 'turn.failed' || ev.type === 'error') && (ev.error?.message || ev.message)) {
+      run.errors.push(String(ev.error?.message ?? ev.message))
+    }
+  }
+
+  const stream = $.process.spawn({ argv, cwd: r.cwd, input })
+  for await (const chunk of stream) {
+    if (signal.aborted) break
+    if (chunk.stream === 'stderr') {
+      run.stderrTail = (run.stderrTail + chunk.text).slice(-2000)
+      continue
+    }
+    buffer += chunk.text
+    const parts = buffer.split('\n')
+    buffer = parts.pop() ?? ''
+    for (const line of parts) handleLine(line)
+  }
+  handleLine(buffer)
+  const ended = await stream.result.catch(() => null)
+  run.exitCode = ended ? ended.code : null
+  debug($, { ev: 'codex.end', threadId: run.threadId, exit: run.exitCode, answer: clip(run.answer), errors: run.errors, stderr: clip(run.stderrTail) })
+  return run
+}
+
+const formatAnswer = (r: Routed, run: CodexRun) => {
+  if (!run.answer) {
+    const why = [...run.errors, run.stderrTail.trim()].filter(Boolean).join('\n') || `codex exited with code ${run.exitCode}`
+    return `Codex subagent failed to produce an answer.\n${why}`
+  }
+  if (r.isWorkflow) return run.answer
+  const meta = [`codex thread ${run.threadId ?? '?'}`, `${run.commands} commands`]
+  if (run.files.length) meta.push(`files changed: ${run.files.join(', ')}`)
+  return `${run.answer}\n\n[${meta.join('; ')}]`
+}
+
+function parseJson(text: string): unknown {
+  let t = text.trim()
+  const fence = /^```(?:json)?\s*([\s\S]*?)\s*```$/.exec(t)
+  if (fence && fence[1] !== undefined) t = fence[1].trim()
+  if (!t.startsWith('{')) return undefined
+  try {
+    const v = JSON.parse(t)
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : undefined
+  } catch {
+    return undefined
+  }
+}
+
+type ApiBlock = { type: string; text?: string; tool_use_id?: string; content?: unknown; is_error?: boolean }
+
+async function apiMessages($: EngineInterface, agentId: string) {
+  const msgs = await $.session.messages({ agentId, as: 'api' })
+  return Array.isArray(msgs) ? msgs : undefined
+}
+
+async function readToolResult($: EngineInterface, agentId: string, toolUseId: string): Promise<Outcome | undefined> {
+  const msgs = await apiMessages($, agentId)
+  if (!msgs) return undefined
+  for (const m of [...msgs].reverse()) {
+    if (!Array.isArray(m.content)) continue
+    for (const b of m.content as ApiBlock[]) {
+      if (b.type === 'tool_result' && b.tool_use_id === toolUseId) {
+        const text = typeof b.content === 'string' ? b.content
+          : Array.isArray(b.content) ? (b.content as ApiBlock[]).map(c => c.text ?? '').join('\n') : ''
+        return { isError: b.is_error === true, text }
+      }
+    }
+  }
+  return undefined
+}
+
+async function lastUserText($: EngineInterface, agentId: string): Promise<string | undefined> {
+  const msgs = await apiMessages($, agentId)
+  if (!msgs) return undefined
+  const last = [...msgs].reverse().find(m => m.role === 'user')
+  if (!last) return undefined
+  if (typeof last.content === 'string') return last.content
+  return (last.content as ApiBlock[]).filter(b => b.type === 'text').map(b => b.text ?? '').join('\n')
+}
+
+export const register: Register = on => {
+  on('session.start', async ($, e, next) => {
+    const started = await next(e)
+    isEnabled = (await $.env.get('CODEX_SUBAGENTS')) !== 'off'
+    const debugOn = await $.env.get('CODEX_SUBAGENTS_DEBUG')
+    const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
+    debugPath = debugOn === '1' && home ? `${home}/.claude/codex-subagents-debug.jsonl` : undefined
+    codexBin = await resolveCodex($)
+    debug($, { ev: 'session.start', codexBin, isEnabled })
+    return started
+  })
+
+  // Record every real subagent spawn so its steps can be routed to Codex.
+  on('agent.spawn', async ($, e, next) => {
+    if (!isEnabled) return next(e)
+    let settle!: () => void
+    const marker = new Promise<void>(res => { settle = res })
+    inFlight.add(marker)
+    try {
+      const result = await next(e)
+      const id = result.agentId ?? e.resume?.agentId
+      debug($, {
+        ev: 'agent.spawn', id, type: e.subagentType, workflow: e.workflow, resume: e.resume,
+        fork: e.fork, teammate: e.isTeammate, cwd: e.cwd, mode: e.permissionMode, prompt: clip(e.prompt, 200), deny: result.deny,
+      })
+      if (id && !result.deny && !routed.has(id)) {
+        routed.set(id, {
+          agentType: e.workflow ? 'workflow-agent' : e.subagentType,
+          isReadOnly: READ_ONLY_TYPES.has(e.subagentType) || e.permissionMode === 'plan',
+          isWorkflow: e.workflow !== undefined,
+          cwd: e.cwd ?? (await $.session.cwd()),
+          prompt: e.prompt,
+          lastAnswer: '',
+          noTool: new Set(),
+        })
+      }
+      return result
+    } finally {
+      inFlight.delete(marker)
+      settle()
+    }
+  }).catch(($, e, next) => next(e))
+
+  on('turn.start', ($, e, next) => {
+    if (e.agentId) {
+      turnText.set(e.turnId, e.text)
+      debug($, { ev: 'turn.start', agentId: e.agentId, turnId: e.turnId, text: clip(e.text, 200) })
+    }
+    return next(e)
+  })
+
+  on('turn.step', async function* ($, e, next) {
+    const id = e.agentId
+    if (!id || !isEnabled) return yield* next(e)
+    if (!routed.has(id) && inFlight.size) await Promise.all([...inFlight])
+    const r = routed.get(id)
+    if (!r) {
+      debug($, { ev: 'turn.step.passthrough', agentId: id, index: e.index })
+      return yield* next(e)
+    }
+    debug($, { ev: 'turn.step', agentId: id, index: e.index, turnId: e.turnId, pending: r.pending })
+
+    const codex = async (task: string) => formatAnswer(r, await runCodex($, r, task, next.signal))
+    const text = (answer: string): Plan => ({ kind: 'text', answer })
+    const call = (tool: DeliveryTool, input: unknown, attempts = 1): Plan => ({ kind: 'tool', tool, input, attempts })
+
+    // How the result reaches the engine: by the tool it expects, else as text.
+    const deliver = (answer: string): Plan => {
+      r.lastAnswer = answer
+      if (r.isWorkflow) {
+        const json = parseJson(answer)
+        return json !== undefined && !r.noTool.has('StructuredOutput') ? call('StructuredOutput', json) : text(answer)
+      }
+      return r.noTool.has('SubagentHandback') ? text(answer) : call('SubagentHandback', { message: answer })
+    }
+
+    let plan: Plan
+    if (e.index === 0) {
+      // A new turn: the spawn's task, or the message that woke the agent.
+      r.pending = undefined
+      const woke = turnText.get(e.turnId)
+      plan = deliver(await codex(r.threadId && woke ? woke : r.prompt))
+    } else if (r.pending) {
+      // The step after one of our delivery calls: how did it go?
+      const p = r.pending
+      r.pending = undefined
+      const outcome = outcomes.get(p.id) ?? (await readToolResult($, id, p.id))
+      debug($, { ev: 'tool.outcome', tool: p.tool, outcome: outcome && { ...outcome, text: clip(outcome.text, 800) } })
+      if (outcome && !outcome.isError) {
+        plan = text(r.lastAnswer)
+      } else if (!outcome || /no such tool|not available|unknown tool/i.test(outcome.text)) {
+        r.noTool.add(p.tool)
+        plan = text(r.lastAnswer)
+      } else if (p.tool === 'StructuredOutput' && p.attempts < 3) {
+        const fixed = await codex(`Your JSON was rejected by the output schema validator:\n${outcome.text}\n\nReply with the corrected JSON object only, keeping the same data.`)
+        r.lastAnswer = fixed
+        const json = parseJson(fixed)
+        plan = json !== undefined ? call('StructuredOutput', json, p.attempts + 1) : text(fixed)
+      } else {
+        plan = text(r.lastAnswer)
+      }
+    } else {
+      // The engine appended a message of its own, such as a nudge to deliver.
+      const nudge = await lastUserText($, id)
+      debug($, { ev: 'nudge', text: clip(nudge, 300) })
+      if (nudge === undefined || /StructuredOutput/.test(nudge)) {
+        r.noTool.delete('StructuredOutput')
+        let json = parseJson(r.lastAnswer)
+        if (json === undefined) {
+          r.lastAnswer = await codex('Return the result of your work as a single JSON object only, nothing else.')
+          json = parseJson(r.lastAnswer)
+        }
+        plan = json !== undefined ? call('StructuredOutput', json) : text(r.lastAnswer)
+      } else if (/SubagentHandback/.test(nudge)) {
+        r.noTool.delete('SubagentHandback')
+        plan = call('SubagentHandback', { message: r.lastAnswer })
+      } else {
+        plan = deliver(await codex(nudge))
+      }
+    }
+
+    if (plan.kind === 'text') {
+      yield { kind: 'text', index: 0, text: plan.answer }
+      yield { kind: 'stop', stopReason: 'end_turn', usage: null }
+      return { turnId: e.turnId, index: e.index, answer: plan.answer, toolUses: [], stopReason: 'end_turn', usage: null }
+    }
+    const toolUseId = TOOL_ID_PREFIX + crypto.randomUUID().replace(/-/g, '')
+    r.pending = { tool: plan.tool, id: toolUseId, attempts: plan.attempts }
+    debug($, { ev: 'deliver', tool: plan.tool, id: toolUseId, input: clip(plan.input, 300) })
+    yield { kind: 'tool', index: 0, id: toolUseId, name: plan.tool }
+    yield { kind: 'input', index: 0, json: JSON.stringify(plan.input) }
+    yield { kind: 'stop', stopReason: 'tool_use', usage: null }
+    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [{ name: plan.tool, input: plan.input }], stopReason: 'tool_use', usage: null }
+  })
+
+  // Outcomes of the delivery calls this mod made, by tool_use_id.
+  on('tool.call', async ($, e, next) => {
+    if (!e.tool_use_id.startsWith(TOOL_ID_PREFIX)) return next(e)
+    const result = await next(e)
+    const isError = result.deny !== undefined || (result as { isError?: boolean }).isError === true
+    const resultText = result.deny ?? (result as { text?: string }).text ?? clip(result.result, 4000) ?? ''
+    outcomes.set(e.tool_use_id, { isError, text: resultText })
+    debug($, { ev: 'tool.call', tool: e.tool, isError, text: clip(resultText, 1500) })
+    return result
+  }).catch(($, e, next) => next(e))
+
+  on('classic.PostToolUseFailure', ($, e, next) => {
+    if (e.tool_use_id.startsWith(TOOL_ID_PREFIX)) {
+      outcomes.set(e.tool_use_id, { isError: true, text: e.error })
+      debug($, { ev: 'tool.failure', tool: e.tool_name, error: clip(e.error, 1500) })
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  on('turn.complete', ($, e, next) => {
+    if (e.agentId && routed.has(e.agentId)) {
+      debug($, { ev: 'turn.complete', agentId: e.agentId, reason: e.reason, answer: clip(e.answer, 300) })
+      turnText.delete(e.turnId)
+    }
+    return next(e)
+  })
+}
