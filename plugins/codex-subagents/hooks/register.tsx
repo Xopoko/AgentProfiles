@@ -45,6 +45,19 @@ let isEnabled = true
 let debugPath: string | undefined
 let codexModel = { model: '', effort: '' }
 
+// The model subagents run on unless the environment names another:
+// CODEX_SUBAGENTS_MODEL / CODEX_SUBAGENTS_EFFORT, "config" for what Codex's
+// own config.toml says.
+const DEFAULT_MODEL = 'gpt-6.1-sol'
+const DEFAULT_EFFORT = 'high'
+let pinned = { model: DEFAULT_MODEL, effort: DEFAULT_EFFORT }
+
+const readPinned = async ($: EngineInterface) => {
+  const model = (await $.env.get('CODEX_SUBAGENTS_MODEL'))?.trim() || DEFAULT_MODEL
+  const effort = (await $.env.get('CODEX_SUBAGENTS_EFFORT'))?.trim() || DEFAULT_EFFORT
+  return { model: model === 'config' ? '' : model, effort: effort === 'config' ? '' : effort }
+}
+
 // The model Codex runs on, as its config.toml sets it (top level, or the
 // selected profile's section), for showing beside each subagent.
 const readCodexModel = async ($: EngineInterface, home: string | undefined) => {
@@ -133,6 +146,8 @@ type CodexRun = {
 async function runCodex($: EngineInterface, r: Routed, text: string, signal: AbortSignal): Promise<CodexRun> {
   const sandbox = r.isReadOnly ? 'read-only' : 'workspace-write'
   const common = ['--json', '--skip-git-repo-check', '-c', `sandbox_mode="${sandbox}"`, '-c', 'approval_policy="never"']
+  if (pinned.model) common.push('-m', pinned.model)
+  if (pinned.effort) common.push('-c', `model_reasoning_effort="${pinned.effort}"`)
   const argv = r.threadId
     ? [...codexBin, 'exec', 'resume', ...common, r.threadId, '-']
     : [...codexBin, 'exec', ...common, '-s', sandbox, '-C', r.cwd, '-']
@@ -245,7 +260,9 @@ export const register: Register = on => {
     const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
     debugPath = debugOn === '1' && home ? `${home}/.claude/codex-subagents-debug.jsonl` : undefined
     codexBin = await resolveCodex($)
-    codexModel = await readCodexModel($, home)
+    pinned = await readPinned($)
+    const fromConfig = await readCodexModel($, home)
+    codexModel = { model: pinned.model || fromConfig.model, effort: pinned.effort || fromConfig.effort }
     debug($, { ev: 'session.start', codexBin, codexModel, isEnabled })
     return started
   })
