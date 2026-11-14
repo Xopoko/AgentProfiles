@@ -14,6 +14,7 @@ A Claude Code mod that makes every subagent run on the Codex CLI. The main Claud
 - Long runs: the engine stops a subagent whose response stream stays silent for 10 minutes. While Codex works, the mod streams a progress line once a minute, such as `Codex working · 12 min · 34 commands · 3 files · running: pytest -q`. These lines are thinking: shown live, not recorded. So a Codex run may last as long as it needs.
 - Result delivery: the mod itself calls the tool the engine expects. That is `SubagentHandback({message})` for Agent-tool subagents, or `StructuredOutput(<json>)` for workflow agents with a `schema`. When the schema validator rejects the JSON, the error goes back to the same Codex thread, up to 3 attempts.
 - Interface: each Agent-tool subagent's task is named `Codex · <description>`. Each Agent call gets a dim line under its row, such as `Codex · gpt-6.1-sol · high · full access`, and each Workflow call gets `agents: Codex · …`. The line names the model, effort and sandbox the subagents actually run with.
+- Reports on disk: each subagent's task, status (`running`, `completed`, `cut off`, `failed`), working directory, Codex thread id and final report go to `~/.claude/codex-subagents/reports/<agent id>.md`. The agent id is the task id in the engine's notifications. A report survives what the session loses, such as a rewind past the completion notice, or the session ending while Codex runs. A cut-off run says how to continue its thread (`codex exec resume <thread>`).
 
 ## Requirements
 

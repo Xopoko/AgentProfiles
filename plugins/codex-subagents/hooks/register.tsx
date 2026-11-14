@@ -15,6 +15,8 @@ type DeliveryTool = 'SubagentHandback' | 'StructuredOutput'
 type Outcome = { isError: boolean; text: string }
 
 type Routed = {
+  id: string
+  description: string
   agentType: string
   isReadOnly: boolean
   isWorkflow: boolean
@@ -103,6 +105,39 @@ const debug = ($: EngineInterface, entry: Record<string, unknown>) => {
   void $.fs.write(debugPath, debugLines.join('\n') + '\n').catch(() => {})
 }
 
+// Each subagent's report, kept on disk under its agent id (the task id the
+// engine's notifications carry), so it survives what the session loses: a
+// rewind past the notification, or the session ending while Codex runs.
+let reportDir: string | undefined
+
+const saveReport = ($: EngineInterface, r: Routed, status: 'running' | 'completed' | 'cut off' | 'failed', answer = '', files: string[] = []) => {
+  if (!reportDir) return
+  const lines = [
+    `# Codex subagent ${r.id}`,
+    '',
+    `- Task: ${r.description}`,
+    `- Agent type: ${r.agentType}`,
+    `- Status: ${status}`,
+    `- Updated: ${new Date().toISOString()}`,
+    `- Working directory: ${r.cwd}`,
+    `- Codex thread: ${r.threadId ?? 'not started yet'}`,
+  ]
+  if (files.length) lines.push(`- Files changed: ${files.join(', ')}`)
+  if (status === 'running' || status === 'cut off') {
+    lines.push(
+      '',
+      status === 'running'
+        ? 'Still running when this file was written. If the Claude session that ran it has ended, the run was cut off.'
+        : 'The run stopped before Codex finished its turn (the session ended, or the agent was stopped).',
+      'Partial changes are in the working directory, and the Codex',
+      `thread can be continued with \`codex exec resume ${r.threadId ?? '<thread>'}\`.`,
+    )
+  }
+  lines.push('', '## Task', '', r.prompt)
+  if (answer) lines.push('', '## Report', '', answer)
+  void $.fs.write(`${reportDir}/${r.id}.md`, lines.join('\n') + '\n').catch(() => {})
+}
+
 const clip = (s: unknown, n = 400) => {
   const text = typeof s === 'string' ? s : JSON.stringify(s)
   return text === undefined ? undefined : text.length > n ? text.slice(0, n) + '…' : text
@@ -152,12 +187,13 @@ type CodexRun = {
   errors: string[]
   exitCode: number | null
   stderrTail: string
+  isComplete: boolean
 }
 
 const HEARTBEAT_MS = 60_000
 
 // Runs Codex for one message, yielding progress lines while it works.
-async function* runCodex($: EngineInterface, r: Routed, text: string, signal: AbortSignal): AsyncGenerator<string, CodexRun, void> {
+async function* runCodex($: EngineInterface, r: Routed, text: string, signal: AbortSignal, onThread: () => void): AsyncGenerator<string, CodexRun, void> {
   const isBypass = !r.isReadOnly && writeMode === 'bypass'
   const sandbox = r.isReadOnly ? 'read-only' : 'workspace-write'
   const common = ['--json', '--skip-git-repo-check']
@@ -171,7 +207,7 @@ async function* runCodex($: EngineInterface, r: Routed, text: string, signal: Ab
   const input = r.threadId ? text : wrapPrompt(r, text)
   debug($, { ev: 'codex.start', resume: r.threadId, input: clip(input) })
 
-  const run: CodexRun = { answer: '', files: [], commands: 0, errors: [], exitCode: null, stderrTail: '' }
+  const run: CodexRun = { answer: '', files: [], commands: 0, errors: [], exitCode: null, stderrTail: '', isComplete: false }
   const startedAt = Date.now()
   let activity = 'starting'
   const notes: string[] = []
@@ -184,6 +220,7 @@ async function* runCodex($: EngineInterface, r: Routed, text: string, signal: Ab
       run.threadId = ev.thread_id
       r.threadId = ev.thread_id
       notes.push(`Codex thread ${ev.thread_id} started in ${r.cwd}`)
+      onThread()
     } else if (ev.type === 'item.started' && ev.item?.type === 'command_execution' && typeof ev.item.command === 'string') {
       activity = `running: ${clip(ev.item.command.replace(/\s+/g, ' '), 120)}`
     } else if (ev.type === 'item.completed' && ev.item) {
@@ -197,6 +234,8 @@ async function* runCodex($: EngineInterface, r: Routed, text: string, signal: Ab
       } else if (item.type === 'error' && typeof item.message === 'string' && !item.message.startsWith('Under-development features')) {
         run.errors.push(item.message)
       }
+    } else if (ev.type === 'turn.completed') {
+      run.isComplete = true
     } else if ((ev.type === 'turn.failed' || ev.type === 'error') && (ev.error?.message || ev.message)) {
       run.errors.push(String(ev.error?.message ?? ev.message))
     }
@@ -251,6 +290,10 @@ async function* runCodex($: EngineInterface, r: Routed, text: string, signal: Ab
 }
 
 const formatAnswer = (r: Routed, run: CodexRun) => {
+  if (!run.isComplete && run.answer) {
+    return `Codex was cut off before it finished. Its last message:
+${run.answer}`
+  }
   if (!run.answer) {
     const why = [...run.errors, run.stderrTail.trim()].filter(Boolean).join('\n') || `codex exited with code ${run.exitCode}`
     return `Codex subagent failed to produce an answer.\n${why}`
@@ -327,6 +370,7 @@ export const register: Register = on => {
     const debugOn = await $.env.get('CODEX_SUBAGENTS_DEBUG')
     const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
     debugPath = debugOn === '1' && home ? `${home}/.claude/codex-subagents-debug.jsonl` : undefined
+    reportDir = home ? `${home}/.claude/codex-subagents/reports` : undefined
     codexBin = await resolveCodex($)
     pinned = await readPinned($)
     writeMode = (await $.env.get('CODEX_SUBAGENTS_SANDBOX'))?.trim() === 'workspace-write' ? 'workspace-write' : 'bypass'
@@ -353,6 +397,8 @@ export const register: Register = on => {
       })
       if (id && !result.deny && !routed.has(id)) {
         routed.set(id, {
+          id,
+          description: e.description,
           agentType: e.workflow ? 'workflow-agent' : e.subagentType,
           isReadOnly: READ_ONLY_TYPES.has(e.subagentType) || e.permissionMode === 'plan',
           isWorkflow: e.workflow !== undefined,
@@ -392,10 +438,15 @@ export const register: Register = on => {
     // the answer or delivery call follows it as the next block.
     let block = 0
     const codex = async function* (task: string): AsyncGenerator<TurnStepChunk, string, void> {
-      const run = runCodex($, r, task, next.signal)
+      saveReport($, r, 'running')
+      const run = runCodex($, r, task, next.signal, () => saveReport($, r, 'running'))
       while (true) {
         const step = await run.next()
-        if (step.done) return formatAnswer(r, step.value)
+        if (step.done) {
+          const answer = formatAnswer(r, step.value)
+          saveReport($, r, !step.value.isComplete ? 'cut off' : step.value.answer ? 'completed' : 'failed', answer, step.value.files)
+          return answer
+        }
         block = 1
         yield { kind: 'thinking', index: 0, text: `${step.value}\n` }
       }
