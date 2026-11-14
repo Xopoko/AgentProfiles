@@ -15,6 +15,7 @@ A Claude Code mod that makes every subagent run on the Codex CLI. The main Claud
 - Result delivery: the mod itself calls the tool the engine expects. That is `SubagentHandback({message})` for Agent-tool subagents, or `StructuredOutput(<json>)` for workflow agents with a `schema`. When the schema validator rejects the JSON, the error goes back to the same Codex thread, up to 3 attempts.
 - Interface: each Agent-tool subagent's task is named `Codex · <description>`. Each Agent call gets a dim line under its row, such as `Codex · gpt-6.1-sol · high · full access`, and each Workflow call gets `agents: Codex · …`. The line names the model, effort and sandbox the subagents actually run with.
 - Reports on disk: each subagent's task, status (`running`, `completed`, `cut off`, `failed`), working directory, Codex thread id and final report go to `~/.claude/codex-subagents/reports/<agent id>.md`. The agent id is the task id in the engine's notifications. A report survives what the session loses, such as a rewind past the completion notice, or the session ending while Codex runs. A cut-off run says how to continue its thread (`codex exec resume <thread>`).
+- Messages to existing agents: SendMessage to a finished agent continues its Codex thread with full context. A message to a running agent waits until the current Codex run ends. After a session restart or a mod reload, the mod reads the agent's Codex thread back from its report, so the agent still continues where it left off.
 
 ## Requirements
 
@@ -36,5 +37,4 @@ Codex CLI installed and logged in (`codex login`). On Windows the mod finds the 
 - A fork subagent gets only its directive. It does not get the parent conversation, which Codex cannot see.
 - Skills with `context: fork` start without `agent.spawn`, so they stay on Claude.
 - With `isolation: 'worktree'` on a workflow `agent()`, Codex runs in the session's directory, not in a separate worktree.
-- After the mod reloads in the middle of a session, agents that were already running fall back to Claude.
 - A thread keeps its working directory: telling a running agent to move to another folder does not move its Codex thread. Start a new agent instead.

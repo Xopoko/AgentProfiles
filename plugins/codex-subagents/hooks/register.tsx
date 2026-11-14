@@ -40,6 +40,7 @@ const routed = new Map<string, Routed>()
 const turnText = new Map<string, string>()
 const inFlight = new Set<Promise<unknown>>()
 const outcomes = new Map<string, Outcome>()
+const notCodex = new Set<string>()
 const debugLines: string[] = []
 
 let codexBin: string[] = ['codex']
@@ -136,6 +137,32 @@ const saveReport = ($: EngineInterface, r: Routed, status: 'running' | 'complete
   lines.push('', '## Task', '', r.prompt)
   if (answer) lines.push('', '## Report', '', answer)
   void $.fs.write(`${reportDir}/${r.id}.md`, lines.join('\n') + '\n').catch(() => {})
+}
+
+// The routing state saveReport wrote for an agent, read back.
+const restoreFromReport = async ($: EngineInterface, id: string): Promise<Routed | undefined> => {
+  if (!reportDir || !/^[\w-]+$/.test(id)) return undefined
+  let text: string
+  try { text = await $.fs.read(`${reportDir}/${id}.md`) } catch { return undefined }
+  const field = (name: string) => new RegExp(`^- ${name}: (.*)$`, 'm').exec(text)?.[1]?.trim()
+  const thread = field('Codex thread')
+  const cwd = field('Working directory')
+  const agentType = field('Agent type') ?? 'general-purpose'
+  if (!cwd) return undefined
+  const task = /\n## Task\n\n([\s\S]*?)(?:\n\n## Report\n|\n?$)/.exec(text)?.[1] ?? ''
+  debug($, { ev: 'restore', id, thread, cwd })
+  return {
+    id,
+    description: field('Task') ?? '',
+    agentType,
+    isReadOnly: READ_ONLY_TYPES.has(agentType),
+    isWorkflow: agentType === 'workflow-agent',
+    cwd,
+    threadId: thread && /^[0-9a-f-]{16,}$/i.test(thread) ? thread : undefined,
+    prompt: task,
+    lastAnswer: '',
+    noTool: new Set(),
+  }
 }
 
 const clip = (s: unknown, n = 400) => {
@@ -395,6 +422,10 @@ export const register: Register = on => {
         ev: 'agent.spawn', id, type: e.subagentType, workflow: e.workflow, resume: e.resume,
         fork: e.fork, teammate: e.isTeammate, cwd: e.cwd, mode: e.permissionMode, prompt: clip(e.prompt, 200), deny: result.deny,
       })
+      // A resumed agent this process has not seen (the session restarted, the
+      // mod reloaded): pick up its Codex thread from its report.
+      const restored = id && !result.deny && !routed.has(id) && e.resume ? await restoreFromReport($, id) : undefined
+      if (restored) routed.set(restored.id, restored)
       if (id && !result.deny && !routed.has(id)) {
         routed.set(id, {
           id,
@@ -427,6 +458,13 @@ export const register: Register = on => {
     const id = e.agentId
     if (!id || !isEnabled) return yield* next(e)
     if (!routed.has(id) && inFlight.size) await Promise.all([...inFlight])
+    if (!routed.has(id) && !notCodex.has(id)) {
+      // A Codex agent whose state this copy of the mod lost (a reload) still
+      // has its report; the engine's own forks have none and pass through.
+      const restored = await restoreFromReport($, id)
+      if (restored) routed.set(id, restored)
+      else notCodex.add(id)
+    }
     const r = routed.get(id)
     if (!r) {
       debug($, { ev: 'turn.step.passthrough', agentId: id, index: e.index })
