@@ -23,6 +23,8 @@ type Routed = {
   cwd: string
   threadId?: string
   prompt: string
+  // The reasoning effort the orchestrator asked for, if any; else the default.
+  effort?: string
   lastAnswer: string
   pending?: { tool: DeliveryTool; id: string; attempts: number }
   noTool: Set<DeliveryTool>
@@ -54,6 +56,51 @@ let codexModel = { model: '', effort: '' }
 const DEFAULT_MODEL = 'gpt-6.1-sol'
 const DEFAULT_EFFORT = 'high'
 let pinned = { model: DEFAULT_MODEL, effort: DEFAULT_EFFORT }
+
+// Per-agent reasoning effort. The orchestrator picks it with the Agent tool's
+// `effort` parameter or a workflow agent()'s `effort` option, or with a tag at
+// the start of a task or message: `[effort: low]` (any Codex level, `ultra`
+// included). Claude's levels low…max are Codex's own names. A level the model
+// does not take is lowered to the nearest one it does.
+const EFFORT_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
+// At the start of a line: the engine may wrap a message in its own text.
+const EFFORT_TAG = /^[ 	]*\[effort:[ 	]*([a-z]+)[ 	]*\][ 	]*/im
+const agentCallEffort = new Map<string, string>()
+let sessionEffort: string | undefined
+let modelLevels: string[] = []
+
+const readEffortTag = (text: string): { effort?: string; text: string } => {
+  const m = EFFORT_TAG.exec(text)
+  const level = m?.[1]?.toLowerCase()
+  if (!m || !level || !EFFORT_LEVELS.includes(level)) return { text }
+  return { effort: level, text: text.slice(0, m.index) + text.slice(m.index + m[0].length) }
+}
+
+const fitEffort = (level: string) => {
+  if (!modelLevels.length || modelLevels.includes(level)) return level
+  const rank = EFFORT_LEVELS.indexOf(level)
+  const below = modelLevels.filter(l => EFFORT_LEVELS.indexOf(l) <= rank)
+  return below.length ? below[below.length - 1] as string : modelLevels[0] as string
+}
+
+const effortOf = (r: Routed | undefined) => {
+  const level = r?.effort ?? pinned.effort
+  return level ? fitEffort(level) : ''
+}
+
+// The levels the subagent model takes, from Codex's models cache.
+const readModelLevels = async ($: EngineInterface, home: string | undefined, model: string) => {
+  const codexHome = (await $.env.get('CODEX_HOME')) ?? (home ? `${home}/.codex` : undefined)
+  if (!codexHome || !model) return []
+  try {
+    const cache = JSON.parse(await $.fs.read(`${codexHome}/models_cache.json`)) as { models?: { slug?: string; supported_reasoning_levels?: { effort?: string }[] }[] }
+    const entry = cache.models?.find(m => m.slug === model)
+    const levels = (entry?.supported_reasoning_levels ?? []).map(l => l.effort).filter((l): l is string => typeof l === 'string')
+    return levels.sort((a, b) => EFFORT_LEVELS.indexOf(a) - EFFORT_LEVELS.indexOf(b))
+  } catch {
+    return []
+  }
+}
 
 const readPinned = async ($: EngineInterface) => {
   const model = (await $.env.get('CODEX_SUBAGENTS_MODEL'))?.trim() || DEFAULT_MODEL
@@ -96,8 +143,8 @@ const readCodexModel = async ($: EngineInterface, home: string | undefined) => {
   }
 }
 
-const codexLabel = (sandbox?: string) =>
-  ['Codex', codexModel.model, codexModel.effort, sandbox].filter(Boolean).join(' · ')
+const codexLabel = (sandbox?: string, effort?: string) =>
+  ['Codex', codexModel.model, effort ? fitEffort(effort) : codexModel.effort, sandbox].filter(Boolean).join(' · ')
 
 const debug = ($: EngineInterface, entry: Record<string, unknown>) => {
   if (!debugPath) return
@@ -122,6 +169,7 @@ const saveReport = ($: EngineInterface, r: Routed, status: 'running' | 'complete
     `- Updated: ${new Date().toISOString()}`,
     `- Working directory: ${r.cwd}`,
     `- Codex thread: ${r.threadId ?? 'not started yet'}`,
+    `- Effort: ${effortOf(r) || 'Codex config'}${r.effort ? '' : ' (default)'}`,
   ]
   if (files.length) lines.push(`- Files changed: ${files.join(', ')}`)
   if (status === 'running' || status === 'cut off') {
@@ -148,6 +196,7 @@ const restoreFromReport = async ($: EngineInterface, id: string): Promise<Routed
   const thread = field('Codex thread')
   const cwd = field('Working directory')
   const agentType = field('Agent type') ?? 'general-purpose'
+  const effort = field('Effort')
   if (!cwd) return undefined
   const task = /\n## Task\n\n([\s\S]*?)(?:\n\n## Report\n|\n?$)/.exec(text)?.[1] ?? ''
   debug($, { ev: 'restore', id, thread, cwd })
@@ -160,6 +209,7 @@ const restoreFromReport = async ($: EngineInterface, id: string): Promise<Routed
     cwd,
     threadId: thread && /^[0-9a-f-]{16,}$/i.test(thread) ? thread : undefined,
     prompt: task,
+    effort: effort && !effort.endsWith('(default)') && EFFORT_LEVELS.includes(effort) ? effort : undefined,
     lastAnswer: '',
     noTool: new Set(),
   }
@@ -227,12 +277,13 @@ async function* runCodex($: EngineInterface, r: Routed, text: string, signal: Ab
   if (isBypass) common.push('--dangerously-bypass-approvals-and-sandbox')
   else common.push('-c', `sandbox_mode="${sandbox}"`, '-c', 'approval_policy="never"')
   if (pinned.model) common.push('-m', pinned.model)
-  if (pinned.effort) common.push('-c', `model_reasoning_effort="${pinned.effort}"`)
+  const effort = effortOf(r)
+  if (effort) common.push('-c', `model_reasoning_effort="${effort}"`)
   const argv = r.threadId
     ? [...codexBin, 'exec', 'resume', ...common, r.threadId, '-']
     : [...codexBin, 'exec', ...common, ...(isBypass ? [] : ['-s', sandbox]), '-C', r.cwd, '-']
   const input = r.threadId ? text : wrapPrompt(r, text)
-  debug($, { ev: 'codex.start', resume: r.threadId, input: clip(input) })
+  debug($, { ev: 'codex.start', resume: r.threadId, effort, input: clip(input) })
 
   const run: CodexRun = { answer: '', files: [], commands: 0, errors: [], exitCode: null, stderrTail: '', isComplete: false }
   const startedAt = Date.now()
@@ -403,7 +454,8 @@ export const register: Register = on => {
     writeMode = (await $.env.get('CODEX_SUBAGENTS_SANDBOX'))?.trim() === 'workspace-write' ? 'workspace-write' : 'bypass'
     const fromConfig = await readCodexModel($, home)
     codexModel = { model: pinned.model || fromConfig.model, effort: pinned.effort || fromConfig.effort }
-    debug($, { ev: 'session.start', codexBin, codexModel, isEnabled })
+    modelLevels = await readModelLevels($, home, codexModel.model)
+    debug($, { ev: 'session.start', codexBin, codexModel, modelLevels, isEnabled })
     return started
   })
 
@@ -419,7 +471,7 @@ export const register: Register = on => {
       const result = await next(isLabelled ? { ...e, description: `Codex · ${e.description}` } : e)
       const id = result.agentId ?? e.resume?.agentId
       debug($, {
-        ev: 'agent.spawn', id, type: e.subagentType, workflow: e.workflow, resume: e.resume,
+        ev: 'agent.spawn', id, callEffort: agentCallEffort.get(e.tool_use_id), type: e.subagentType, workflow: e.workflow, resume: e.resume,
         fork: e.fork, teammate: e.isTeammate, cwd: e.cwd, mode: e.permissionMode, prompt: clip(e.prompt, 200), deny: result.deny,
       })
       // A resumed agent this process has not seen (the session restarted, the
@@ -427,6 +479,9 @@ export const register: Register = on => {
       const restored = id && !result.deny && !routed.has(id) && e.resume ? await restoreFromReport($, id) : undefined
       if (restored) routed.set(restored.id, restored)
       if (id && !result.deny && !routed.has(id)) {
+        const tagged = readEffortTag(e.prompt)
+        const callEffort = e.workflow ? undefined : agentCallEffort.get(e.tool_use_id)
+        agentCallEffort.delete(e.tool_use_id)
         routed.set(id, {
           id,
           description: e.description,
@@ -434,7 +489,8 @@ export const register: Register = on => {
           isReadOnly: READ_ONLY_TYPES.has(e.subagentType) || e.permissionMode === 'plan',
           isWorkflow: e.workflow !== undefined,
           cwd: e.cwd ?? (await $.session.cwd()),
-          prompt: e.prompt,
+          prompt: tagged.text,
+          effort: tagged.effort ?? callEffort,
           lastAnswer: '',
           noTool: new Set(),
         })
@@ -456,6 +512,7 @@ export const register: Register = on => {
 
   on('turn.step', async function* ($, e, next) {
     const id = e.agentId
+    if (!id && e.effort !== undefined) sessionEffort = String(e.effort)
     if (!id || !isEnabled) return yield* next(e)
     if (!routed.has(id) && inFlight.size) await Promise.all([...inFlight])
     if (!routed.has(id) && !notCodex.has(id)) {
@@ -470,7 +527,7 @@ export const register: Register = on => {
       debug($, { ev: 'turn.step.passthrough', agentId: id, index: e.index })
       return yield* next(e)
     }
-    debug($, { ev: 'turn.step', agentId: id, index: e.index, turnId: e.turnId, pending: r.pending })
+    debug($, { ev: 'turn.step', agentId: id, index: e.index, turnId: e.turnId, effort: e.effort, sessionEffort, pending: r.pending })
 
     // Codex's progress streams as one thinking block (shown, not recorded);
     // the answer or delivery call follows it as the next block.
@@ -511,8 +568,17 @@ export const register: Register = on => {
         if (worktree) r.cwd = worktree
         debug($, { ev: 'workdir', cwd: r.cwd, worktree })
       }
-      const woke = turnText.get(e.turnId)
-      plan = deliver(yield* codex(r.threadId && woke ? woke : r.prompt))
+      // A workflow agent() with its own `effort` runs at a level other than
+      // the session's; one without inherits the session's and keeps the default.
+      if (r.isWorkflow && !r.threadId && r.effort === undefined && e.effort !== undefined && sessionEffort !== undefined && String(e.effort) !== sessionEffort) {
+        const level = String(e.effort)
+        if (EFFORT_LEVELS.includes(level)) r.effort = level
+      }
+      // A message to a running thread may change its level: `[effort: low] …`.
+      const woke = r.threadId ? turnText.get(e.turnId) : undefined
+      const tagged = woke ? readEffortTag(woke) : undefined
+      if (tagged?.effort) r.effort = tagged.effort
+      plan = deliver(yield* codex(tagged ? tagged.text : r.prompt))
     } else if (r.pending) {
       // The step after one of our delivery calls: how did it go?
       const p = r.pending
@@ -568,6 +634,10 @@ export const register: Register = on => {
 
   // Outcomes of the delivery calls this mod made, by tool_use_id.
   on('tool.call', async ($, e, next) => {
+    if (e.tool === 'Agent' && isEnabled) {
+      const level = e.effort
+      if (level) agentCallEffort.set(e.tool_use_id, level)
+    }
     if (!e.tool_use_id.startsWith(TOOL_ID_PREFIX)) return next(e)
     const result = await next(e)
     const isError = result.deny !== undefined || (result as { isError?: boolean }).isError === true
@@ -590,10 +660,11 @@ export const register: Register = on => {
     const tool = e.props.tool
     if (!isEnabled || (tool !== 'Agent' && tool !== 'Workflow')) return next(e)
     const row = await next(e)
-    const input = (e.props.input ?? {}) as { subagent_type?: string }
+    const input = (e.props.input ?? {}) as { subagent_type?: string; effort?: string; prompt?: string }
+    const effort = typeof input.prompt === 'string' ? readEffortTag(input.prompt).effort ?? input.effort : input.effort
     const label = tool === 'Workflow'
       ? `agents: ${codexLabel()}`
-      : codexLabel(sandboxOf(READ_ONLY_TYPES.has(input.subagent_type ?? '')))
+      : codexLabel(sandboxOf(READ_ONLY_TYPES.has(input.subagent_type ?? '')), effort)
     const { Box, Text } = $.ui.resolve(e)
     return (
       <Box flexDirection="column">
