@@ -1,4 +1,4 @@
-import type { Register, EngineInterface } from 'claude-code'
+import type { Register, EngineInterface, TurnStepChunk } from 'claude-code'
 
 // codex-subagents: every subagent the engine spawns (Agent tool, teammates,
 // Dynamic Workflow agent() calls) gets its model requests answered by the
@@ -154,7 +154,10 @@ type CodexRun = {
   stderrTail: string
 }
 
-async function runCodex($: EngineInterface, r: Routed, text: string, signal: AbortSignal): Promise<CodexRun> {
+const HEARTBEAT_MS = 60_000
+
+// Runs Codex for one message, yielding progress lines while it works.
+async function* runCodex($: EngineInterface, r: Routed, text: string, signal: AbortSignal): AsyncGenerator<string, CodexRun, void> {
   const isBypass = !r.isReadOnly && writeMode === 'bypass'
   const sandbox = r.isReadOnly ? 'read-only' : 'workspace-write'
   const common = ['--json', '--skip-git-repo-check']
@@ -169,6 +172,9 @@ async function runCodex($: EngineInterface, r: Routed, text: string, signal: Abo
   debug($, { ev: 'codex.start', resume: r.threadId, input: clip(input) })
 
   const run: CodexRun = { answer: '', files: [], commands: 0, errors: [], exitCode: null, stderrTail: '' }
+  const startedAt = Date.now()
+  let activity = 'starting'
+  const notes: string[] = []
   let buffer = ''
   const handleLine = (line: string) => {
     if (!line.trim()) return
@@ -177,12 +183,17 @@ async function runCodex($: EngineInterface, r: Routed, text: string, signal: Abo
     if (ev.type === 'thread.started' && typeof ev.thread_id === 'string') {
       run.threadId = ev.thread_id
       r.threadId = ev.thread_id
+      notes.push(`Codex thread ${ev.thread_id} started in ${r.cwd}`)
+    } else if (ev.type === 'item.started' && ev.item?.type === 'command_execution' && typeof ev.item.command === 'string') {
+      activity = `running: ${clip(ev.item.command.replace(/\s+/g, ' '), 120)}`
     } else if (ev.type === 'item.completed' && ev.item) {
       const item = ev.item
-      if (item.type === 'agent_message' && typeof item.text === 'string') run.answer = item.text
-      else if (item.type === 'command_execution') run.commands++
+      if (item.type === 'agent_message' && typeof item.text === 'string') { run.answer = item.text; activity = 'writing its answer' }
+      else if (item.type === 'command_execution') { run.commands++; activity = 'thinking' }
+      else if (item.type === 'reasoning') activity = 'thinking'
       else if (item.type === 'file_change' && Array.isArray(item.changes)) {
         for (const c of item.changes) if (c && typeof c.path === 'string' && !run.files.includes(c.path)) run.files.push(c.path)
+        activity = `edited ${run.files.length} files`
       } else if (item.type === 'error' && typeof item.message === 'string' && !item.message.startsWith('Under-development features')) {
         run.errors.push(item.message)
       }
@@ -190,21 +201,50 @@ async function runCodex($: EngineInterface, r: Routed, text: string, signal: Abo
       run.errors.push(String(ev.error?.message ?? ev.message))
     }
   }
+  const progress = () => {
+    const minutes = Math.floor((Date.now() - startedAt) / 60000)
+    return `Codex working · ${minutes} min · ${run.commands} commands · ${run.files.length} files · ${activity}`
+  }
+
+  // The engine gives up on a subagent whose response stream is silent for
+  // 10 minutes, and a Codex run can be quiet far longer (a long test suite,
+  // deep reasoning). A clock.every tick, run outside this hook's budget,
+  // wakes the loop each minute to stream a progress line as thinking.
+  let wake: (() => void) | undefined
+  const nextTick = () => new Promise<'tick'>(res => { wake = () => res('tick') })
+  let tick = nextTick()
+  const timer = $.clock.every(HEARTBEAT_MS, () => wake?.())
 
   const stream = $.process.spawn({ argv, cwd: r.cwd, input })
-  for await (const chunk of stream) {
-    if (signal.aborted) break
-    if (chunk.stream === 'stderr') {
-      run.stderrTail = (run.stderrTail + chunk.text).slice(-2000)
-      continue
+  let isDone = false
+  try {
+    let pull = stream.next()
+    while (!signal.aborted) {
+      const won = await Promise.race([pull.then(step => ({ step })), tick])
+      if (won === 'tick') {
+        tick = nextTick()
+        yield progress()
+        continue
+      }
+      if (won.step.done) { isDone = true; break }
+      pull = stream.next()
+      const chunk = won.step.value
+      if (chunk.stream === 'stderr') {
+        run.stderrTail = (run.stderrTail + chunk.text).slice(-2000)
+        continue
+      }
+      buffer += chunk.text
+      const parts = buffer.split('\n')
+      buffer = parts.pop() ?? ''
+      for (const line of parts) handleLine(line)
+      while (notes.length) yield notes.shift() as string
     }
-    buffer += chunk.text
-    const parts = buffer.split('\n')
-    buffer = parts.pop() ?? ''
-    for (const line of parts) handleLine(line)
+  } finally {
+    timer.cancel()
+    if (!isDone) await stream.return(undefined as never).catch(() => {})
   }
   handleLine(buffer)
-  const ended = await stream.result.catch(() => null)
+  const ended = isDone ? await stream.result.catch(() => null) : null
   run.exitCode = ended ? ended.code : null
   debug($, { ev: 'codex.end', threadId: run.threadId, exit: run.exitCode, answer: clip(run.answer), errors: run.errors, stderr: clip(run.stderrTail) })
   return run
@@ -348,7 +388,18 @@ export const register: Register = on => {
     }
     debug($, { ev: 'turn.step', agentId: id, index: e.index, turnId: e.turnId, pending: r.pending })
 
-    const codex = async (task: string) => formatAnswer(r, await runCodex($, r, task, next.signal))
+    // Codex's progress streams as one thinking block (shown, not recorded);
+    // the answer or delivery call follows it as the next block.
+    let block = 0
+    const codex = async function* (task: string): AsyncGenerator<TurnStepChunk, string, void> {
+      const run = runCodex($, r, task, next.signal)
+      while (true) {
+        const step = await run.next()
+        if (step.done) return formatAnswer(r, step.value)
+        block = 1
+        yield { kind: 'thinking', index: 0, text: `${step.value}\n` }
+      }
+    }
     const text = (answer: string): Plan => ({ kind: 'text', answer })
     const call = (tool: DeliveryTool, input: unknown, attempts = 1): Plan => ({ kind: 'tool', tool, input, attempts })
 
@@ -372,7 +423,7 @@ export const register: Register = on => {
         debug($, { ev: 'workdir', cwd: r.cwd, worktree })
       }
       const woke = turnText.get(e.turnId)
-      plan = deliver(await codex(r.threadId && woke ? woke : r.prompt))
+      plan = deliver(yield* codex(r.threadId && woke ? woke : r.prompt))
     } else if (r.pending) {
       // The step after one of our delivery calls: how did it go?
       const p = r.pending
@@ -385,7 +436,7 @@ export const register: Register = on => {
         r.noTool.add(p.tool)
         plan = text(r.lastAnswer)
       } else if (p.tool === 'StructuredOutput' && p.attempts < 3) {
-        const fixed = await codex(`Your JSON was rejected by the output schema validator:\n${outcome.text}\n\nReply with the corrected JSON object only, keeping the same data.`)
+        const fixed = yield* codex(`Your JSON was rejected by the output schema validator:\n${outcome.text}\n\nReply with the corrected JSON object only, keeping the same data.`)
         r.lastAnswer = fixed
         const json = parseJson(fixed)
         plan = json !== undefined ? call('StructuredOutput', json, p.attempts + 1) : text(fixed)
@@ -400,7 +451,7 @@ export const register: Register = on => {
         r.noTool.delete('StructuredOutput')
         let json = parseJson(r.lastAnswer)
         if (json === undefined) {
-          r.lastAnswer = await codex('Return the result of your work as a single JSON object only, nothing else.')
+          r.lastAnswer = yield* codex('Return the result of your work as a single JSON object only, nothing else.')
           json = parseJson(r.lastAnswer)
         }
         plan = json !== undefined ? call('StructuredOutput', json) : text(r.lastAnswer)
@@ -408,20 +459,20 @@ export const register: Register = on => {
         r.noTool.delete('SubagentHandback')
         plan = call('SubagentHandback', { message: r.lastAnswer })
       } else {
-        plan = deliver(await codex(nudge))
+        plan = deliver(yield* codex(nudge))
       }
     }
 
     if (plan.kind === 'text') {
-      yield { kind: 'text', index: 0, text: plan.answer }
+      yield { kind: 'text', index: block, text: plan.answer }
       yield { kind: 'stop', stopReason: 'end_turn', usage: null }
       return { turnId: e.turnId, index: e.index, answer: plan.answer, toolUses: [], stopReason: 'end_turn', usage: null }
     }
     const toolUseId = TOOL_ID_PREFIX + crypto.randomUUID().replace(/-/g, '')
     r.pending = { tool: plan.tool, id: toolUseId, attempts: plan.attempts }
     debug($, { ev: 'deliver', tool: plan.tool, id: toolUseId, input: clip(plan.input, 300) })
-    yield { kind: 'tool', index: 0, id: toolUseId, name: plan.tool }
-    yield { kind: 'input', index: 0, json: JSON.stringify(plan.input) }
+    yield { kind: 'tool', index: block, id: toolUseId, name: plan.tool }
+    yield { kind: 'input', index: block, json: JSON.stringify(plan.input) }
     yield { kind: 'stop', stopReason: 'tool_use', usage: null }
     return { turnId: e.turnId, index: e.index, answer: '', toolUses: [{ name: plan.tool, input: plan.input }], stopReason: 'tool_use', usage: null }
   })
