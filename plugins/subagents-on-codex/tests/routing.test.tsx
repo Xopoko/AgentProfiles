@@ -10,6 +10,14 @@ function fixture($: Engine, on: On) {
   // The kit has no host filesystem beneath its hooks. Keep every file in a
   // disposable filesystem under a unique system-temp path, including reports.
   const root = `C:/Windows/Temp/subagents-on-codex-${crypto.randomUUID()}`
+  // On macOS and Linux this Windows-style root is not absolute, so the engine
+  // resolves it against its own working directory before a hook sees it. Key
+  // the fake filesystem from the root onwards so both forms match.
+  const canon = (path: string) => {
+    const p = normalize(path)
+    const at = p.indexOf(root)
+    return at > 0 ? p.slice(at) : p
+  }
   const files = new Map<string, string>()
   const dirs = new Map<string, number>([[root, 1]])
   const calls: ProcessSpawnRequest[] = []
@@ -31,7 +39,7 @@ function fixture($: Engine, on: On) {
   let spawnStarted: (() => Promise<void>) | undefined
   let beforeRead: ((path: string) => Promise<void>) | undefined
   const put = (path: string, text: string) => {
-    const p = normalize(path)
+    const p = canon(path)
     expect(p.startsWith(root + '/')).toBe(true)
     files.set(p, text)
     let parent = p.slice(0, p.lastIndexOf('/'))
@@ -42,15 +50,15 @@ function fixture($: Engine, on: On) {
   }
   on('env.get', (_, e) => ({ value: env[e.name] }))
   on('fs.read', async (_, e) => {
-    const path = normalize(e.path)
+    const path = canon(e.path)
     await beforeRead?.(path)
     if (readErrors.has(path)) return { deny: readErrors.get(path) as string }
     return files.has(path) ? { value: files.get(path) as string } : { deny: `ENOENT: ${e.path}` }
   })
   on('fs.write', (_, e) => { put(e.path, e.text); return { value: undefined } })
-  on('fs.exists', (_, e) => ({ value: files.has(normalize(e.path)) || dirs.has(normalize(e.path)) }))
+  on('fs.exists', (_, e) => ({ value: files.has(canon(e.path)) || dirs.has(canon(e.path)) }))
   on('fs.list', (_, e) => {
-    const dir = normalize(e.path)
+    const dir = canon(e.path)
     const entries: FsEntry[] = []
     for (const [path, mtimeMs] of dirs) {
       if (path.slice(0, path.lastIndexOf('/')) === dir) entries.push({ name: path.slice(path.lastIndexOf('/') + 1), kind: 'dir', mtimeMs, size: 0, isLink: false })
@@ -60,7 +68,7 @@ function fixture($: Engine, on: On) {
     }
     return { value: entries }
   })
-  on('fs.stat', (_, e) => ({ value: { kind: dirs.has(normalize(e.path)) ? 'dir' : 'file', mtimeMs: dirs.get(normalize(e.path)) ?? 1, size: 0, isLink: false } }))
+  on('fs.stat', (_, e) => ({ value: { kind: dirs.has(canon(e.path)) ? 'dir' : 'file', mtimeMs: dirs.get(canon(e.path)) ?? 1, size: 0, isLink: false } }))
   on('ui.toast', (_, e) => { toasts.push(e.text); return { value: undefined } })
   on('session.cwd', () => ({ value: `${root}/project` }))
   on('session.messages', (_, e) => ({ value: messages.get(e.agentId ?? '') ?? [] }))
@@ -82,7 +90,7 @@ function fixture($: Engine, on: On) {
     return { turnId: e.turnId, index: e.index, answer: 'CLAUDE', toolUses: [], stopReason: 'end_turn', usage: null }
   })
   on('process.spawn', async function* (_, e) {
-    calls.push(e)
+    calls.push(e.cwd === undefined ? e : { ...e, cwd: canon(e.cwd) })
     if (spawnError) throw new Error('ENOENT: missing Codex CLI')
     try {
       yield { stream: 'stdout', text: JSON.stringify({ type: 'thread.started', thread_id: '01234567-89ab-cdef-0123-456789abcdef' }) + '\n' }
