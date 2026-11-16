@@ -3,6 +3,7 @@
 Run every Claude Code subagent on the OpenAI Codex CLI. Claude keeps planning, delegating and reviewing; Codex does the delegated work.
 
 [![CI](https://github.com/Xopoko/subagents-on-codex/actions/workflows/ci.yml/badge.svg)](https://github.com/Xopoko/subagents-on-codex/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/Xopoko/subagents-on-codex)](https://github.com/Xopoko/subagents-on-codex/releases/latest)
 [![License](https://img.shields.io/github/license/Xopoko/subagents-on-codex)](LICENSE)
 
 In a session that delegates, subagents and workflow agents do the hands-on work. Other integrations add Codex as an option, so that work goes to Codex only when Claude picks it. This mod moves the routing into the engine: any agent Claude spawns runs as `codex exec` on your Codex plan and comes back to Claude as an ordinary subagent result.
