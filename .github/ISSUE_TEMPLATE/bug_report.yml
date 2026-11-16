@@ -1,0 +1,80 @@
+name: Bug report
+description: Report a problem with subagents-on-codex.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For security vulnerabilities, use the repository's Security tab and select "Report a vulnerability". Never report them in a public issue.
+        Reports and logs can contain task text, file paths and code. Redact sensitive information before sharing any excerpt or screenshot.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include a small example with sensitive information removed.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: OS
+      options:
+        - Windows
+        - macOS
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: claude-version
+    attributes:
+      label: Claude Code version
+      description: Paste the output of claude --version.
+    validations:
+      required: true
+  - type: input
+    id: codex-version
+    attributes:
+      label: Codex CLI version
+      description: Paste the output of codex --version.
+    validations:
+      required: true
+  - type: dropdown
+    id: host
+    attributes:
+      label: Where does Claude Code run?
+      options:
+        - Desktop app
+        - CLI
+        - IDE extension
+        - other
+    validations:
+      required: true
+  - type: input
+    id: sandbox
+    attributes:
+      label: CODEX_SUBAGENTS_SANDBOX value
+      description: Enter the exact value, or "unset" if you have not set it.
+    validations:
+      required: true
+  - type: textarea
+    id: debug-log
+    attributes:
+      label: Debug log excerpt (optional)
+      description: |
+        Set CODEX_SUBAGENTS_DEBUG=1 before starting Claude Code. The log is at ~/.claude/codex-subagents-debug.jsonl.
+        WARNING: Reports and logs contain task text, file paths and code. Redact secrets, personal data and private code before pasting an excerpt.
+      render: text
+    validations:
+      required: false
