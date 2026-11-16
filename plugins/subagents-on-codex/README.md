@@ -108,7 +108,11 @@ Possible values are `read-only`, `workspace-write` and `full access`. Header fie
 
 Reports are written at spawn, as a run starts, once its thread is known and when it ends. A cut-off report includes a command to continue the thread. They survive session restarts and rewinds. Older reports without a Sandbox field restore as read-only.
 
-Subagent tasks and files read by Codex go to OpenAI through your Codex account and its terms. The main Claude session continues to go to Anthropic, including results delivered back to it. Reports can contain private source code, paths and other sensitive text. There is no automatic clean-up. Delete unneeded report files manually; deleting a report removes the plugin's saved thread lookup for that agent.
+Subagent tasks and files read by Codex go to OpenAI through your Codex account and its terms. The main Claude session continues to go to Anthropic, including results delivered back to it.
+
+The Codex process inherits Claude Code's environment, with Claude Code's own session variables and Anthropic credentials set to empty: `CLAUDECODE`, `CLAUDE_PID`, the `CLAUDE_CODE_*` messaging token and socket, OAuth token and scopes, account email, account, organization and session ids, entrypoint and IDE port, and `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`. Codex has no use for them, and a command that prints its environment would pass them to another provider. Every other variable in your environment reaches Codex, as it would reach any tool you start from a terminal.
+
+Reports can contain private source code, paths and other sensitive text. There is no automatic clean-up. Delete unneeded report files manually; deleting a report removes the plugin's saved thread lookup for that agent.
 
 With `CODEX_SUBAGENTS_DEBUG=1`, the plugin writes `~/.claude/codex-subagents-debug.jsonl`. Treat the debug log as sensitive too. Review reports and logs before sharing them.
 

@@ -181,6 +181,18 @@ check('writers default to workspace-write and deliver SubagentHandback', async (
   expect(f.calls.length).toBe(1)
 })
 
+check('Claude session variables and Anthropic keys are blank in the Codex process', async (_, f) => {
+  await f.start()
+  await f.spawn()
+  await f.step()
+  const env = f.calls[0]!.env ?? {}
+  for (const name of ['CLAUDECODE', 'CLAUDE_CODE_MESSAGING_TOKEN', 'CLAUDE_CODE_USER_EMAIL', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']) {
+    expect(env[name]).toBe('')
+  }
+  // Variables of the user's own environment are left alone.
+  expect(Object.keys(env).every(name => name === 'CLAUDECODE' || name === 'CLAUDE_PID' || /^(CLAUDE_CODE|ANTHROPIC)_/.test(name))).toBe(true)
+})
+
 check('full-access is opt-in, including its aliases; readers stay sandboxed', async (_, f) => {
   for (const mode of ['full-access', 'bypass', 'danger-full-access']) {
     await f.start({ CODEX_SUBAGENTS_SANDBOX: mode })

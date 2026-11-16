@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.9.1 — 2026-11-16
+
+- **Security:** Keep Claude Code's session variables and Anthropic credentials out of the Codex process. `CLAUDECODE`, `CLAUDE_PID`, the `CLAUDE_CODE_*` messaging token and socket, OAuth token and scopes, account email and ids, session ids, entrypoint and IDE port, `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are set to empty. Before, a Codex agent inherited them, and a command that printed its environment could send them to OpenAI. Other variables pass through unchanged.
+
 ## 0.9.0 — 2026-11-16
 
 - **Breaking:** Rename the project, plugin and marketplace from `codex-subagents` to `subagents-on-codex`. Existing users must uninstall `codex-subagents@codex-subagents`, remove the old marketplace and install from `Xopoko/subagents-on-codex`. Environment variables, report paths and debug log paths keep their existing names.

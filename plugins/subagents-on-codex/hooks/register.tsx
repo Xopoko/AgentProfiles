@@ -376,6 +376,20 @@ type CodexRun = {
 
 const HEARTBEAT_MS = 60_000
 
+// Claude Code's own session plumbing and Anthropic credentials stay out of
+// the Codex process: the agent has no use for them, and a command that prints
+// its environment would hand them to another provider. A spawn inherits the
+// host's environment and can only set variables over it, so these go blank.
+// The rest of the user's environment passes through, as to any tool.
+const HIDDEN_ENV: Record<string, string> = Object.fromEntries([
+  'CLAUDECODE', 'CLAUDE_PID', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_CHILD_SESSION',
+  'CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_HOST_SESSION_ID', 'CLAUDE_CODE_SSE_PORT',
+  'CLAUDE_CODE_MESSAGING_SOCKET', 'CLAUDE_CODE_MESSAGING_TOKEN',
+  'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_OAUTH_SCOPES',
+  'CLAUDE_CODE_USER_EMAIL', 'CLAUDE_CODE_ACCOUNT_UUID', 'CLAUDE_CODE_ORGANIZATION_UUID',
+  'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN',
+].map(name => [name, '']))
+
 // Runs Codex for one message, yielding progress lines while it works.
 async function* runCodex($: EngineInterface, r: Routed, text: string, signal: AbortSignal, onThread: () => void): AsyncGenerator<string, CodexRun, void> {
   const isBypass = !r.isReadOnly && writeMode === 'full-access'
@@ -444,7 +458,7 @@ async function* runCodex($: EngineInterface, r: Routed, text: string, signal: Ab
   let stream: ReturnType<EngineInterface['process']['spawn']> | undefined
   let isDone = false
   try {
-    stream = $.process.spawn({ argv, cwd: r.cwd, input })
+    stream = $.process.spawn({ argv, cwd: r.cwd, input, env: HIDDEN_ENV })
     let pull = stream.next()
     while (!signal.aborted) {
       const won = await Promise.race([pull.then(step => ({ step })), tick])
