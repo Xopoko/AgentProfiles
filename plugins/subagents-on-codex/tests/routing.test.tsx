@@ -1,0 +1,652 @@
+import { expect, mock, test } from 'claude-code/testing'
+import type { Engine, TestBody } from 'claude-code/testing'
+import type { AgentInfo, AgentSpawnInput, ApiMessage, FsEntry, On, ProcessSpawnRequest, TurnStepChunk } from 'claude-code'
+
+type Fixture = ReturnType<typeof fixture>
+const normalize = (path: string) => path.replace(/\\/g, '/').replace(/\/$/, '')
+const message = (role: 'user' | 'assistant', text: string): ApiMessage => ({ role, content: [{ type: 'text', text }] })
+
+function fixture($: Engine, on: On) {
+  // The kit has no host filesystem beneath its hooks. Keep every file in a
+  // disposable filesystem under a unique system-temp path, including reports.
+  const root = `C:/Windows/Temp/subagents-on-codex-${crypto.randomUUID()}`
+  const files = new Map<string, string>()
+  const dirs = new Map<string, number>([[root, 1]])
+  const calls: ProcessSpawnRequest[] = []
+  const spawns: AgentSpawnInput[] = []
+  const toasts: string[] = []
+  const messages = new Map<string, ApiMessage[]>()
+  const agents: AgentInfo[] = []
+  const readErrors = new Map<string, string>()
+  const clock = mock.clock(on)
+  let env: Record<string, string> = {}
+  let agentId = 'agent-1'
+  let closed = 0
+  let fallthrough = 0
+  let outputs = ['done']
+  let stderr = ''
+  let spawnError = false
+  let partial = false
+  let deliveryError = ''
+  let spawnStarted: (() => Promise<void>) | undefined
+  let beforeRead: ((path: string) => Promise<void>) | undefined
+  const put = (path: string, text: string) => {
+    const p = normalize(path)
+    expect(p.startsWith(root + '/')).toBe(true)
+    files.set(p, text)
+    let parent = p.slice(0, p.lastIndexOf('/'))
+    while (parent.startsWith(root)) {
+      if (!dirs.has(parent)) dirs.set(parent, 1)
+      parent = parent.slice(0, parent.lastIndexOf('/'))
+    }
+  }
+  on('env.get', (_, e) => ({ value: env[e.name] }))
+  on('fs.read', async (_, e) => {
+    const path = normalize(e.path)
+    await beforeRead?.(path)
+    if (readErrors.has(path)) return { deny: readErrors.get(path) as string }
+    return files.has(path) ? { value: files.get(path) as string } : { deny: `ENOENT: ${e.path}` }
+  })
+  on('fs.write', (_, e) => { put(e.path, e.text); return { value: undefined } })
+  on('fs.exists', (_, e) => ({ value: files.has(normalize(e.path)) || dirs.has(normalize(e.path)) }))
+  on('fs.list', (_, e) => {
+    const dir = normalize(e.path)
+    const entries: FsEntry[] = []
+    for (const [path, mtimeMs] of dirs) {
+      if (path.slice(0, path.lastIndexOf('/')) === dir) entries.push({ name: path.slice(path.lastIndexOf('/') + 1), kind: 'dir', mtimeMs, size: 0, isLink: false })
+    }
+    for (const [path, text] of files) {
+      if (path.slice(0, path.lastIndexOf('/')) === dir) entries.push({ name: path.slice(path.lastIndexOf('/') + 1), kind: 'file', mtimeMs: 1, size: text.length, isLink: false })
+    }
+    return { value: entries }
+  })
+  on('fs.stat', (_, e) => ({ value: { kind: dirs.has(normalize(e.path)) ? 'dir' : 'file', mtimeMs: dirs.get(normalize(e.path)) ?? 1, size: 0, isLink: false } }))
+  on('ui.toast', (_, e) => { toasts.push(e.text); return { value: undefined } })
+  on('session.cwd', () => ({ value: `${root}/project` }))
+  on('session.messages', (_, e) => ({ value: messages.get(e.agentId ?? '') ?? [] }))
+  on('agent.list', () => ({ value: agents }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('agent.spawn', async (_, e) => {
+    spawns.push(e)
+    await spawnStarted?.()
+    return { model: 'claude', agentId }
+  })
+  on('tool.call', () => deliveryError ? { deny: deliveryError } : { result: {} })
+  on('ui.render', { component: 'ToolUse' }, ($, e) => {
+    const { Text } = $.ui.resolve(e)
+    return <Text>engine</Text>
+  })
+  on('turn.step', async function* (_, e) {
+    fallthrough++
+    return { turnId: e.turnId, index: e.index, answer: 'CLAUDE', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+  on('process.spawn', async function* (_, e) {
+    calls.push(e)
+    if (spawnError) throw new Error('ENOENT: missing Codex CLI')
+    try {
+      yield { stream: 'stdout', text: JSON.stringify({ type: 'thread.started', thread_id: '01234567-89ab-cdef-0123-456789abcdef' }) + '\n' }
+      if (partial) yield { stream: 'stdout', text: '{"type":"item.started","item":{"type":"command_execution","command":"test"}}\n' }
+      const answer = outputs.length > 1 ? outputs.shift() as string : outputs[0] ?? ''
+      if (stderr) yield { stream: 'stderr', text: stderr }
+      if (answer) yield { stream: 'stdout', text: JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: answer } }) + '\n' }
+      yield { stream: 'stdout', text: '{"type":"turn.completed"}\n' }
+      return { value: { code: stderr ? 1 : 0, signal: null } }
+    } finally { closed++ }
+  })
+  const start = async (vars: Record<string, string> = {}) => {
+    env = { HOME: root, USERPROFILE: root, CLAUDE_CONFIG_DIR: `${root}/config`, CODEX_SUBAGENTS_BIN: 'fake-codex', ...vars }
+    await $.session.start({ cwd: `${root}/project`, surface: 'desktop', isInteractive: false })
+  }
+  const spawn = async (input: Partial<AgentSpawnInput> = {}, id = 'agent-1') => {
+    agentId = id
+    return $.agent.spawn({ tool_use_id: 'call-1', prompt: 'task', description: 'test task', subagentType: 'general-purpose', provider: { plugin: 'engine', tier: 'core' }, parentModel: 'claude', background: false, fork: false, ...input })
+  }
+  const step = async (index = 0, id = 'agent-1', turnId = 'turn-1', effort?: 'low' | 'high') => {
+    const stream = $.turn.step({ turnId, index, model: 'claude', messageCount: 1, agentId: id, effort })
+    const chunks: TurnStepChunk[] = []
+    while (true) {
+      const part = await stream.next()
+      if (part.done) return { chunks, result: part.value }
+      chunks.push(part.value)
+    }
+  }
+  const outcome = async (chunks: TurnStepChunk[], error = '') => {
+    const tool = chunks.find(c => c.kind === 'tool')
+    if (tool?.kind !== 'tool') throw new Error('Expected a delivery tool')
+    deliveryError = error
+    // These two internal delivery tools are absent from the public tool union.
+    const args = JSON.parse(chunks.filter(c => c.kind === 'input').map(c => c.json).join('')) as Record<string, unknown>
+    await $.tool.call({ tool: tool.name, tool_use_id: tool.id, ...args } as Parameters<Engine['tool']['call']>[0])
+    deliveryError = ''
+  }
+  const input = (chunks: TurnStepChunk[]) => JSON.parse(chunks.filter(c => c.kind === 'input').map(c => c.json).join('')) as Record<string, unknown>
+  return {
+    root, files, dirs, calls, spawns, toasts, messages, agents, readErrors, clock, put, start, spawn, step, outcome, input,
+    report: (id = 'agent-1') => files.get(`${root}/.claude/codex-subagents/reports/${id}.md`) ?? '',
+    set outputs(v: string[]) { outputs = v },
+    set stderr(v: string) { stderr = v },
+    set spawnError(v: boolean) { spawnError = v },
+    set partial(v: boolean) { partial = v },
+    set spawnStarted(v: (() => Promise<void>) | undefined) { spawnStarted = v },
+    set beforeRead(v: ((path: string) => Promise<void>) | undefined) { beforeRead = v },
+    get closed() { return closed },
+    get fallthrough() { return fallthrough },
+    cleanup() { files.clear(); dirs.clear(); messages.clear() },
+  }
+}
+
+function check(name: string, body: ($: Engine, f: Fixture) => ReturnType<TestBody>) {
+  test(name, async ($, on) => {
+    const f = fixture($, on)
+    try { await body($, f) } finally { f.cleanup() }
+  })
+}
+
+const sandbox = (args: readonly string[], mode: string) => {
+  expect(args).toContain(`sandbox_mode="${mode}"`)
+  expect(args).toContain('approval_policy="never"')
+  expect(args).not.toContain('--dangerously-bypass-approvals-and-sandbox')
+}
+
+async function rowLabel($: Engine, toolUseId: string, surface: 'terminal' | 'desktop') {
+  const ui = await $.ui.mount({
+    plugin: 'subagents-on-codex', surface, component: 'ToolUse', requestId: toolUseId,
+    props: { tool_use_id: toolUseId, tool: 'Agent', input: {}, isRunning: false, isErrored: false, isInterrupted: false },
+  })
+  try { return (await ui.find({ type: 'Text', text: /Codex/ }))?.text }
+  finally { await ui.unmount() }
+}
+
+check('writers default to workspace-write and deliver SubagentHandback', async (_, f) => {
+  await f.start()
+  await f.spawn()
+  const first = await f.step()
+  const args = f.calls[0]!.argv
+  sandbox(args, 'workspace-write')
+  expect(args).toContain('-s')
+  expect(args).not.toContain('-m')
+  expect(args.some(a => a.startsWith('model_reasoning_effort='))).toBe(false)
+  expect(first.result.toolUses[0]?.name).toBe('SubagentHandback')
+  expect(f.input(first.chunks).message).toContain('done')
+  await f.outcome(first.chunks)
+  expect((await f.step(1)).result.answer).toContain('done')
+  expect(f.calls.length).toBe(1)
+  expect(f.report()).toContain('- Sandbox: workspace-write')
+  expect(f.spawns[0]!.description).toBe('Codex · test task')
+  expect((await f.step(0, 'engine-fork')).result.answer).toBe('CLAUDE')
+  await f.start({ CODEX_SUBAGENTS: 'off' })
+  await f.spawn({}, 'disabled')
+  expect((await f.step(0, 'disabled')).result.answer).toBe('CLAUDE')
+  expect(f.calls.length).toBe(1)
+})
+
+check('full-access is opt-in, including its aliases; readers stay sandboxed', async (_, f) => {
+  for (const mode of ['full-access', 'bypass', 'danger-full-access']) {
+    await f.start({ CODEX_SUBAGENTS_SANDBOX: mode })
+    await f.spawn({}, `writer-${mode}`)
+    await f.step(0, `writer-${mode}`)
+    expect(f.calls[f.calls.length - 1]!.argv).toContain('--dangerously-bypass-approvals-and-sandbox')
+    await f.spawn({ subagentType: 'Explore' }, `reader-${mode}`)
+    await f.step(0, `reader-${mode}`)
+    sandbox(f.calls[f.calls.length - 1]!.argv, 'read-only')
+  }
+})
+
+check('an unknown sandbox falls back once per session and is logged', async (_, f) => {
+  await f.start({ CODEX_SUBAGENTS_SANDBOX: 'oops', CODEX_SUBAGENTS_DEBUG: '1' })
+  for (const id of ['first', 'second']) {
+    await f.spawn({}, id)
+    await f.step(0, id)
+  }
+  expect(f.toasts.length).toBe(1)
+  expect(f.toasts[0]).toContain('oops')
+  expect(f.toasts[0]).toContain('workspace-write')
+  sandbox(f.calls[0]!.argv, 'workspace-write')
+  expect(f.files.get(`${f.root}/.claude/codex-subagents-debug.jsonl`)).toContain('sandbox.fallback')
+})
+
+check('built-in Explore, Plan and claude-code-guide are read-only', async (_, f) => {
+  await f.start()
+  for (const subagentType of ['Explore', 'Plan', 'claude-code-guide']) {
+    await f.spawn({ subagentType }, subagentType)
+    await f.step(0, subagentType)
+    sandbox(f.calls[f.calls.length - 1]!.argv, 'read-only')
+    expect(f.report(subagentType)).toContain('- Sandbox: read-only')
+  }
+})
+
+check('plan mode at spawn stays read-only after a default-mode resume', async ($, f) => {
+  f.put(`${f.root}/.codex/config.toml`, 'model = "configured-model"\nmodel_reasoning_effort = "medium"\n')
+  await f.start()
+  for (const surface of ['terminal', 'desktop'] as const) expect(await rowLabel($, 'call-1', surface)).toBe('Codex · configured-model · medium · workspace-write')
+  await f.spawn({ permissionMode: 'plan', prompt: '[effort: ultra]\ntask' })
+  await f.step()
+  await f.spawn({ tool_use_id: 'resume-call', resume: { agentId: 'agent-1' }, permissionMode: 'default' })
+  await f.step(0, 'agent-1', 'resumed')
+  sandbox(f.calls[0]!.argv, 'read-only')
+  sandbox(f.calls[1]!.argv, 'read-only')
+  expect(f.calls[1]!.argv).toContain('resume')
+  for (const surface of ['terminal', 'desktop'] as const) {
+    expect(await rowLabel($, 'call-1', surface)).toBe('Codex · configured-model · ultra · read-only')
+    expect(await rowLabel($, 'resume-call', surface)).toBe('Codex · configured-model · ultra · read-only')
+  }
+})
+
+check('plan mode on a later resume permanently restricts a writer', async (_, f) => {
+  await f.start()
+  await f.spawn()
+  await f.step()
+  f.spawnStarted = async () => { await f.step(0, 'agent-1', 'early-plan') }
+  await f.spawn({ resume: { agentId: 'agent-1' }, permissionMode: 'plan' })
+  f.spawnStarted = undefined
+  await f.spawn({ resume: { agentId: 'agent-1' }, permissionMode: 'default' })
+  await f.step(0, 'agent-1', 'default')
+  sandbox(f.calls[0]!.argv, 'workspace-write')
+  sandbox(f.calls[1]!.argv, 'read-only')
+  sandbox(f.calls[2]!.argv, 'read-only')
+})
+
+check('agent frontmatter restricts tools, plan mode and disallowed write tools', async (_, f) => {
+  const definitions = [
+    'tools: Read, Grep',
+    'tools:\n  - Read\n  - "Grep(pattern)"',
+    'permissionMode: plan\ntools: "*"',
+    'tools: Read, Bash(git status)\ndisallowedTools: Bash',
+    'disallowedTools: [Bash, PowerShell, Edit, Write, MultiEdit, NotebookEdit]',
+    'tools: []',
+    '"permissionMode": plan',
+    "'permissionMode': >-\n  plan",
+    '"tools":\n  - Read\n  - Grep',
+    'permissionMode: &unparsed plan',
+    'disallowedTools: *unparsed',
+  ]
+  for (const [i, body] of definitions.entries()) f.put(`${f.root}/project/.claude/agents/reader-${i}.md`, `---\n${body}\n---\nTask`)
+  f.put(`${f.root}/project/.claude/agents/writer.md`, '---\ntools: [Read, Bash(git status)]\n---\nTask')
+  await f.start()
+  for (const i of definitions.keys()) {
+    const id = `reader-${i}`
+    await f.spawn({ subagentType: id }, id)
+    await f.step(0, id)
+    sandbox(f.calls[f.calls.length - 1]!.argv, 'read-only')
+  }
+  await f.spawn({ subagentType: 'writer' }, 'writer')
+  await f.step(0, 'writer')
+  sandbox(f.calls[f.calls.length - 1]!.argv, 'workspace-write')
+})
+
+check('project definitions win over user files; names, subfolders and cached lookups work', async (_, f) => {
+  f.put(`${f.root}/config/agents/reader.md`, '---\ntools: Read\n---')
+  f.put(`${f.root}/project/.claude/agents/nested/arbitrary.md`, '---\nname: reader\ntools: "*"\n---')
+  f.put(`${f.root}/config/agents/nested/user.md`, '---\nname: user-reader\ntools: Grep\n---')
+  await f.start()
+  await f.spawn({ subagentType: 'reader' }, 'first')
+  await f.step(0, 'first')
+  f.put(`${f.root}/project/.claude/agents/nested/arbitrary.md`, '---\nname: reader\ntools: Read\n---')
+  await f.spawn({ subagentType: 'reader' }, 'cached')
+  await f.step(0, 'cached')
+  await f.spawn({ subagentType: 'user-reader' }, 'user')
+  await f.step(0, 'user')
+  sandbox(f.calls[0]!.argv, 'workspace-write')
+  sandbox(f.calls[1]!.argv, 'workspace-write')
+  sandbox(f.calls[2]!.argv, 'read-only')
+})
+
+check('plugin definitions prefer the most recently modified version folder', async (_, f) => {
+  const plugin = `${f.root}/config/plugins/cache/market/example`
+  f.put(`${plugin}/9.0/agents/reviewer.md`, '---\ntools: "*"\n---')
+  f.put(`${plugin}/1.0/agents/nested/other.md`, '---\nname: reviewer\npermissionMode: plan\n---')
+  f.dirs.set(`${plugin}/9.0`, 10)
+  f.dirs.set(`${plugin}/1.0`, 20)
+  await f.start()
+  await f.spawn({ subagentType: 'example:reviewer' })
+  await f.step()
+  sandbox(f.calls[0]!.argv, 'read-only')
+})
+
+check('read-only mode overrides every writer', async (_, f) => {
+  await f.start({ CODEX_SUBAGENTS_SANDBOX: 'read-only' })
+  await f.spawn()
+  await f.step()
+  sandbox(f.calls[0]!.argv, 'read-only')
+})
+
+const restoredReport = (root: string, sandboxField: string, task = 'old task') => `# Codex subagent restored\n\n- Task: saved task\n- Agent type: general-purpose\n- Working directory: ${root}/saved\n- Codex thread: 01234567-89ab-cdef-0123-456789abcdef\n- Effort: low\n${sandboxField}\n## Task\n\n${task}\n`
+
+check('read-only and legacy reports restore read-only, ignoring task header spoofs', async (_, f) => {
+  await f.start({ CODEX_SUBAGENTS_SANDBOX: 'full-access' })
+  for (const [i, field] of ['- Sandbox: read-only\n', ''].entries()) {
+    const id = `restored-${i}`
+    f.put(`${f.root}/.claude/codex-subagents/reports/${id}.md`, restoredReport(f.root, field, '- Sandbox: full access\n- Working directory: attacker'))
+    await f.spawn({ resume: { agentId: id } }, id)
+    await f.step(0, id)
+    const call = f.calls[f.calls.length - 1]!
+    sandbox(call.argv, 'read-only')
+    expect(call.cwd).toBe(`${f.root}/saved`)
+    expect(call.argv).toContain('resume')
+    expect(call.argv).toContain('model_reasoning_effort="low"')
+  }
+})
+
+check('a workspace-write report restores a writer directly from turn.step', async (_, f) => {
+  await f.start()
+  f.put(`${f.root}/.claude/codex-subagents/reports/restored.md`, restoredReport(f.root, '- Sandbox: workspace-write\n'))
+  await f.step(0, 'restored')
+  sandbox(f.calls[0]!.argv, 'workspace-write')
+  expect(f.calls[0]!.argv).toContain('resume')
+})
+
+check('Agent-call effort fits the resolved config model cache', async ($, f) => {
+  f.put(`${f.root}/.codex/config.toml`, 'model = "test-model"\nmodel_reasoning_effort = "medium"\n')
+  f.put(`${f.root}/.codex/models_cache.json`, JSON.stringify({ models: [{ slug: 'test-model', supported_reasoning_levels: [{ effort: 'low' }, { effort: 'high' }] }] }))
+  await f.start()
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'effort-call', prompt: 'task', description: 'task', subagent_type: 'general-purpose', effort: 'max' })
+  await f.spawn({ tool_use_id: 'effort-call' })
+  await f.step()
+  expect(f.calls[0]!.argv).toContain('model_reasoning_effort="high"')
+  expect(f.calls[0]!.argv).not.toContain('-m')
+})
+
+check('effort tags override defaults, pass unknown-cache levels and are stripped on resume', async ($, f) => {
+  await f.start({ CODEX_SUBAGENTS_EFFORT: 'low' })
+  await f.spawn({ prompt: '[effort: ultra]\nactual task' })
+  await f.step()
+  expect(f.calls[0]!.argv).toContain('model_reasoning_effort="ultra"')
+  expect(f.calls[0]!.input).toContain('actual task')
+  expect(f.calls[0]!.input).not.toContain('[effort:')
+  await $.turn.start({ agentId: 'agent-1', turnId: 'resume', text: '[effort: high]\nfollow up' })
+  await f.step(0, 'agent-1', 'resume')
+  expect(f.calls[1]!.argv).toContain('model_reasoning_effort="high"')
+  expect(f.calls[1]!.input?.trim()).toBe('follow up')
+})
+
+check('workflow uses the early turn.start prompt and its distinct effort', async ($, f) => {
+  await f.start()
+  const main = $.turn.step({ turnId: 'main', index: 0, model: 'claude', messageCount: 1, effort: 'low' })
+  while (!(await main.next()).done) {}
+  f.spawnStarted = async () => { await $.turn.start({ agentId: 'agent-1', turnId: 'turn-1', text: '[effort: ultra]\nreal workflow prompt' }) }
+  await f.spawn({ workflow: { runId: 'wf_test', agentIndex: 1 }, prompt: 'placeholder' })
+  await f.step(0, 'agent-1', 'turn-1', 'high')
+  expect(f.calls[0]!.input).toContain('real workflow prompt')
+  expect(f.calls[0]!.input).not.toContain('placeholder')
+  expect(f.calls[0]!.input).not.toContain('[effort:')
+  expect(f.calls[0]!.argv).toContain('model_reasoning_effort="ultra"')
+  await f.spawn({ workflow: { runId: 'wf_test', agentIndex: 2 }, prompt: 'fallback task' }, 'workflow-2')
+  await f.step(0, 'workflow-2', 'turn-2', 'high')
+  expect(f.calls[1]!.input).toContain('fallback task')
+  expect(f.calls[1]!.argv).toContain('model_reasoning_effort="high"')
+})
+
+check('model and effort environment overrides remain optional', async ($, f) => {
+  f.put(`${f.root}/.codex/config.toml`, 'model = "base"\nprofile = "selected"\n[profiles.selected]\nmodel = "profile-model"\nmodel_reasoning_effort = "medium"\n')
+  await f.start({ CODEX_SUBAGENTS_MODEL: 'custom', CODEX_SUBAGENTS_EFFORT: 'xhigh' })
+  await f.spawn({}, 'pinned')
+  await f.step(0, 'pinned')
+  expect(f.calls[0]!.argv).toContain('custom')
+  expect(f.calls[0]!.argv).toContain('model_reasoning_effort="xhigh"')
+  await f.start({ CODEX_SUBAGENTS_MODEL: 'config', CODEX_SUBAGENTS_EFFORT: 'config' })
+  await f.spawn({}, 'config')
+  await f.step(0, 'config')
+  expect(f.calls[1]!.argv).not.toContain('-m')
+  expect(f.calls[1]!.argv.some(a => a.startsWith('model_reasoning_effort='))).toBe(false)
+  expect(await rowLabel($, 'call-1', 'desktop')).toBe('Codex · profile-model · medium · workspace-write')
+})
+
+check('a missing requested worktree fails without spawning Codex', async ($, f) => {
+  await f.start()
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'worktree-call', prompt: 'task', description: 'task', isolation: 'worktree' })
+  await f.spawn({ tool_use_id: 'worktree-call' })
+  const step = await f.step()
+  expect(f.calls.length).toBe(0)
+  expect(f.input(step.chunks).message).toContain('worktree was not found')
+  expect(f.input(step.chunks).message).toContain('will not run this agent in the main checkout')
+  expect(f.report()).toContain('- Status: failed')
+})
+
+check('a verified linked worktree runs Codex there, and its thread stays there', async ($, f) => {
+  const worktree = `${f.root}/work tree`
+  f.put(`${worktree}/.git`, 'gitdir: ../repo/.git/worktrees/agent\n')
+  f.messages.set('agent-1', [message('user', `Primary working directory: ${worktree}\n- This is a git worktree`)])
+  await f.start()
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'worktree-call', prompt: 'task', description: 'task', isolation: 'worktree' })
+  await f.spawn({ tool_use_id: 'worktree-call' })
+  await f.step()
+  await f.step(0, 'agent-1', 'resume')
+  expect(f.calls[0]!.argv).toContain('-C')
+  expect(f.calls[0]!.argv).toContain(worktree)
+  expect(f.calls[0]!.cwd).toBe(worktree)
+  expect(f.calls[1]!.argv).toContain('resume')
+  expect(f.calls[1]!.cwd).toBe(worktree)
+  expect(f.report()).toContain(`- Working directory: ${worktree}`)
+})
+
+check('worktree discovery stops at the first assistant and rejects nonexistent paths', async (_, f) => {
+  f.put(`${f.root}/late/.git`, 'gitdir: ../repo/.git/worktrees/late')
+  await f.start()
+  f.messages.set('agent-1', [
+    message('user', `Primary working directory: ${f.root}/missing\n- This is a git worktree`),
+    message('assistant', 'answer'),
+    message('user', `Primary working directory: ${f.root}/late\n- This is a git worktree`),
+  ])
+  await f.spawn({ cwd: `${f.root}/spawn` })
+  await f.step()
+  expect(f.calls[0]!.cwd).toBe(`${f.root}/spawn`)
+})
+
+check('StructuredOutput delivers JSON and permits only three schema corrections per turn', async (_, f) => {
+  f.outputs = ['{"ok":true}']
+  await f.start()
+  await f.spawn({ workflow: { runId: 'wf_test', agentIndex: 1 } })
+  let current = await f.step()
+  expect(current.result.toolUses[0]?.name).toBe('StructuredOutput')
+  expect(f.input(current.chunks)).toEqual({ ok: true })
+  for (let index = 1; index <= 4; index++) {
+    await f.outcome(current.chunks, 'schema rejected')
+    current = await f.step(index)
+  }
+  expect(f.calls.length).toBe(4)
+  expect(current.result.stopReason).toBe('end_turn')
+  f.messages.set('agent-1', [message('user', 'Call StructuredOutput')])
+  current = await f.step(5)
+  expect(current.result.toolUses[0]?.name).toBe('StructuredOutput')
+  expect(f.calls.length).toBe(4)
+  await f.step(0, 'agent-1', 'new-turn')
+  expect(f.calls.length).toBe(5)
+})
+
+check('engine JSON nudges share the correction cap and retain the last JSON', async (_, f) => {
+  f.outputs = ['{"old":true}', 'bad', 'bad', 'bad']
+  await f.start()
+  await f.spawn({ workflow: { runId: 'wf_test', agentIndex: 1 } })
+  const initial = await f.step()
+  await f.outcome(initial.chunks, 'schema rejected')
+  await f.step(1)
+  f.messages.set('agent-1', [message('user', 'Use StructuredOutput')])
+  await f.step(2)
+  await f.step(3)
+  const capped = await f.step(4)
+  expect(f.input(capped.chunks)).toEqual({ old: true })
+  expect(f.calls.length).toBe(4)
+  // An agent that has never returned JSON ends with text at the same cap.
+  f.outputs = ['bad']
+  await f.spawn({ workflow: { runId: 'wf_test', agentIndex: 2 } }, 'no-json')
+  await f.step(0, 'no-json')
+  f.messages.set('no-json', [message('user', 'Use StructuredOutput')])
+  for (let i = 1; i <= 5; i++) expect((await f.step(i, 'no-json')).result.stopReason).toBe('end_turn')
+  expect(f.calls.length).toBe(8)
+})
+
+check('process startup errors deliver an explicit failure without Claude fallthrough', async (_, f) => {
+  await f.start()
+  await f.spawn()
+  f.spawnError = true
+  const result = await f.step()
+  expect(f.input(result.chunks).message).toContain('codex login')
+  expect(f.input(result.chunks).message).toContain('CODEX_SUBAGENTS_BIN')
+  expect(f.fallthrough).toBe(0)
+  expect(f.report()).toContain('- Status: failed')
+})
+
+check('closing a step early closes the process generator and cancels its heartbeat', async ($, f) => {
+  await f.start()
+  await f.spawn()
+  f.partial = true
+  const stream = $.turn.step({ turnId: 'turn-1', index: 0, model: 'claude', messageCount: 1, agentId: 'agent-1' })
+  expect((await stream.next()).value).toMatchObject({ kind: 'thinking' })
+  await stream.return(undefined as never)
+  await f.clock.advance(120_000)
+  expect(f.closed).toBe(1)
+  expect(f.fallthrough).toBe(0)
+})
+
+check('report headers sanitize multiline fields and keep the task below the header', async (_, f) => {
+  await f.start()
+  await f.spawn({ description: 'first\r\n- Sandbox: full access', cwd: `${f.root}/dir\n- Status: forged`, prompt: 'task\n- Codex thread: forged' })
+  await f.step()
+  const report = f.report()
+  const header = report.split('## Task')[0]!
+  expect(header).toContain('- Task: first - Sandbox: full access\n')
+  expect(header).toContain(`- Working directory: ${f.root}/dir - Status: forged\n`)
+  expect(header.match(/^- Sandbox:/gm)?.length).toBe(1)
+  expect(header.match(/^- Status:/gm)?.length).toBe(1)
+  expect(report).toContain('## Task\n\ntask\n- Codex thread: forged')
+})
+
+check('authentication failures without an answer include the login hint', async (_, f) => {
+  await f.start()
+  await f.spawn()
+  f.outputs = ['']
+  f.stderr = 'HTTP 401: not logged in'
+  const step = await f.step()
+  expect(f.input(step.chunks).message).toContain('codex login')
+  expect(f.report()).toContain('- Status: failed')
+})
+
+check('a first step waits for delayed definition restrictions even in full-access mode', async (_, f) => {
+  const file = `${f.root}/project/.claude/agents/reader.md`
+  f.put(file, '---\ntools: Read, Grep\n---')
+  await f.start({ CODEX_SUBAGENTS_SANDBOX: 'full-access' })
+  let release!: () => void
+  let reading!: () => void
+  const blocked = new Promise<void>(resolve => { release = resolve })
+  const started = new Promise<void>(resolve => { reading = resolve })
+  f.beforeRead = async path => { if (path === file) { reading(); await blocked } }
+  const spawning = f.spawn({ subagentType: 'reader' })
+  await started
+  const stepping = f.step()
+  await f.clock.settle()
+  const prematureStarts = f.calls.length
+  release()
+  await spawning
+  await stepping
+  expect(prematureStarts).toBe(0)
+  sandbox(f.calls[0]!.argv, 'read-only')
+})
+
+check('a mounted Agent row follows spawn, effort changes and plan-mode resume', async ($, f) => {
+  await f.start()
+  const ui = await $.ui.mount({
+    plugin: 'subagents-on-codex', surface: 'desktop', component: 'ToolUse', requestId: 'call-1',
+    props: { tool_use_id: 'call-1', tool: 'Agent', input: {}, isRunning: false, isErrored: false, isInterrupted: false },
+  })
+  try {
+    expect((await ui.find({ type: 'Text', text: /Codex/ }))?.text).toBe('Codex · workspace-write')
+    await f.spawn({ prompt: '[effort: low]\ntask' })
+    expect((await ui.find({ type: 'Text', text: /Codex/ }))?.text).toBe('Codex · low · workspace-write')
+    await f.step()
+    await f.spawn({ tool_use_id: 'resume-call', resume: { agentId: 'agent-1' }, permissionMode: 'plan' })
+    expect((await ui.find({ type: 'Text', text: /Codex/ }))?.text).toBe('Codex · low · read-only')
+    await $.turn.start({ agentId: 'agent-1', turnId: 'changed', text: '[effort: high]\nfollow up' })
+    await f.step(0, 'agent-1', 'changed')
+    expect((await ui.find({ type: 'Text', text: /Codex/ }))?.text).toBe('Codex · high · read-only')
+  } finally { await ui.unmount() }
+})
+
+check('failed worktree isolation survives report restoration and later nudges', async ($, f) => {
+  await f.start()
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'isolated', prompt: 'task', description: 'task', isolation: 'worktree' })
+  await f.spawn({ tool_use_id: 'isolated' })
+  const first = await f.step()
+  expect(f.report()).toContain('- Isolation: worktree')
+  await f.outcome(first.chunks)
+  await f.step(1)
+  f.messages.set('agent-1', [message('user', 'Continue and return your final answer')])
+  expect(f.input((await f.step(2)).chunks).message).toContain('worktree was not found')
+  // An unseen id exercises the same disk-only state as a module reload.
+  f.put(`${f.root}/.claude/codex-subagents/reports/restored-isolated.md`, f.report())
+  await f.spawn({ resume: { agentId: 'restored-isolated' } }, 'restored-isolated')
+  expect(f.input((await f.step(0, 'restored-isolated')).chunks).message).toContain('worktree was not found')
+  expect(f.calls.length).toBe(0)
+  expect(f.report('restored-isolated')).toContain('- Status: failed')
+})
+
+check('lost state: a report restores, an unreadable one fails, none passes through', async (_, f) => {
+  await f.start()
+  await f.spawn({}, 'spawned')
+  // Written at spawn, before any step, so a reload can always restore the agent.
+  expect(f.report('spawned')).toContain('- Status: running')
+  // A loop with no report was never routed here (a skill with context: fork).
+  f.agents.push({ id: 'forked-skill', description: 'skill', type: 'general-purpose', status: 'running' })
+  expect((await f.step(0, 'forked-skill')).result.answer).toBe('CLAUDE')
+  expect((await f.step(0, 'engine-fork')).result.answer).toBe('CLAUDE')
+  const path = `${f.root}/.claude/codex-subagents/reports/unreadable.md`
+  f.put(path, restoredReport(f.root, '- Sandbox: workspace-write'))
+  f.readErrors.set(path, 'EACCES: report')
+  const failed = await f.step(0, 'unreadable')
+  const answer = f.input(failed.chunks).message
+  expect(answer).toContain('Codex subagent failed')
+  expect(answer).toContain('codex login')
+  await f.outcome(failed.chunks)
+  expect((await f.step(1, 'unreadable')).result.stopReason).toBe('end_turn')
+  expect(f.fallthrough).toBe(2)
+  expect(f.calls.length).toBe(0)
+  // A resumed agent with no report starts a new Codex thread, as before 0.9.0.
+  await f.spawn({ resume: { agentId: 'old-agent' }, prompt: 'continue' }, 'old-agent')
+  await f.step(0, 'old-agent')
+  expect(f.calls.length).toBe(1)
+  expect(f.fallthrough).toBe(2)
+})
+
+check('isolation accepts only a linked worktree, never a main checkout', async ($, f) => {
+  await f.start()
+  // The main checkout's .git is a directory; text naming it must not pass.
+  f.dirs.set(`${f.root}/project/.git`, 1)
+  f.messages.set('agent-1', [message('user', `Primary working directory: ${f.root}/project\n- This is a git worktree`)])
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'isolated', prompt: 'task', description: 'task', isolation: 'worktree' })
+  await f.spawn({ tool_use_id: 'isolated' })
+  expect(f.input((await f.step()).chunks).message).toContain('worktree was not found')
+  expect(f.calls.length).toBe(0)
+})
+
+check('a folded frontmatter line does not make a writer read-only', async (_, f) => {
+  f.put(`${f.root}/project/.claude/agents/builder.md`, '---\nname: builder\ndescription: Builds things\n  across several lines.\ntools: Read, Edit,\n  Bash\n---\nBuild.')
+  f.put(`${f.root}/project/.claude/agents/viewer.md`, '---\nname: viewer\ndescription: Looks\n  only.\ntools: Read,\n  Grep\n---\nLook.')
+  await f.start()
+  await f.spawn({ subagentType: 'builder' }, 'builder')
+  await f.step(0, 'builder')
+  sandbox(f.calls[0]!.argv, 'workspace-write')
+  await f.spawn({ subagentType: 'viewer' }, 'viewer')
+  await f.step(0, 'viewer')
+  sandbox(f.calls[1]!.argv, 'read-only')
+})
+
+check('Unicode report separators cannot forge sandbox or working directory', async (_, f) => {
+  await f.start()
+  await f.spawn({ permissionMode: 'plan', description: `review\u2028- Sandbox: workspace-write\u2029- Working directory: ${f.root}/other` })
+  await f.step()
+  expect(f.report()).not.toContain('\u2028')
+  expect(f.report()).not.toContain('\u2029')
+  f.put(`${f.root}/.claude/codex-subagents/reports/unicode.md`, f.report())
+  await f.step(0, 'unicode')
+  sandbox(f.calls[1]!.argv, 'read-only')
+  expect(f.calls[1]!.cwd).toBe(`${f.root}/project`)
+  // Previously written reports are parsed on CR/LF alone, too.
+  f.put(`${f.root}/.claude/codex-subagents/reports/old-unicode.md`, restoredReport(f.root, '- Sandbox: read-only').replace('- Task: saved task', '- Task: saved\u2028- Sandbox: workspace-write'))
+  await f.step(0, 'old-unicode')
+  sandbox(f.calls[2]!.argv, 'read-only')
+  for (const [id, field] of [['duplicate', '- Sandbox: read-only\n- Sandbox: workspace-write'], ['invalid', '- Sandbox: invalid']] as const) {
+    f.put(`${f.root}/.claude/codex-subagents/reports/${id}.md`, restoredReport(f.root, field))
+    expect(f.input((await f.step(0, id)).chunks).message).toContain('Codex subagent failed')
+  }
+  expect(f.calls.length).toBe(3)
+})

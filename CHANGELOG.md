@@ -1,0 +1,59 @@
+# Changelog
+
+## 0.9.0 — 2026-11-16
+
+- **Breaking:** Rename the project, plugin and marketplace from `codex-subagents` to `subagents-on-codex`. Existing users must uninstall `codex-subagents@codex-subagents`, remove the old marketplace and install from `Xopoko/subagents-on-codex`. Environment variables, report paths and debug log paths keep their existing names.
+- **Breaking:** Writing agents now default to Codex's `workspace-write` sandbox with no approval prompts. Full access requires `CODEX_SUBAGENTS_SANDBOX=full-access` (aliases: `bypass`, `danger-full-access`). `read-only` forces all agents read-only. Invalid values warn once per session, log the fallback and use `workspace-write`. Codex keeps `.git` read-only in this sandbox, so sandboxed agents no longer commit; the orchestrator does, or full access is set.
+- **Breaking:** Unset model and effort now use Codex's configuration instead of pinning `gpt-6.1-sol` and `high`. `config` still selects Codex's configuration. Per-agent effort still overrides the default. Effort fitting uses the resolved model's cache entry; without one, levels pass unchanged.
+- **Breaking:** Restoring a report without a Sandbox field, including reports from 0.8.0 and earlier, makes that agent read-only.
+- Keep read-only status sticky across resumes. Check built-in types, parent plan mode at spawn and resume, agent definition permission mode and tool restrictions, forced read-only mode and restored reports. Resolve definition restrictions before the agent starts. Cache definition lookups by type, with project definitions taking precedence and plugin definitions selected from the most recently modified version folder.
+- Record Agent worktree isolation requests and keep them in reports. Before every new Codex thread, require a linked worktree named in the agent's initial messages; without one, fail instead of running Codex in the main checkout.
+- Use the first turn's text for workflow agents when available, falling back to their spawn prompt. Strip effort tags from the selected prompt. Agent-tool agents keep using their spawn prompt.
+- Return explicit agent failures when Codex cannot start, a saved report cannot be read, or an unexpected routing error occurs, instead of falling through to Claude. Include installation, `codex login` or executable-path guidance. Aborted steps end quietly.
+- Write each agent's report at spawn, so a reload can always restore it. Loops with no report (engine forks, skills with `context: fork`) stay on Claude.
+- Close the inner Codex generator when delivery ends early, allowing heartbeat and process-stream cleanup. Remove delivery outcomes once read.
+- Limit StructuredOutput correction requests to three per agent turn, including engine nudges. Once exhausted, reuse the last JSON or end with text without another Codex run.
+- Add the effective Sandbox mode and the isolation request to report headers. Make header fields single-line (including Unicode line separators), restore metadata only from the header before `## Task`, and reject duplicate fields and invalid Sandbox values.
+- Show the spawned agent's actual sandbox and effort on its Agent row, refreshed when they change; keep an estimate before spawn.
+- Add behaviour tests (`claude plugin test plugins/subagents-on-codex`).
+- Prepare public installation, safety, privacy and migration documentation. Include the MIT license in the installed plugin folder.
+
+## 0.8.0 — 2026-11-14
+
+- Let the orchestrator choose per-agent reasoning effort through the Agent tool, workflow `agent()` options or an `[effort: X]` tag in prompts and messages.
+- Fit effort to levels supported by the model and preserve it in reports for restoration.
+
+## 0.7.0 — 2026-11-14
+
+- Restore an existing agent's Codex thread, directory and task from its report after a session restart or mod reload. Later messages continue that thread instead of starting over.
+
+## 0.6.0 — 2026-11-14
+
+- Save each agent's task, status, working directory, Codex thread id and final answer in `~/.claude/codex-subagents/reports/<agent id>.md`.
+- Write reports as runs start and finish. Mark a run completed only after Codex sends `turn.completed`, and provide continuation instructions for cut-off runs.
+
+## 0.5.0 — 2026-11-14
+
+- Stream a progress heartbeat once a minute while Codex runs. This prevents the engine's 10-minute response-stream silence timeout while the process and session keep running.
+
+## 0.4.0 — 2026-11-14
+
+- Make full access the default for writing agents, with `CODEX_SUBAGENTS_SANDBOX=workspace-write` available to retain the sandbox. Read-only agents stay read-only.
+- Run Agent calls requesting worktree isolation in the engine-created worktree, using its environment block.
+
+## 0.3.0 — 2026-11-14
+
+- Default subagents to `gpt-6.1-sol` with `high` reasoning effort.
+- Add `CODEX_SUBAGENTS_MODEL` and `CODEX_SUBAGENTS_EFFORT` overrides; `config` selects Codex's own configuration.
+
+## 0.2.0 — 2026-11-14
+
+- Label Agent-tool tasks `Codex · <description>`.
+- Show Codex model, reasoning effort and sandbox beneath Agent and Workflow rows, using Codex's config for display.
+
+## 0.1.0 — 2026-11-14
+
+- Initial release as `codex-subagents`: route Agent-tool subagents, teammates and Dynamic Workflow agents through `codex exec --json`, with later messages continuing the Codex thread.
+- Keep the main Claude session unchanged. Deliver results through SubagentHandback or StructuredOutput, with schema correction requests.
+- Use read-only sandboxing for built-in research agents and plan mode, and `workspace-write` for other agents.
+- Add routing disable, Codex executable and debug log environment options.
