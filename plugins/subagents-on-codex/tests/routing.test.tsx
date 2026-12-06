@@ -5,6 +5,14 @@ import type { AgentInfo, AgentSpawnInput, ApiMessage, FsEntry, On, ProcessSpawnR
 type Fixture = ReturnType<typeof fixture>
 const normalize = (path: string) => path.replace(/\\/g, '/').replace(/\/$/, '')
 const message = (role: 'user' | 'assistant', text: string): ApiMessage => ({ role, content: [{ type: 'text', text }] })
+const option = (argv: readonly string[], name: string) => argv.includes(name) ? argv[argv.indexOf(name) + 1] : undefined
+const providersJson = (...models: { id: string; provider: string }[]) => JSON.stringify({
+  providers: [...new Set(models.map(model => model.provider))].map(name => ({
+    name, type: 'openai', baseUrl: 'http://127.0.0.1:11434/v1',
+  })),
+  models,
+})
+const qwen = { id: 'qwen4', provider: 'strata', wireModel: 'local-model-35b' }
 
 function fixture($: Engine, on: On) {
   // The kit has no host filesystem beneath its hooks. Keep every file in a
@@ -32,6 +40,8 @@ function fixture($: Engine, on: On) {
   let closed = 0
   let fallthrough = 0
   let outputs = ['done']
+  let copilotEvents: object[] | undefined
+  let beforeCopilotExit: (() => Promise<void>) | undefined
   let stderr = ''
   let spawnError = false
   let partial = false
@@ -89,10 +99,29 @@ function fixture($: Engine, on: On) {
     fallthrough++
     return { turnId: e.turnId, index: e.index, answer: 'CLAUDE', toolUses: [], stopReason: 'end_turn', usage: null }
   })
+  on('process.run', (_, e) => {
+    expect(e.argv).toEqual(['where.exe', 'copilot'])
+    const shim = `${root}/VS Code/bin/copilot-shim/copilot`
+    return { value: { stdout: `${shim}\r\n${shim}.exe\r\n`, stderr: '', exitCode: 0, isStdoutTruncated: false, isStderrTruncated: false } }
+  })
   on('process.spawn', async function* (_, e) {
     calls.push(e.cwd === undefined ? e : { ...e, cwd: canon(e.cwd) })
-    if (spawnError) throw new Error('ENOENT: missing Codex CLI')
+    if (spawnError) throw new Error(`ENOENT: missing ${e.argv.includes('--output-format') ? 'Copilot' : 'Codex'} CLI`)
     try {
+      if (e.argv.includes('--output-format')) {
+        const answer = outputs.length > 1 ? outputs.shift() as string : outputs[0] ?? ''
+        const events = copilotEvents ?? [
+          { type: 'session.start' },
+          { type: 'assistant.message', data: { content: answer } },
+          { type: 'result', exitCode: 0 },
+        ]
+        // Split a line over chunks and leave the final line unterminated.
+        const jsonl = events.map(event => JSON.stringify(event)).join('\r\n')
+        yield { stream: 'stdout', text: jsonl.slice(0, 17) }
+        yield { stream: 'stdout', text: jsonl.slice(17) }
+        await beforeCopilotExit?.()
+        return { value: { code: 0, signal: null } }
+      }
       yield { stream: 'stdout', text: JSON.stringify({ type: 'thread.started', thread_id: '01234567-89ab-cdef-0123-456789abcdef' }) + '\n' }
       if (partial) yield { stream: 'stdout', text: '{"type":"item.started","item":{"type":"command_execution","command":"test"}}\n' }
       const answer = outputs.length > 1 ? outputs.shift() as string : outputs[0] ?? ''
@@ -103,7 +132,7 @@ function fixture($: Engine, on: On) {
     } finally { closed++ }
   })
   const start = async (vars: Record<string, string> = {}) => {
-    env = { HOME: root, USERPROFILE: root, CLAUDE_CONFIG_DIR: `${root}/config`, CODEX_SUBAGENTS_BIN: 'fake-codex', ...vars }
+    env = { HOME: root, USERPROFILE: root, CLAUDE_CONFIG_DIR: `${root}/config`, CODEX_SUBAGENTS_BIN: 'fake-codex', CODEX_SUBAGENTS_COPILOT_BIN: 'fake-copilot', ...vars }
     await $.session.start({ cwd: `${root}/project`, surface: 'desktop', isInteractive: false })
   }
   const spawn = async (input: Partial<AgentSpawnInput> = {}, id = 'agent-1') => {
@@ -133,6 +162,8 @@ function fixture($: Engine, on: On) {
     root, files, dirs, calls, spawns, toasts, messages, agents, readErrors, clock, put, start, spawn, step, outcome, input,
     report: (id = 'agent-1') => files.get(`${root}/.claude/codex-subagents/reports/${id}.md`) ?? '',
     set outputs(v: string[]) { outputs = v },
+    set copilotEvents(v: object[]) { copilotEvents = v },
+    set beforeCopilotExit(v: (() => Promise<void>) | undefined) { beforeCopilotExit = v },
     set stderr(v: string) { stderr = v },
     set spawnError(v: boolean) { spawnError = v },
     set partial(v: boolean) { partial = v },
@@ -157,12 +188,12 @@ const sandbox = (args: readonly string[], mode: string) => {
   expect(args).not.toContain('--dangerously-bypass-approvals-and-sandbox')
 }
 
-async function rowLabel($: Engine, toolUseId: string, surface: 'terminal' | 'desktop') {
+async function rowLabel($: Engine, toolUseId: string, surface: 'terminal' | 'desktop', prompt?: string) {
   const ui = await $.ui.mount({
     plugin: 'subagents-on-codex', surface, component: 'ToolUse', requestId: toolUseId,
-    props: { tool_use_id: toolUseId, tool: 'Agent', input: {}, isRunning: false, isErrored: false, isInterrupted: false },
+    props: { tool_use_id: toolUseId, tool: 'Agent', input: prompt ? { prompt } : {}, isRunning: false, isErrored: false, isInterrupted: false },
   })
-  try { return (await ui.find({ type: 'Text', text: /Codex/ }))?.text }
+  try { return (await ui.find({ type: 'Text', text: /Codex|Copilot/ }))?.text }
   finally { await ui.unmount() }
 }
 
@@ -493,6 +524,224 @@ check('workflow uses the early turn.start prompt and its distinct effort', async
   expect(f.calls[1]!.argv).toContain('model_reasoning_effort="high"')
 })
 
+check('Copilot tags resolve canonically and SendMessage resumes the same session', async ($, f) => {
+  f.put(`${f.root}/.copilot/providers.json`, providersJson(qwen))
+  f.put(`${f.root}/.codex/models_cache.json`, JSON.stringify({ models: [{ slug: 'qwen4' }] }))
+  await f.start({ COPILOT_PROVIDER_BASE_URL: 'http://127.0.0.1:1234', COPILOT_ALLOW_ALL: 'true' })
+  expect(await rowLabel($, 'call-1', 'desktop', '[model: STRATA/QWEN4] [effort: high] task'))
+    .toBe('Copilot · strata/qwen4 · high · workspace-write')
+  await f.spawn({ prompt: '[model: Qwen4] [effort: high]\nfirst task' })
+  expect(f.spawns[0]!.description).toBe('Copilot · test task')
+  expect(await rowLabel($, 'call-1', 'desktop')).toBe('Copilot · strata/qwen4 · high · workspace-write')
+  await f.step()
+  const first = f.calls[0]!
+  const sessionId = option(first.argv, '--session-id')
+  expect(sessionId).toMatch(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/)
+  expect(first.argv.slice(0, 5)).toEqual(['fake-copilot', '--output-format', 'json', '--no-ask-user', '--disable-builtin-mcps'])
+  expect(option(first.argv, '--model')).toBe('strata/qwen4')
+  expect(normalize(option(first.argv, '-C') ?? '')).toContain(`${f.root}/project`)
+  expect(option(first.argv, '-p')).toContain('first task')
+  expect(option(first.argv, '-p')).not.toContain('[model:')
+  expect(first.input).toBeUndefined()
+  for (const name of ['CLAUDECODE', 'ANTHROPIC_API_KEY', 'COPILOT_MODEL', 'COPILOT_ALLOW_ALL',
+    ...['BASE_URL', 'TYPE', 'API_KEY', 'BEARER_TOKEN', 'WIRE_API', 'MODEL_ID', 'WIRE_MODEL'].map(key => `COPILOT_PROVIDER_${key}`)]) {
+    expect(first.env?.[name]).toBe('')
+  }
+  await $.turn.start({ agentId: 'agent-1', turnId: 'follow-up', text: '[model: strata/qwen4]\nfollow up' })
+  await f.step(0, 'agent-1', 'follow-up')
+  const followUp = f.calls[1]!.argv
+  expect(option(followUp, '--model')).toBe('strata/qwen4')
+  expect(option(followUp, '--resume')).toBe(sessionId)
+  expect(followUp).not.toContain('--session-id')
+  expect(option(followUp, '-p')?.trim()).toBe('follow up')
+})
+
+check('Copilot applies the sandbox mode and maps ultra to max', async (_, f) => {
+  f.put(`${f.root}/.copilot/providers.json`, providersJson(qwen))
+  for (const [mode, type, flags] of [
+    ['workspace-write', 'general-purpose', ['--allow-all-tools', '--sandbox']],
+    ['full-access', 'general-purpose', ['--allow-all']],
+    ['full-access', 'Explore', ['--deny-tool', 'write']],
+    ['read-only', 'general-purpose', ['--deny-tool', 'write']],
+  ] as const) {
+    await f.start({ CODEX_SUBAGENTS_SANDBOX: mode })
+    const id = `${mode}-${type}`
+    await f.spawn({ subagentType: type, prompt: '[model: qwen4] [effort: ultra] task' }, id)
+    await f.step(0, id)
+    const argv = f.calls.at(-1)!.argv
+    expect(argv.filter(arg => ['--allow-all', '--allow-all-tools', '--sandbox', '--deny-tool', 'write'].includes(arg))).toEqual([...flags])
+    expect(option(argv, '--reasoning-effort')).toBe('max')
+  }
+})
+
+check('Copilot JSONL supplies the last answer, details and explicit failures', async (_, f) => {
+  f.put(`${f.root}/.copilot/providers.json`, providersJson(qwen))
+  f.copilotEvents = [
+    { type: 'assistant.message', data: { content: 'first message' } },
+    { type: 'tool.execution_start', data: { toolName: 'powershell', arguments: { command: 'echo hi' } } },
+    { type: 'tool.execution_complete', data: { toolName: 'powershell', success: true } },
+    { type: 'tool.execution_start', data: { toolName: 'bash', arguments: { command: 'pwd' } } },
+    { type: 'tool.execution_start', data: { toolName: 'write' } },
+    { type: 'model.call_final_result', ephemeral: true, data: { result: 'success' } },
+    { type: 'assistant.message', data: { content: 'final answer' } },
+    { type: 'assistant.message', data: { content: '' } },
+    { type: 'result', exitCode: 0, usage: { codeChanges: { filesModified: ['one.ts', 'two.ts'] } } },
+  ]
+  await f.start({ CODEX_SUBAGENTS_DEBUG: '1' })
+  await f.spawn({ prompt: '[model: qwen4] task' })
+  const done = await f.step()
+  const answer = f.input(done.chunks).message
+  expect(done.result.toolUses[0]?.name).toBe('SubagentHandback')
+  expect(answer).toContain('final answer\n\n[copilot session ')
+  expect(answer).not.toContain('first message')
+  expect(answer).toContain('2 commands; files changed: one.ts, two.ts]')
+  expect(f.report()).toContain('- Status: completed')
+  expect(f.report()).toContain('- Files changed: one.ts, two.ts')
+  f.copilotEvents = [
+    { type: 'session.error', data: { message: 'Execution failed: model unavailable' } },
+    { type: 'result', exitCode: 2 },
+  ]
+  await f.spawn({ prompt: '[model: qwen4] task' }, 'rejected')
+  expect(f.input((await f.step(0, 'rejected')).chunks).message).toContain('Execution failed: model unavailable')
+  expect(f.report('rejected')).toContain('- Status: failed')
+  expect(f.files.get(`${f.root}/.claude/codex-subagents-debug.jsonl`)).toContain('"exit":2')
+  f.spawnError = true
+  await f.spawn({ prompt: '[model: qwen4] task' }, 'missing-cli')
+  const missing = f.input((await f.step(0, 'missing-cli')).chunks).message
+  expect(missing).toContain('GitHub Copilot CLI')
+  expect(missing).toContain('CODEX_SUBAGENTS_COPILOT_BIN')
+  expect(f.fallthrough).toBe(0)
+})
+
+check('long Copilot prompts go in numbered task files on new and resumed runs', async ($, f) => {
+  f.put(`${f.root}/.copilot/providers.json`, providersJson(qwen))
+  await f.start()
+  const task = 'a'.repeat(24_001)
+  const dir = `${f.root}/.claude/codex-subagents/tasks`
+  await f.spawn({ subagentType: 'Explore', prompt: `[model: qwen4]\n${task}` })
+  await f.step()
+  await $.turn.start({ agentId: 'agent-1', turnId: 'long', text: task })
+  await f.step(0, 'agent-1', 'long')
+  for (const [i, { argv }] of f.calls.entries()) {
+    const path = `${dir}/agent-1-${i + 1}.md`
+    expect(option(argv, '--add-dir')).toBe(dir)
+    expect(option(argv, '-p')).toBe(`Your full task is in the file ${path}. Read the whole file before doing anything else, then do the task exactly as written there.`)
+    const written = f.files.get(path)
+    expect(i ? written : written?.split('TASK:\n')[1]?.trim()).toBe(task)
+    expect(option(argv, '--deny-tool')).toBe('write')
+  }
+  expect(f.files.get(`${dir}/agent-1-1.md`)).toContain('This is a read-only task')
+})
+
+check('Copilot registry precedence and ambiguous aliases leave ordinary Codex routing intact', async (_, f) => {
+  const copilotHome = `${f.root}/copilot-home`
+  const explicit = `${f.root}/registry.json`
+  f.put(`${f.root}/.copilot/providers.json`, providersJson(qwen))
+  f.put(`${copilotHome}/providers.json`, providersJson({ id: 'alternative', provider: 'local' }))
+  f.put(explicit, providersJson(qwen, { id: 'qwen4', provider: 'local' }))
+  f.put(`${f.root}/.codex/models_cache.json`, JSON.stringify({ models: [{ slug: 'gpt-6.1-sol' }] }))
+  await f.start({ COPILOT_HOME: copilotHome, COPILOT_PROVIDERS_CONFIG: explicit })
+  for (const [i, prompt, binary, model] of [
+    ['ambiguous', '[model: qwen4] task', 'fake-codex', undefined],
+    ['qualified', '[model: LOCAL/qwen4] task', 'fake-copilot', 'local/qwen4'],
+    ['untagged', 'task', 'fake-codex', undefined],
+    ['openai', '[model: gpt-6.1-sol] task', 'fake-codex', 'gpt-6.1-sol'],
+  ] as const) {
+    await f.spawn({ prompt }, i)
+    await f.step(0, i)
+    const argv = f.calls.at(-1)!.argv
+    expect(argv[0]).toBe(binary)
+    expect(option(argv, binary === 'fake-copilot' ? '--model' : '-m')).toBe(model)
+  }
+  expect(f.toasts).toEqual(['Unknown Codex model "qwen4" in [model: …]; using the default.'])
+  await f.start({ COPILOT_HOME: copilotHome, OS: 'Windows_NT', CODEX_SUBAGENTS_COPILOT_BIN: '' })
+  await f.spawn({ prompt: '[model: alternative] task' }, 'copilot-home')
+  await f.step(0, 'copilot-home')
+  expect(f.calls.at(-1)!.argv[0]).toBe(`${f.root}/VS Code/bin/copilot-shim/copilot.exe`)
+  expect(option(f.calls.at(-1)!.argv, '--model')).toBe('local/alternative')
+  f.put(explicit, '{ invalid JSON')
+  await f.start({ COPILOT_HOME: copilotHome, COPILOT_PROVIDERS_CONFIG: explicit })
+  await f.spawn({ prompt: '[model: alternative] task' }, 'invalid-config')
+  await f.step(0, 'invalid-config')
+  expect(f.calls.at(-1)!.argv[0]).toBe('fake-codex')
+})
+
+check('running agents keep their harness and can change models within Copilot', async ($, f) => {
+  f.put(`${f.root}/.copilot/providers.json`, providersJson(qwen, { id: 'other', provider: 'strata' }))
+  await f.start({ CODEX_SUBAGENTS_MODEL: 'gpt-6.1-sol' })
+  await f.spawn({ prompt: '[model: qwen4] task' }, 'copilot-agent')
+  await f.step(0, 'copilot-agent')
+  await f.spawn({}, 'codex-agent')
+  await f.step(0, 'codex-agent')
+  const sessionId = option(f.calls[0]!.argv, '--session-id')
+  for (const [id, model, expected] of [
+    ['copilot-agent', 'gpt-6.1-sol', 'strata/qwen4'],
+    ['codex-agent', 'qwen4', 'gpt-6.1-sol'],
+    ['copilot-agent', 'other', 'strata/other'],
+  ] as const) {
+    await $.turn.start({ agentId: id, turnId: model, text: `[model: ${model}] keep working` })
+    await f.step(0, id, model)
+    const argv = f.calls.at(-1)!.argv
+    if (id === 'copilot-agent') {
+      expect(argv[0]).toBe('fake-copilot')
+      expect(option(argv, '--resume')).toBe(sessionId)
+      expect(option(argv, '--model')).toBe(expected)
+      expect(option(argv, '-p')).toBe('keep working')
+    } else {
+      expect(argv.slice(0, 3)).toEqual(['fake-codex', 'exec', 'resume'])
+      expect(option(argv, '-m')).toBe(expected)
+    }
+  }
+  expect(f.toasts).toEqual([
+    'Cannot switch an agent between Codex and Copilot mid-session; keeping strata/qwen4.',
+    'Cannot switch an agent between Codex and Copilot mid-session; keeping gpt-6.1-sol.',
+  ])
+})
+
+check('a Copilot report restores its harness, model and session ID', async ($, f) => {
+  f.put(`${f.root}/.copilot/providers.json`, providersJson(qwen))
+  await f.start()
+  await f.spawn({ prompt: '[model: qwen4] [effort: xhigh]\noriginal task' })
+  await f.step()
+  const sessionId = option(f.calls[0]!.argv, '--session-id')
+  const report = f.report()
+  expect(report).toContain('- Harness: copilot\n')
+  expect(report).toContain(`- Copilot session: ${sessionId}\n`)
+  await f.start()
+  f.put(`${f.root}/.claude/codex-subagents/reports/restored-copilot.md`, report)
+  await f.spawn({ resume: { agentId: 'restored-copilot' } }, 'restored-copilot')
+  await $.turn.start({ agentId: 'restored-copilot', turnId: 'restored', text: 'continue' })
+  await f.step(0, 'restored-copilot', 'restored')
+  const argv = f.calls[1]!.argv
+  expect(argv[0]).toBe('fake-copilot')
+  expect(option(argv, '--resume')).toBe(sessionId)
+  expect(option(argv, '--model')).toBe('strata/qwen4')
+  expect(option(argv, '--reasoning-effort')).toBe('xhigh')
+  expect(option(argv, '-p')).toBe('continue')
+})
+
+check('workflow Copilot answers, schema corrections and nudges reuse its session', async ($, f) => {
+  f.put(`${f.root}/.copilot/providers.json`, providersJson(qwen))
+  f.outputs = ['{"ok":false}', 'not JSON', '{"ok":true}']
+  await f.start()
+  f.spawnStarted = async () => { await $.turn.start({ agentId: 'agent-1', turnId: 'turn-1', text: '[model: qwen4] return JSON' }) }
+  await f.spawn({ workflow: { runId: 'wf_test', agentIndex: 1 }, prompt: 'placeholder' })
+  const first = await f.step()
+  expect(first.result.toolUses[0]?.name).toBe('StructuredOutput')
+  expect(f.input(first.chunks)).toEqual({ ok: false })
+  expect(option(f.calls[0]!.argv, '-p')).toContain('return JSON')
+  await f.outcome(first.chunks, 'ok must be true')
+  expect((await f.step(1)).result.answer).toBe('not JSON')
+  f.messages.set('agent-1', [message('user', 'Call StructuredOutput')])
+  const nudged = await f.step(2)
+  expect(nudged.result.toolUses[0]?.name).toBe('StructuredOutput')
+  expect(f.input(nudged.chunks)).toEqual({ ok: true })
+  const sessionId = option(f.calls[0]!.argv, '--session-id')
+  expect(option(f.calls[1]!.argv, '-p')).toContain('ok must be true')
+  expect(option(f.calls[2]!.argv, '-p')).toContain('a single JSON object')
+  expect(f.calls.slice(1).map(call => option(call.argv, '--resume'))).toEqual([sessionId, sessionId])
+})
+
 check('model and effort environment overrides remain optional', async ($, f) => {
   f.put(`${f.root}/.codex/config.toml`, 'model = "base"\nprofile = "selected"\n[profiles.selected]\nmodel = "profile-model"\nmodel_reasoning_effort = "medium"\n')
   await f.start({ CODEX_SUBAGENTS_MODEL: 'custom', CODEX_SUBAGENTS_EFFORT: 'xhigh' })
@@ -605,14 +854,34 @@ check('process startup errors deliver an explicit failure without Claude fallthr
 })
 
 check('closing a step early closes the process generator and cancels its heartbeat', async ($, f) => {
+  f.put(`${f.root}/.copilot/providers.json`, providersJson(qwen))
   await f.start()
-  await f.spawn()
   f.partial = true
-  const stream = $.turn.step({ turnId: 'turn-1', index: 0, model: 'claude', messageCount: 1, agentId: 'agent-1' })
-  expect((await stream.next()).value).toMatchObject({ kind: 'thinking' })
-  await stream.return(undefined as never)
-  await f.clock.advance(120_000)
-  expect(f.closed).toBe(1)
+  f.copilotEvents = [
+    { type: 'session.start' },
+    { type: 'tool.execution_start', data: { toolName: 'shell', arguments: { command: 'echo hi' } } },
+    { type: 'result', exitCode: 0 },
+  ]
+  for (const [id, prompt] of [['codex', 'task'], ['copilot', '[model: qwen4] task']] as const) {
+    await f.spawn({ prompt }, id)
+    const stream = $.turn.step({ turnId: id, index: 0, model: 'claude', messageCount: 1, agentId: id })
+    let release!: () => void
+    const exit = new Promise<void>(resolve => { release = resolve })
+    f.beforeCopilotExit = () => exit
+    expect((await stream.next()).value).toMatchObject({ kind: 'thinking' })
+    try {
+      if (id === 'copilot') {
+        const heartbeat = stream.next()
+        await f.clock.advance(60_000)
+        const chunk = (await heartbeat).value as TurnStepChunk
+        expect(chunk.kind).toBe('thinking')
+        expect(chunk.kind === 'thinking' && chunk.text).toMatch(/Copilot working.*1 commands.*running: echo hi/)
+      }
+    } finally { release() }
+    await stream.return(undefined as never)
+    await f.clock.advance(120_000)
+  }
+  expect(f.closed).toBe(2)
   expect(f.fallthrough).toBe(0)
 })
 

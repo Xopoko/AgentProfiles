@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.0 — 2026-12-06
+
+- Route agents tagged with a configured BYOK model to GitHub Copilot CLI. Use `[model: <id>]` for a unique ID or `[model: <provider>/<id>]` to select its provider. Untagged agents still use Codex.
+- Keep Copilot sessions across messages and report restores. Show the CLI in Agent labels and keep each agent on the same CLI after its first run.
+- Apply Copilot permission flags for each sandbox mode, map `ultra` to `max` and store oversized prompts in task files. Set `CODEX_SUBAGENTS_COPILOT_BIN` to override the executable.
+
 ## 0.10.0 — 2026-12-06
 
 - Choose a per-agent Codex model with `[model: <slug>]` in Agent and workflow prompts or later messages. Model and effort tags can share a line. Each Agent row shows its effective model, and reports preserve an explicit choice across restores.

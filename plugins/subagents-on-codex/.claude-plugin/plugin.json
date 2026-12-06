@@ -1,10 +1,10 @@
 {
   "name": "subagents-on-codex",
-  "version": "0.10.0",
-  "description": "Runs every Claude Code subagent (Agent tool, teammates, Dynamic Workflow agents) on the Codex CLI instead of a Claude model.",
+  "version": "0.11.0",
+  "description": "Runs Claude Code subagents on the Codex CLI or routes them to GitHub Copilot CLI by model tag.",
   "author": { "name": "Xopoko" },
   "homepage": "https://github.com/Xopoko/subagents-on-codex",
   "repository": "https://github.com/Xopoko/subagents-on-codex",
   "license": "MIT",
-  "keywords": ["codex", "subagents", "orchestration", "workflows"]
+  "keywords": ["codex", "copilot", "subagents", "orchestration", "workflows"]
 }

@@ -1,20 +1,20 @@
 # subagents-on-codex
 
-Run every Claude Code subagent on the OpenAI Codex CLI. Claude keeps planning, delegating and reviewing; Codex does the delegated work.
+Run Claude Code subagents on the OpenAI Codex CLI by default. A model tag can select a BYOK model through GitHub Copilot CLI. Claude keeps planning, delegating and reviewing.
 
 [![CI](https://github.com/Xopoko/subagents-on-codex/actions/workflows/ci.yml/badge.svg)](https://github.com/Xopoko/subagents-on-codex/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/Xopoko/subagents-on-codex)](https://github.com/Xopoko/subagents-on-codex/releases/latest)
 [![License](https://img.shields.io/github/license/Xopoko/subagents-on-codex)](LICENSE)
 
-In a session that delegates, subagents and workflow agents do the hands-on work. Other integrations add Codex as an option, so that work goes to Codex only when Claude picks it. This mod moves the routing into the engine: any agent Claude spawns runs as `codex exec` on your Codex plan and comes back to Claude as an ordinary subagent result.
+The mod routes delegation in the engine. A subagent runs through the selected CLI and comes back to Claude as an ordinary subagent result.
 
 ## What changes for you
 
-- Routing happens in the engine. Built-in Explore, Plan and general-purpose agents, plugin agents, teammates and workflow agents run on Codex. Claude does not have to choose a Codex agent.
-- You keep the Agent tool, task list and SendMessage. Tasks appear as `Codex · <description>`, and a dim line under each Agent row names its sandbox and, when known, its model and effort, such as `Codex · gpt-6.1-sol · high · workspace-write`.
-- Dynamic Workflow `agent()` calls run on Codex too. Schema outputs return through `StructuredOutput`, with up to three correction requests per agent turn.
-- Claude can choose a Codex model per agent with a `[model: <slug>]` tag and set reasoning effort with the Agent tool's `effort` or an `[effort: X]` tag. Tags go at the start of a line in an Agent prompt, workflow prompt or message. The mod fits effort, including `ultra`, to the chosen model's supported levels when its cache entry is available.
-- Writing agents default to `workspace-write`; read-only agents stay read-only. Codex failures return as agent errors instead of silently falling back to Claude.
+- Built-in Explore, Plan and general-purpose agents, plugin agents, teammates and workflow agents use the same routing.
+- You keep the Agent tool, task list and SendMessage. Tasks appear as `Codex · <description>` or `Copilot · <description>`. Agent rows show the active CLI, model, effort and sandbox when available.
+- Dynamic Workflow `agent()` schema outputs return through `StructuredOutput`, with up to three correction requests per agent turn.
+- Use `[model: <slug>]` at the start of a line in an Agent prompt, workflow prompt or message. A match in Copilot's `providers.json` selects Copilot. Use `[effort: X]` or the Agent tool's `effort` to set reasoning effort.
+- Writing agents default to `workspace-write`. Read-only agents stay read-only. CLI failures return as agent errors.
 
 ## Quick start
 
@@ -42,6 +42,7 @@ Requirements:
 
 - Claude Code with the Mods API and plugin support.
 - Codex CLI installed and logged in with `codex login`.
+- For tagged Copilot agents, GitHub Copilot CLI and a configured BYOK model. [Copilot setup and example](plugins/subagents-on-codex/README.md#github-copilot-cli).
 
 Tested on Windows 11 with Claude Code 2.1.321 and Codex CLI 0.166.0. macOS and Linux are untested.
 On Windows, the mod can find the native `codex.exe` shipped by the npm package.
@@ -62,13 +63,15 @@ flowchart TD
     A["Claude main session"] --> B["Agent tool / workflow agent() / teammate"]
     B --> C["Mod's turn.step hook"]
     C --> D["codex exec --json in the agent's working directory"]
+    C --> G["Copilot CLI for a matching BYOK model tag"]
     D --> E["Result via SubagentHandback or StructuredOutput"]
+    G --> E
     E --> F["Claude reads the result"]
 ```
 
 The mod streams a progress heartbeat once a minute to prevent the engine's 10-minute timeout for a silent response stream.
-SendMessage follow-ups continue the same Codex thread, including after a session restart when its saved report is available.
-Reports on disk keep the task, answer, working directory and Codex thread ID.
+SendMessage follow-ups continue the same Codex thread or Copilot session, including after a restart when its saved report is available.
+Reports on disk keep the task, answer, working directory, harness and thread or session ID.
 
 See the [reference](plugins/subagents-on-codex/README.md#how-it-works) for routing and result delivery.
 
@@ -87,10 +90,10 @@ Claude Code's permission rules and hooks do not govern Codex commands. Network a
 Codex keeps `.git` read-only in `workspace-write`, so sandboxed agents edit files and Claude commits.
 Agents can commit with full access.
 
-An Agent call requesting worktree isolation requires a verified linked worktree.
-If none is found, the mod refuses to run Codex in the main checkout.
+An Agent call requesting worktree isolation requires a verified linked worktree before either CLI runs.
 
 Subagent tasks and files Codex reads go to OpenAI under your Codex account and its terms.
+Copilot sends prompts and tool results to the model provider configured for that agent.
 The main Claude session and returned agent results go to Anthropic.
 
 Claude Code's session variables, including messaging tokens, OAuth data, account email and session IDs, are blanked in the Codex process.
@@ -114,7 +117,7 @@ Set environment variables before starting Claude Code:
 | `CODEX_SUBAGENTS_MODEL` | Unset or `config`: use Codex's configuration. Otherwise, set a default Codex model ID. A `[model: <slug>]` tag takes precedence. |
 | `CODEX_SUBAGENTS_EFFORT` | Unset or `config`: use Codex's configuration. Levels: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, subject to model support. Per-agent effort takes precedence. |
 
-See the [environment variable reference](plugins/subagents-on-codex/README.md#environment-variables) for `CODEX_SUBAGENTS_BIN`, `CODEX_SUBAGENTS_DEBUG` and details.
+See the [environment variable reference](plugins/subagents-on-codex/README.md#environment-variables) for `CODEX_SUBAGENTS_BIN`, `CODEX_SUBAGENTS_COPILOT_BIN` and `CODEX_SUBAGENTS_DEBUG`.
 
 ## When to use something else
 
@@ -185,7 +188,7 @@ claude plugin test plugins/subagents-on-codex
 claude plugin validate plugins/subagents-on-codex
 ```
 
-The 33 behaviour tests use the engine's test kit with a fake Codex process.
+The behaviour tests use the engine's test kit with fake Codex and Copilot processes.
 See [CONTRIBUTING.md](CONTRIBUTING.md) for local development and [SECURITY.md](SECURITY.md) for private vulnerability reports.
 
 ## License and affiliation

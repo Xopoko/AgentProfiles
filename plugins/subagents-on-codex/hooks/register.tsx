@@ -1,25 +1,28 @@
-import type { Register, EngineInterface, TurnStepChunk } from 'claude-code'
+import type { Register, EngineInterface, ProcessSpawnRequest, TurnStepChunk } from 'claude-code'
 
 // subagents-on-codex: every subagent the engine spawns (Agent tool, teammates,
 // Dynamic Workflow agent() calls) gets its model requests answered by the
-// Codex CLI instead of a Claude model. The main loop and the engine's own
+// Codex CLI by default or GitHub Copilot CLI by model tag. The engine's own
 // forks (compaction, memory) are left alone.
 //
 // The engine expects some agents to hand their result over through a tool:
 // SubagentHandback({ message }) for an Agent-tool subagent in the desktop app,
 // StructuredOutput(<json>) for a workflow agent() with a schema. The mod makes
-// those calls itself with what Codex returned; a schema rejection goes back
-// to the same Codex thread to be fixed.
+// those calls itself with what the harness returned; a schema rejection goes
+// back to the same thread or session to be fixed.
 
 type DeliveryTool = 'SubagentHandback' | 'StructuredOutput'
 type Outcome = { isError: boolean; text: string }
+type Harness = 'codex' | 'copilot'
 
 type RoutingOverrides = {
+  harness?: Harness
   model?: string
   effort?: string
 }
 
 type Routed = RoutingOverrides & {
+  harness: Harness
   id: string
   description: string
   agentType: string
@@ -53,6 +56,7 @@ const notCodex = new Set<string>()
 const debugLines: string[] = []
 
 let codexBin: string[] = ['codex']
+let copilotBin = 'copilot'
 let isEnabled = true
 let debugPath: string | undefined
 let codexModel = { model: '', effort: '' }
@@ -66,8 +70,9 @@ let pinned = { model: '', effort: '' }
 // included). Claude's levels low…max are Codex's own names. A level the model
 // does not take is fitted to a supported level (at least the minimum).
 const EFFORT_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
-const ROUTING_TAG = /^[ \t]*\[(model|effort):[ \t]*([a-z0-9._-]+)[ \t]*\][ \t]*/i
+const ROUTING_TAG = /^[ \t]*\[(model|effort):[ \t]*([a-z0-9._/-]+)[ \t]*\][ \t]*/i
 const MODEL_SLUG = /^[a-z0-9._-]+$/i
+const COPILOT_MODEL_SLUG = /^[a-z0-9._-]+\/[a-z0-9._-]+$/i
 const agentCallEffort = new Map<string, string>()
 const agentCallIsolation = new Map<string, string>()
 const agentsByCall = new Map<string, string>()
@@ -77,6 +82,7 @@ let sessionCwd = ''
 let configDir = ''
 let sessionEffort: string | undefined
 let modelLevels = new Map<string, string[]>()
+let copilotModels = new Map<string, string | null>()
 
 const readRoutingTags = (prompt: string) => {
   let model: string | undefined
@@ -102,18 +108,37 @@ const readRoutingTags = (prompt: string) => {
 }
 
 const modelOf = (r?: RoutingOverrides) => r?.model ?? codexModel.model
+const harnessName = (harness?: Harness) => harness === 'copilot' ? 'Copilot' : 'Codex'
 
-const isKnownModel = (slug: string) => modelLevels.size === 0 || modelLevels.has(slug.toLowerCase())
+const isKnownModel = (slug: string) =>
+  MODEL_SLUG.test(slug) && (modelLevels.size === 0 || modelLevels.has(slug.toLowerCase()))
 
-const selectTaggedModel = ($: EngineInterface, slug: string) => {
-  if (isKnownModel(slug)) return slug
-  const key = slug.toLowerCase()
-  if (!unknownModels.has(key)) {
-    unknownModels.add(key)
+const findTaggedModel = (slug?: string): { harness: Harness; model: string } | undefined => {
+  if (!slug) return undefined
+  const copilot = copilotModels.get(slug.toLowerCase())
+  if (copilot) return { harness: 'copilot', model: copilot }
+  if (isKnownModel(slug)) return { harness: 'codex', model: slug }
+  return undefined
+}
+
+const warnUnknownModel = ($: EngineInterface, slug: string, agent?: Routed) => {
+  const name = harnessName(agent?.harness)
+  const key = `${name}/${slug.toLowerCase()}`
+  if (unknownModels.has(key)) return
+  unknownModels.add(key)
+  if (agent?.harness === 'copilot') {
+    $.ui.toast(`Unknown Copilot model ${JSON.stringify(slug)} in [model: …]; keeping ${modelOf(agent)}.`)
+    debug($, { ev: 'model.fallback', value: slug, fallback: modelOf(agent) })
+  } else {
     $.ui.toast(`Unknown Codex model ${JSON.stringify(slug)} in [model: …]; using the default.`)
     debug($, { ev: 'model.fallback', value: slug, fallback: codexModel.model || 'Codex config' })
   }
-  return undefined
+}
+
+const selectTaggedModel = ($: EngineInterface, slug: string | undefined, agent?: Routed) => {
+  const selected = findTaggedModel(slug)
+  if (slug && !selected) warnUnknownModel($, slug, agent)
+  return selected
 }
 
 const fitEffort = (level: string, model: string) => {
@@ -126,7 +151,45 @@ const fitEffort = (level: string, model: string) => {
 
 const effortOf = (r?: RoutingOverrides) => {
   const level = r?.effort ?? pinned.effort
+  if (r?.harness === 'copilot') return level === 'ultra' ? 'max' : level
   return level ? fitEffort(level, modelOf(r)) : ''
+}
+
+const readCopilotModels = async ($: EngineInterface, home: string | undefined) => {
+  const names = new Map<string, string | null>()
+  try {
+    const config = await $.env.get('COPILOT_PROVIDERS_CONFIG')
+    const copilotHome = (await $.env.get('COPILOT_HOME')) || (home ? `${home}/.copilot` : undefined)
+    const path = config || (copilotHome ? `${copilotHome}/providers.json` : undefined)
+    if (!path) return names
+    const registry = JSON.parse((await $.fs.read(path)).replace(/^\uFEFF/, '')) as {
+      providers?: { name?: string; baseUrl?: string }[]
+      models?: { id?: string; provider?: string }[]
+    }
+    if (!Array.isArray(registry?.providers) || !Array.isArray(registry?.models)) return names
+    const providers = new Set<string>()
+    for (const provider of registry.providers) {
+      if (typeof provider?.name !== 'string' || !provider.name || providers.has(provider.name) ||
+          typeof provider.baseUrl !== 'string' || !provider.baseUrl) return names
+      providers.add(provider.name)
+    }
+    for (const model of registry.models) {
+      if (typeof model?.id !== 'string' || !model.id ||
+          typeof model.provider !== 'string' || !providers.has(model.provider)) return names
+    }
+    const index = (tag: string, canonical: string) => {
+      const key = tag.toLowerCase()
+      names.set(key, !names.has(key) || names.get(key) === canonical ? canonical : null)
+    }
+    for (const { id, provider } of registry.models) {
+      const canonical = `${provider}/${id}`
+      if (id && COPILOT_MODEL_SLUG.test(canonical)) {
+        index(canonical, canonical)
+        index(id, canonical)
+      }
+    }
+  } catch {}
+  return names
 }
 
 const readModelLevels = async ($: EngineInterface, home: string | undefined) => {
@@ -267,8 +330,9 @@ const readCodexModel = async ($: EngineInterface, home: string | undefined) => {
   }
 }
 
-const codexLabel = (sandbox?: string, overrides?: RoutingOverrides) =>
-  ['Codex', modelOf(overrides), effortOf(overrides) || codexModel.effort, sandbox].filter(Boolean).join(' · ')
+const harnessLabel = (sandbox?: string, overrides?: RoutingOverrides) =>
+  [harnessName(overrides?.harness), modelOf(overrides), effortOf(overrides) || (overrides?.harness === 'copilot' ? '' : codexModel.effort), sandbox]
+    .filter(Boolean).join(' · ')
 
 const debug = ($: EngineInterface, entry: Record<string, unknown>) => {
   if (!debugPath) return
@@ -279,35 +343,41 @@ const debug = ($: EngineInterface, entry: Record<string, unknown>) => {
 
 // Each subagent's report, kept on disk under its agent id (the task id the
 // engine's notifications carry), so it survives what the session loses: a
-// rewind past the notification, or the session ending while Codex runs.
+// rewind past the notification, or the session ending while the agent runs.
 let reportDir: string | undefined
+let tasksDir: string | undefined
 
 const saveReport = ($: EngineInterface, r: Routed, status: 'running' | 'completed' | 'cut off' | 'failed', answer = '', files: string[] = []): Promise<void> => {
   if (!reportDir) return Promise.resolve()
   const line = (value: string) => value.replace(/[\r\n\u2028\u2029]+/g, ' ')
+  const name = harnessName(r.harness)
+  const sessionField = r.harness === 'copilot' ? 'Copilot session' : 'Codex thread'
   const lines = [
-    `# Codex subagent ${line(r.id)}`,
+    `# ${name} subagent ${line(r.id)}`,
     '',
     `- Task: ${line(r.description)}`,
     `- Agent type: ${line(r.agentType)}`,
     `- Status: ${status}`,
     `- Updated: ${new Date().toISOString()}`,
     `- Working directory: ${line(r.cwd)}`,
-    `- Codex thread: ${line(r.threadId ?? 'not started yet')}`,
+    `- Harness: ${line(r.harness)}`,
+    `- ${sessionField}: ${line(r.threadId ?? 'not started yet')}`,
     `- Model: ${line(modelOf(r) || 'Codex config')}${r.model ? '' : ' (default)'}`,
-    `- Effort: ${line(effortOf(r) || 'Codex config')}${r.effort ? '' : ' (default)'}`,
+    `- Effort: ${line(effortOf(r) || `${name} config`)}${r.effort ? '' : ' (default)'}`,
     `- Sandbox: ${sandboxOf(r.isReadOnly)}`,
     `- Isolation: ${line(r.isolation ?? 'none')}`,
   ]
   if (files.length) lines.push(`- Files changed: ${line(files.join(', '))}`)
   if (status === 'running' || status === 'cut off') {
+    const resume = r.harness === 'copilot'
+      ? `copilot --resume ${r.threadId ?? '<session>'}`
+      : `codex exec resume ${r.threadId ?? '<thread>'}`
     lines.push(
       '',
       status === 'running'
         ? 'Still running when this file was written. If the Claude session that ran it has ended, the run was cut off.'
-        : 'The run stopped before Codex finished its turn (the session ended, or the agent was stopped).',
-      'Partial changes are in the working directory, and the Codex',
-      `thread can be continued with \`codex exec resume ${r.threadId ?? '<thread>'}\`.`,
+        : `The run stopped before ${name} finished its turn (the session ended, or the agent was stopped).`,
+      `Partial changes are in the working directory, and the ${sessionField} can be continued with \`${resume}\`.`,
     )
   }
   lines.push('', '## Task', '', r.prompt)
@@ -337,16 +407,22 @@ const restoreFromReport = async ($: EngineInterface, id: string): Promise<Routed
   const field = (name: string) => fields.get(name)
   const sandbox = field('Sandbox')
   if (sandbox && !['read-only', 'workspace-write', 'full access'].includes(sandbox)) throw new Error('Invalid report Sandbox field')
-  const thread = field('Codex thread')
+  const harness = field('Harness') ?? 'codex'
+  if (harness !== 'codex' && harness !== 'copilot') throw new Error('Invalid report Harness field')
+  const thread = field(harness === 'copilot' ? 'Copilot session' : 'Codex thread')
   const cwd = field('Working directory')
   const agentType = field('Agent type') ?? 'general-purpose'
   const model = field('Model')
   const effort = field('Effort')
+  if (harness === 'copilot' && (!model || !COPILOT_MODEL_SLUG.test(model))) throw new Error('Invalid report Copilot model')
+  const knownModel = model && (harness === 'copilot' || isKnownModel(model)) ? model : undefined
+  if (harness === 'codex' && model && MODEL_SLUG.test(model) && !knownModel) warnUnknownModel($, model)
   if (!cwd) throw new Error('Report has no working directory')
   const task = /\n## Task\n\n([\s\S]*?)(?:\n\n## Report\n|\n?$)/.exec(text)?.[1] ?? ''
-  debug($, { ev: 'restore', id, thread, cwd })
+  debug($, { ev: 'restore', id, harness, thread, cwd })
   return {
     id,
+    harness,
     description: field('Task') ?? '',
     agentType,
     isReadOnly: READ_ONLY_TYPES.has(agentType) || writeMode === 'read-only' || !field('Sandbox') || field('Sandbox') === 'read-only' || await definitionReadOnly($, agentType),
@@ -355,7 +431,7 @@ const restoreFromReport = async ($: EngineInterface, id: string): Promise<Routed
     isolation: field('Isolation') === 'worktree' ? 'worktree' : undefined,
     threadId: thread && /^[0-9a-f-]{16,}$/i.test(thread) ? thread : undefined,
     prompt: task,
-    model: model && MODEL_SLUG.test(model) ? selectTaggedModel($, model) : undefined,
+    model: knownModel,
     effort: effort && !effort.endsWith('(default)') && EFFORT_LEVELS.includes(effort) ? effort : undefined,
     lastAnswer: '',
     corrections: 0,
@@ -390,6 +466,18 @@ const resolveCodex = async ($: EngineInterface): Promise<string[]> => {
   return ['codex.exe']
 }
 
+const resolveCopilot = async ($: EngineInterface): Promise<string> => {
+  const override = await $.env.get('CODEX_SUBAGENTS_COPILOT_BIN')
+  if (override) return override
+  if ((await $.env.get('OS')) !== 'Windows_NT') return 'copilot'
+  try {
+    const where = await $.process.run(['where.exe', 'copilot'], { timeoutMs: 10000 })
+    const exe = where.stdout.split(/\r?\n/).map(line => line.trim()).find(line => /\.exe$/i.test(line))
+    if (exe) return exe
+  } catch {}
+  return 'copilot.exe'
+}
+
 const wrapPrompt = (r: Routed, task: string) => {
   const lines = [
     `You are running as a delegated subagent (role: ${r.agentType}) for an orchestrating agent.`,
@@ -404,7 +492,7 @@ const wrapPrompt = (r: Routed, task: string) => {
   return `${lines.join('\n')}\n\nTASK:\n${task}`
 }
 
-type CodexRun = {
+type HarnessRun = {
   answer: string
   threadId?: string
   files: string[]
@@ -431,8 +519,21 @@ const HIDDEN_ENV: Record<string, string> = Object.fromEntries([
   'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN',
 ].map(name => [name, '']))
 
+const COPILOT_ENV: Record<string, string> = {
+  ...HIDDEN_ENV,
+  ...Object.fromEntries([
+    'COPILOT_PROVIDER_BASE_URL', 'COPILOT_PROVIDER_TYPE', 'COPILOT_PROVIDER_API_KEY',
+    'COPILOT_PROVIDER_BEARER_TOKEN', 'COPILOT_PROVIDER_WIRE_API',
+    'COPILOT_PROVIDER_MODEL_ID', 'COPILOT_PROVIDER_WIRE_MODEL',
+    'COPILOT_PROVIDER_API_KEY_COMMAND', 'COPILOT_PROVIDER_HEADERS', 'COPILOT_MODEL',
+    'COPILOT_ALLOW_ALL', 'COPILOT_ASSISTED_APPROVAL',
+  ].map(name => [name, ''])),
+}
+
+type Progress = { activity?: string; note?: string }
+
 // Runs Codex for one message, yielding progress lines while it works.
-async function* runCodex($: EngineInterface, r: Routed, text: string, signal: AbortSignal, onThread: () => void): AsyncGenerator<string, CodexRun, void> {
+async function* runCodex($: EngineInterface, r: Routed, text: string, signal: AbortSignal, onThread: () => void): AsyncGenerator<string, HarnessRun, void> {
   const isBypass = !r.isReadOnly && writeMode === 'full-access'
   const sandbox = r.isReadOnly ? 'read-only' : 'workspace-write'
   const common = ['--json', '--skip-git-repo-check']
@@ -450,30 +551,27 @@ async function* runCodex($: EngineInterface, r: Routed, text: string, signal: Ab
   const input = r.threadId ? text : wrapPrompt(r, text)
   debug($, { ev: 'codex.start', resume: r.threadId, model: modelOf(r), effort, input: clip(input) })
 
-  const run: CodexRun = { answer: '', files: [], commands: 0, errors: [], exitCode: null, stderrTail: '', isComplete: false }
-  const startedAt = Date.now()
-  let activity = 'starting'
-  const notes: string[] = []
-  let buffer = ''
-  const handleLine = (line: string) => {
-    if (!line.trim()) return
-    let ev: any
-    try { ev = JSON.parse(line) } catch { return }
+  return yield* runProcess($, r.harness, { argv, cwd: r.cwd, input, env: HIDDEN_ENV }, signal, (ev, run) => {
     if (ev.type === 'thread.started' && typeof ev.thread_id === 'string') {
       run.threadId = ev.thread_id
       r.threadId = ev.thread_id
-      notes.push(`Codex thread ${ev.thread_id} started in ${r.cwd}`)
       onThread()
+      return { note: `Codex thread ${ev.thread_id} started in ${r.cwd}` }
     } else if (ev.type === 'item.started' && ev.item?.type === 'command_execution' && typeof ev.item.command === 'string') {
-      activity = `running: ${clip(ev.item.command.replace(/\s+/g, ' '), 120)}`
+      return { activity: commandActivity(ev.item.command) }
     } else if (ev.type === 'item.completed' && ev.item) {
       const item = ev.item
-      if (item.type === 'agent_message' && typeof item.text === 'string') { run.answer = item.text; activity = 'writing its answer' }
-      else if (item.type === 'command_execution') { run.commands++; activity = 'thinking' }
-      else if (item.type === 'reasoning') activity = 'thinking'
-      else if (item.type === 'file_change' && Array.isArray(item.changes)) {
+      if (item.type === 'agent_message' && typeof item.text === 'string') {
+        run.answer = item.text
+        return { activity: 'writing its answer' }
+      } else if (item.type === 'command_execution') {
+        run.commands++
+        return { activity: 'thinking' }
+      } else if (item.type === 'reasoning') {
+        return { activity: 'thinking' }
+      } else if (item.type === 'file_change' && Array.isArray(item.changes)) {
         for (const c of item.changes) if (c && typeof c.path === 'string' && !run.files.includes(c.path)) run.files.push(c.path)
-        activity = `edited ${run.files.length} files`
+        return { activity: `edited ${run.files.length} files` }
       } else if (item.type === 'error' && typeof item.message === 'string' && !item.message.startsWith('Under-development features')) {
         run.errors.push(item.message)
       }
@@ -482,28 +580,117 @@ async function* runCodex($: EngineInterface, r: Routed, text: string, signal: Ab
     } else if ((ev.type === 'turn.failed' || ev.type === 'error') && (ev.error?.message || ev.message)) {
       run.errors.push(String(ev.error?.message ?? ev.message))
     }
+  })
+}
+
+const commandActivity = (command: string) => `running: ${clip(command.replace(/\s+/g, ' '), 120)}`
+
+const COPILOT_PROMPT_LIMIT = 24_000
+const writeCopilotTask = async ($: EngineInterface, id: string, prompt: string) => {
+  if (!tasksDir || !/^[\w-]+$/.test(id)) throw new Error('Cannot create a task file for this agent.')
+  // Keep files from previous runs, including those from before a reload.
+  let number = 1
+  let path = `${tasksDir}/${id}-${number}.md`
+  while (await $.fs.exists(path)) path = `${tasksDir}/${id}-${++number}.md`
+  await $.fs.write(path, prompt)
+  return { path, dir: tasksDir }
+}
+
+async function* runCopilot($: EngineInterface, r: Routed, text: string, signal: AbortSignal, onThread: () => void): AsyncGenerator<string, HarnessRun, void> {
+  if (!r.model) throw new Error('No Copilot BYOK model was selected.')
+  const sessionId = r.threadId ?? crypto.randomUUID()
+  const effort = effortOf(r)
+  const argv = [copilotBin, '--output-format', 'json', '--no-ask-user', '--disable-builtin-mcps',
+    '--model', r.model, '-C', r.cwd, r.threadId ? '--resume' : '--session-id', sessionId]
+  if (effort) argv.push('--reasoning-effort', effort)
+  if (r.isReadOnly) argv.push('--deny-tool', 'write')
+  else if (writeMode === 'full-access') argv.push('--allow-all')
+  else argv.push('--allow-all-tools', '--sandbox')
+  const input = r.threadId ? text : wrapPrompt(r, text)
+  if (input.length > COPILOT_PROMPT_LIMIT) {
+    const { path, dir } = await writeCopilotTask($, r.id, input)
+    argv.push('--add-dir', dir, '-p', `Your full task is in the file ${path}. Read the whole file before doing anything else, then do the task exactly as written there.`)
+  } else {
+    argv.push('-p', input)
+  }
+  debug($, { ev: 'copilot.start', resume: r.threadId, sessionId, model: r.model, effort, input: clip(input) })
+
+  return yield* runProcess($, r.harness, { argv, cwd: r.cwd, env: COPILOT_ENV }, signal, (ev, run) => {
+    let note: string | undefined
+    // Keep the requested UUID as soon as the CLI shows the session exists.
+    // A failure before startup can then be retried as a fresh session.
+    if (!r.threadId && (ev.type === 'session.start' || ev.type === 'assistant.turn_start' ||
+        ev.type === 'assistant.message' || ev.type === 'tool.execution_start' || ev.type === 'result' && ev.exitCode === 0)) {
+      r.threadId = sessionId
+      onThread()
+      note = `Copilot session ${sessionId} started in ${r.cwd}`
+    }
+    run.threadId = r.threadId
+    let activity: string | undefined
+    if (ev.type === 'assistant.message' && typeof ev.data?.content === 'string' && ev.data.content.trim()) {
+      run.answer = ev.data.content
+      activity = 'writing its answer'
+    } else if (ev.type === 'tool.execution_start' && /^(powershell|bash|shell)$/i.test(ev.data?.toolName ?? '')) {
+      run.commands++
+      const command = ev.data?.arguments?.command
+      if (typeof command === 'string') activity = commandActivity(command)
+    } else if (ev.type === 'tool.execution_complete' || ev.type === 'assistant.turn_end') {
+      activity = 'thinking'
+    } else if (ev.type === 'session.error' && typeof ev.data?.message === 'string') {
+      run.errors.push(ev.data.message)
+    } else if (ev.type === 'result') {
+      run.isComplete = ev.exitCode === 0
+      if (typeof ev.exitCode === 'number') run.exitCode = ev.exitCode
+      const files = ev.usage?.codeChanges?.filesModified
+      if (Array.isArray(files)) run.files = files.filter(path => typeof path === 'string')
+    }
+    return { activity, note }
+  })
+}
+
+async function* runProcess(
+  $: EngineInterface, harness: Harness, request: ProcessSpawnRequest, signal: AbortSignal,
+  onEvent: (ev: any, run: HarnessRun) => Progress | void,
+): AsyncGenerator<string, HarnessRun, void> {
+  const run: HarnessRun = { answer: '', files: [], commands: 0, errors: [], exitCode: null, stderrTail: '', isComplete: false }
+  if (signal.aborted) return run
+  const startedAt = Date.now()
+  let activity = 'starting'
+  const notes: string[] = []
+  let buffer = ''
+  const handleLine = (line: string) => {
+    if (!line.trim()) return
+    let ev: any
+    try { ev = JSON.parse(line) } catch { return }
+    if (typeof ev?.type !== 'string') return
+    const progress = onEvent(ev, run)
+    if (progress?.activity) activity = progress.activity
+    if (progress?.note) notes.push(progress.note)
   }
   const progress = () => {
     const minutes = Math.floor((Date.now() - startedAt) / 60000)
-    return `Codex working · ${minutes} min · ${run.commands} commands · ${run.files.length} files · ${activity}`
+    return `${harnessName(harness)} working · ${minutes} min · ${run.commands} commands · ${run.files.length} files · ${activity}`
   }
 
   // The engine gives up on a subagent whose response stream is silent for
-  // 10 minutes, and a Codex run can be quiet far longer (a long test suite,
+  // 10 minutes, and a run can be quiet far longer (a long test suite,
   // deep reasoning). A clock.every tick, run outside this hook's budget,
   // wakes the loop each minute to stream a progress line as thinking.
-  let wake: (() => void) | undefined
-  const nextTick = () => new Promise<'tick'>(res => { wake = () => res('tick') })
+  let wake: ((reason: 'tick' | 'abort') => void) | undefined
+  const nextTick = () => new Promise<'tick' | 'abort'>(res => { wake = res })
   let tick = nextTick()
-  const timer = $.clock.every(HEARTBEAT_MS, () => wake?.())
+  const timer = $.clock.every(HEARTBEAT_MS, () => wake?.('tick'))
+  const abort = () => wake?.('abort')
+  signal.addEventListener('abort', abort, { once: true })
 
   let stream: ReturnType<EngineInterface['process']['spawn']> | undefined
   let isDone = false
   try {
-    stream = $.process.spawn({ argv, cwd: r.cwd, input, env: HIDDEN_ENV })
+    stream = $.process.spawn(request)
     let pull = stream.next()
     while (!signal.aborted) {
       const won = await Promise.race([pull.then(step => ({ step })), tick])
+      if (won === 'abort') break
       if (won === 'tick') {
         tick = nextTick()
         yield progress()
@@ -524,27 +711,30 @@ async function* runCodex($: EngineInterface, r: Routed, text: string, signal: Ab
     }
   } finally {
     timer.cancel()
+    signal.removeEventListener('abort', abort)
     if (stream && !isDone) await stream.return(undefined as never).catch(() => {})
   }
   handleLine(buffer)
   const ended = isDone && stream ? await stream.result.catch(() => null) : null
-  run.exitCode = ended ? ended.code : null
-  debug($, { ev: 'codex.end', threadId: run.threadId, exit: run.exitCode, answer: clip(run.answer), errors: run.errors, stderr: clip(run.stderrTail) })
+  run.exitCode ??= ended?.code ?? null
+  debug($, { ev: `${harness}.end`, threadId: run.threadId, exit: run.exitCode, answer: clip(run.answer), errors: run.errors, stderr: clip(run.stderrTail) })
   return run
 }
 
-const formatAnswer = (r: Routed, run: CodexRun) => {
+const formatAnswer = (r: Routed, run: HarnessRun) => {
+  const name = harnessName(r.harness)
   if (!run.isComplete && run.answer) {
-    return `Codex was cut off before it finished. Its last message:
+    return `${name} was cut off before it finished. Its last message:
 ${run.answer}`
   }
   if (!run.answer) {
-    const why = [...run.errors, run.stderrTail.trim()].filter(Boolean).join('\n') || `codex exited with code ${run.exitCode}`
-    const hint = /\b401\b|not logged in|login/i.test(why) ? '\nRun `codex login` to authenticate the Codex CLI.' : ''
-    return `Codex subagent failed to produce an answer.\n${why}${hint}`
+    const why = [...run.errors, run.stderrTail.trim()].filter(Boolean).join('\n') || `${r.harness} exited with code ${run.exitCode}`
+    const hint = r.harness === 'codex' && /\b401\b|not logged in|login/i.test(why) ? '\nRun `codex login` to authenticate the Codex CLI.' : ''
+    return `${name} subagent failed to produce an answer.\n${why}${hint}`
   }
   if (r.isWorkflow) return run.answer
-  const meta = [`codex thread ${run.threadId ?? '?'}`, `${run.commands} commands`]
+  const session = r.harness === 'copilot' ? 'copilot session' : 'codex thread'
+  const meta = [`${session} ${run.threadId ?? '?'}`, `${run.commands} commands`]
   if (run.files.length) meta.push(`files changed: ${run.files.join(', ')}`)
   return `${run.answer}\n\n[${meta.join('; ')}]`
 }
@@ -627,7 +817,9 @@ export const register: Register = on => {
     unknownModels.clear()
     debugPath = debugOn === '1' && home ? `${home}/.claude/codex-subagents-debug.jsonl` : undefined
     reportDir = home ? `${home}/.claude/codex-subagents/reports` : undefined
+    tasksDir = home ? `${home}/.claude/codex-subagents/tasks` : undefined
     codexBin = await resolveCodex($)
+    copilotBin = await resolveCopilot($)
     pinned = await readPinned($)
     const mode = (await $.env.get('CODEX_SUBAGENTS_SANDBOX'))?.trim()
     writeMode = mode === 'full-access' || mode === 'bypass' || mode === 'danger-full-access' ? 'full-access'
@@ -639,11 +831,12 @@ export const register: Register = on => {
     const fromConfig = await readCodexModel($, home)
     codexModel = { model: pinned.model || fromConfig.model, effort: pinned.effort || fromConfig.effort }
     modelLevels = await readModelLevels($, home)
-    debug($, { ev: 'session.start', codexBin, codexModel, modelLevels: modelLevels.get(codexModel.model.toLowerCase()) ?? [], isEnabled })
+    copilotModels = await readCopilotModels($, home)
+    debug($, { ev: 'session.start', codexBin, copilotBin, codexModel, modelLevels: modelLevels.get(codexModel.model.toLowerCase()) ?? [], isEnabled })
     return started
   })
 
-  // Record every real subagent spawn so its steps can be routed to Codex.
+  // Record every real subagent spawn so its steps can be routed.
   on('agent.spawn', async ($, e, next) => {
     if (!isEnabled) return next(e)
     // A resumed loop may step before next resolves; its restriction must be
@@ -664,16 +857,18 @@ export const register: Register = on => {
         resumed.isReadOnly = true
         $.ui.invalidate('ui.render')
       }
-      // Name the task after what runs it, so the tasks list says Codex.
-      const isLabelled = !e.workflow && !e.resume && !e.isTeammate && !e.description.startsWith('Codex · ')
-      const result = await next(isLabelled ? { ...e, description: `Codex · ${e.description}` } : e)
+      const tagged = readRoutingTags(e.prompt)
+      const selected = findTaggedModel(tagged.model)
+      const name = harnessName(selected?.harness)
+      const isLabelled = !e.workflow && !e.resume && !e.isTeammate && !e.description.startsWith(`${name} · `)
+      const result = await next(isLabelled ? { ...e, description: `${name} · ${e.description}` } : e)
       const id = result.agentId ?? e.resume?.agentId
       debug($, {
         ev: 'agent.spawn', id, callEffort: agentCallEffort.get(e.tool_use_id), type: e.subagentType, workflow: e.workflow, resume: e.resume,
         fork: e.fork, teammate: e.isTeammate, cwd: e.cwd, mode: e.permissionMode, prompt: clip(e.prompt, 200), deny: result.deny,
       })
       // A resumed agent this process has not seen (the session restarted, the
-      // mod reloaded): pick up its Codex thread from its report.
+      // mod reloaded): pick up its thread or session from its report.
       let restoreError: string | undefined
       let restored: Routed | undefined
       if (id && !result.deny && !routed.has(id) && e.resume) {
@@ -682,11 +877,12 @@ export const register: Register = on => {
       }
       if (restored) routed.set(restored.id, restored)
       if (id && !result.deny && !routed.has(id)) {
-        const tagged = readRoutingTags(e.prompt)
+        if (tagged.model && !selected) warnUnknownModel($, tagged.model)
         const callEffort = e.workflow ? undefined : agentCallEffort.get(e.tool_use_id)
         agentCallEffort.delete(e.tool_use_id)
         routed.set(id, {
           id,
+          harness: selected?.harness ?? 'codex',
           description: e.description,
           agentType: e.workflow ? 'workflow-agent' : e.subagentType,
           isReadOnly: READ_ONLY_TYPES.has(e.subagentType) || e.permissionMode === 'plan' || writeMode === 'read-only' || definitionReader,
@@ -695,7 +891,7 @@ export const register: Register = on => {
           isolation: agentCallIsolation.get(e.tool_use_id),
           initializationError: restoreError,
           prompt: tagged.text,
-          model: tagged.model ? selectTaggedModel($, tagged.model) : undefined,
+          model: selected?.model,
           effort: tagged.effort ?? callEffort,
           lastAnswer: '',
           corrections: 0,
@@ -733,7 +929,7 @@ export const register: Register = on => {
     if (!id || !isEnabled) return yield* next(e)
     if (!routed.has(id) && inFlight.size) await Promise.all([...inFlight])
     if (!routed.has(id) && !notCodex.has(id)) {
-      // A Codex agent whose state this copy of the mod lost (a reload) has its
+      // An agent whose state this copy of the mod lost (a reload) has its
       // report, written at spawn. A loop with none was never routed here: the
       // engine's own forks, skills with context: fork, an agent from before the
       // mod was on. Those pass through.
@@ -742,9 +938,9 @@ export const register: Register = on => {
         if (restored) routed.set(id, restored)
         else notCodex.add(id)
       } catch (error) {
-        // A report that exists but cannot be read must not send a Codex agent to Claude.
+        // A report that exists but cannot be read must not send a routed agent to Claude.
         routed.set(id, {
-          id, description: id, agentType: 'general-purpose', isReadOnly: true,
+          id, harness: 'codex', description: id, agentType: 'general-purpose', isReadOnly: true,
           isWorkflow: false, cwd: sessionCwd, prompt: '', lastAnswer: '',
           corrections: 0, noTool: new Set(), initializationError: String(error),
         })
@@ -757,13 +953,13 @@ export const register: Register = on => {
     }
     debug($, { ev: 'turn.step', agentId: id, index: e.index, turnId: e.turnId, effort: e.effort, sessionEffort, pending: r.pending })
 
-    // Codex's progress streams as one thinking block (shown, not recorded);
+    // Progress streams as one thinking block (shown, not recorded);
     // the answer or delivery call follows it as the next block.
     let block = 0
-    const codex = async function* (task: string): AsyncGenerator<TurnStepChunk, string, void> {
+    const execute = async function* (task: string): AsyncGenerator<TurnStepChunk, string, void> {
       if (r.initializationError) throw new Error(r.initializationError)
       // Check at the point of creating a thread, including late engine nudges
-      // and retries of an agent whose previous attempt never started Codex.
+      // and retries of an agent whose previous attempt never started the CLI.
       if (!r.threadId && !r.isWorkflow) {
         const found = await worktreeOf($, id)
         // Isolation asked for a separate checkout: only a linked worktree counts.
@@ -775,7 +971,8 @@ export const register: Register = on => {
         debug($, { ev: 'workdir', cwd: r.cwd, worktree })
       }
       saveReport($, r, 'running')
-      const run = runCodex($, r, task, next.signal, () => saveReport($, r, 'running'))
+      const onThread = () => saveReport($, r, 'running')
+      const run = r.harness === 'copilot' ? runCopilot($, r, task, next.signal, onThread) : runCodex($, r, task, next.signal, onThread)
       try {
         while (true) {
           const step = await run.next()
@@ -826,15 +1023,30 @@ export const register: Register = on => {
           const level = String(e.effort)
           if (EFFORT_LEVELS.includes(level)) r.effort = level
         }
-        // A later message can change the model and effort of the same thread.
+        // A later message can change model and effort within the same harness.
         const started = turnText.get(e.turnId)
         const woke = r.threadId || r.isWorkflow && started?.trim() ? started : undefined
         const tagged = woke ? readRoutingTags(woke) : undefined
-        if (tagged?.model) r.model = selectTaggedModel($, tagged.model)
+        if (tagged?.model) {
+          const selected = selectTaggedModel($, tagged.model, r.threadId ? r : undefined)
+          if (selected) {
+            if (r.threadId && selected.harness !== r.harness) {
+              const model = modelOf(r) || 'Codex config'
+              $.ui.toast(`Cannot switch an agent between Codex and Copilot mid-session; keeping ${model}.`)
+              debug($, { ev: 'harness.switch.ignored', id, harness: r.harness, requested: selected.harness, model })
+            } else {
+              r.harness = selected.harness
+              r.model = selected.model
+            }
+          } else if (!r.threadId || r.harness === 'codex') {
+            r.harness = 'codex'
+            r.model = undefined
+          }
+        }
         if (tagged?.effort) r.effort = tagged.effort
         $.ui.invalidate('ui.render')
         if (!r.threadId && r.isWorkflow && tagged) r.prompt = tagged.text
-        plan = deliver(yield* codex(tagged ? tagged.text : r.prompt))
+        plan = deliver(yield* execute(tagged ? tagged.text : r.prompt))
       } else if (r.pending) {
         // The step after one of our delivery calls: how did it go?
         const p = r.pending
@@ -849,7 +1061,7 @@ export const register: Register = on => {
           plan = text(r.lastAnswer)
         } else if (p.tool === 'StructuredOutput' && r.corrections < 3) {
           r.corrections++
-          const fixed = yield* codex(`Your JSON was rejected by the output schema validator:\n${outcome.text}\n\nReply with the corrected JSON object only, keeping the same data.`)
+          const fixed = yield* execute(`Your JSON was rejected by the output schema validator:\n${outcome.text}\n\nReply with the corrected JSON object only, keeping the same data.`)
           r.lastAnswer = fixed
           const json = rememberJson(fixed)
           plan = json !== undefined ? call('StructuredOutput', json) : text(fixed)
@@ -865,7 +1077,7 @@ export const register: Register = on => {
           let json = rememberJson(r.lastAnswer) ?? (r.corrections >= 3 ? r.lastJson : undefined)
           if (json === undefined && r.corrections < 3) {
             r.corrections++
-            r.lastAnswer = yield* codex('Return the result of your work as a single JSON object only, nothing else.')
+            r.lastAnswer = yield* execute('Return the result of your work as a single JSON object only, nothing else.')
             json = rememberJson(r.lastAnswer)
           }
           plan = json !== undefined ? call('StructuredOutput', json) : text(r.lastAnswer)
@@ -873,14 +1085,16 @@ export const register: Register = on => {
           r.noTool.delete('SubagentHandback')
           plan = call('SubagentHandback', { message: r.lastAnswer })
         } else {
-          plan = deliver(yield* codex(nudge))
+          plan = deliver(yield* execute(nudge))
         }
       }
     } catch (error) {
       if (next.signal.aborted) return
       const why = error instanceof Error ? error.message : String(error)
-      const answer = `Codex subagent failed: ${why}\nInstall the Codex CLI and run \`codex login\`, or set CODEX_SUBAGENTS_BIN to its executable.`
-      debug($, { ev: 'codex.failure', id, error: why })
+      const answer = r.harness === 'copilot'
+        ? `Copilot subagent failed: ${why}\nInstall GitHub Copilot CLI or set CODEX_SUBAGENTS_COPILOT_BIN to its executable.`
+        : `Codex subagent failed: ${why}\nInstall the Codex CLI and run \`codex login\`, or set CODEX_SUBAGENTS_BIN to its executable.`
+      debug($, { ev: `${r.harness}.failure`, id, error: why })
       saveReport($, r, 'failed', answer)
       plan = deliver(answer)
     }
@@ -924,7 +1138,7 @@ export const register: Register = on => {
     return next(e)
   }).catch(($, e, next) => next(e))
 
-  // A line under each Agent and Workflow row naming the Codex model behind it.
+  // A line under each Agent and Workflow row showing the routing.
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
     const tool = e.props.tool
     if (!isEnabled || (tool !== 'Agent' && tool !== 'Workflow')) return next(e)
@@ -934,9 +1148,9 @@ export const register: Register = on => {
     const agent = agentId ? routed.get(agentId) : undefined
     const tagged = !agent && tool === 'Agent' && typeof input.prompt === 'string' ? readRoutingTags(input.prompt) : undefined
     const label = tool === 'Workflow'
-      ? `agents: ${codexLabel()}`
-      : codexLabel(sandboxOf(agent?.isReadOnly ?? READ_ONLY_TYPES.has(input.subagent_type ?? '')), agent ?? {
-        model: tagged?.model && isKnownModel(tagged.model) ? tagged.model : undefined,
+      ? `agents: ${harnessLabel()}`
+      : harnessLabel(sandboxOf(agent?.isReadOnly ?? READ_ONLY_TYPES.has(input.subagent_type ?? '')), agent ?? {
+        ...findTaggedModel(tagged?.model),
         effort: tagged?.effort ?? input.effort,
       })
     const { Box, Text } = $.ui.resolve(e)
