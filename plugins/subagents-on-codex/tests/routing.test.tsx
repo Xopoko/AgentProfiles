@@ -180,6 +180,7 @@ check('writers default to workspace-write and deliver SubagentHandback', async (
   await f.outcome(first.chunks)
   expect((await f.step(1)).result.answer).toContain('done')
   expect(f.calls.length).toBe(1)
+  expect(f.report()).toContain('- Model: Codex config (default)\n')
   expect(f.report()).toContain('- Sandbox: workspace-write')
   expect(f.spawns[0]!.description).toBe('Codex · test task')
   expect((await f.step(0, 'engine-fork')).result.answer).toBe('CLAUDE')
@@ -380,16 +381,111 @@ check('effort tags override defaults, pass unknown-cache levels and are stripped
   expect(f.calls[1]!.input?.trim()).toBe('follow up')
 })
 
+check('a model tag overrides the pinned model and is stripped without a cache', async (_, f) => {
+  await f.start({ CODEX_SUBAGENTS_MODEL: 'default-model' })
+  await f.spawn({ prompt: '[model: Custom.Model_2]\nReview the task.' })
+  await f.step()
+  const { argv, input } = f.calls[0]!
+  expect(argv.slice(argv.indexOf('-m'), argv.indexOf('-m') + 2)).toEqual(['-m', 'Custom.Model_2'])
+  expect(input).toContain('Review the task.')
+  expect(input).not.toContain('[model:')
+  expect(f.toasts).toEqual([])
+})
+
+check('combined tags in either order fit effort to the chosen model', async (_, f) => {
+  f.put(`${f.root}/.codex/models_cache.json`, JSON.stringify({
+    models: [
+      { slug: 'default-model', supported_reasoning_levels: [{ effort: 'ultra' }] },
+      { slug: 'tag-model', supported_reasoning_levels: [{ effort: 'max' }, { effort: 'medium' }] },
+    ],
+  }))
+  await f.start({ CODEX_SUBAGENTS_MODEL: 'default-model' })
+  const prompts = [
+    '[MODEL: Tag-Model] [effort: ultra]\nactual task',
+    '[effort: ultra][MODEL: Tag-Model] actual task',
+    '[MODEL: Tag-Model]\n[effort: ultra]\nactual task',
+  ]
+  for (const [i, prompt] of prompts.entries()) {
+    const id = `combined-${i}`
+    await f.spawn({ prompt }, id)
+    await f.step(0, id)
+    const { argv, input } = f.calls[i]!
+    expect(argv[argv.indexOf('-m') + 1]).toBe('Tag-Model')
+    expect(argv).toContain('model_reasoning_effort="max"')
+    expect(input).toContain('actual task')
+    expect(input).not.toMatch(/\[(model|effort):/i)
+  }
+})
+
+check('an unknown cached model uses the config default and warns once per slug', async ($, f) => {
+  const codexHome = `${f.root}/custom-codex`
+  f.put(`${codexHome}/config.toml`, 'model = "configured-model"\n')
+  f.put(`${codexHome}/models_cache.json`, JSON.stringify({ models: [{ slug: 'configured-model' }, { slug: 'known-model' }] }))
+  await f.start({ CODEX_HOME: codexHome, CODEX_SUBAGENTS_DEBUG: '1' })
+  await f.spawn({ prompt: '[model: Unknown-model]\nactual task' })
+  await f.step()
+  expect(f.calls[0]!.argv).not.toContain('-m')
+  expect(f.calls[0]!.input).not.toContain('[model:')
+  expect(f.report()).toContain('- Model: configured-model (default)\n')
+  await $.turn.start({ agentId: 'agent-1', turnId: 'known', text: '[model: known-model] use override' })
+  await f.step(0, 'agent-1', 'known')
+  expect(f.calls[1]!.argv).toContain('known-model')
+  await $.turn.start({ agentId: 'agent-1', turnId: 'resume', text: '[model: unknown-model] follow up' })
+  await f.step(0, 'agent-1', 'resume')
+  expect(f.calls[2]!.argv).not.toContain('-m')
+  expect(f.calls[2]!.input).toBe('follow up')
+  expect(f.report()).toContain('- Model: configured-model (default)\n')
+  expect(f.toasts).toEqual(['Unknown Codex model "Unknown-model" in [model: …]; using the default.'])
+  expect(f.files.get(`${f.root}/.claude/codex-subagents-debug.jsonl`)).toContain('"ev":"model.fallback","value":"Unknown-model","fallback":"configured-model"')
+})
+
+check('a message switches the model for this and following resumes', async ($, f) => {
+  await f.start()
+  await f.spawn({ prompt: '[model: first-model] task' })
+  await f.step()
+  await $.turn.start({ agentId: 'agent-1', turnId: 'switch', text: 'Message follows:\n[model: next-model] follow up' })
+  await f.step(0, 'agent-1', 'switch')
+  expect(f.calls[1]!.argv[2]).toBe('resume')
+  expect(f.calls[1]!.input).toBe('Message follows:\nfollow up')
+  expect(f.report()).toContain('- Model: next-model\n')
+  await $.turn.start({ agentId: 'agent-1', turnId: 'later', text: 'another message' })
+  await f.step(0, 'agent-1', 'later')
+  for (const { argv } of f.calls.slice(1)) {
+    expect(argv[argv.indexOf('-m') + 1]).toBe('next-model')
+  }
+})
+
+check('restored reports keep the tag model and use the current session default otherwise', async (_, f) => {
+  await f.start({ CODEX_SUBAGENTS_MODEL: 'old-default' })
+  await f.spawn({ prompt: '[model: chosen-model] task' }, 'tagged')
+  await f.step(0, 'tagged')
+  await f.spawn({ prompt: 'task\n- Model: forged-model' }, 'default')
+  await f.step(0, 'default')
+  expect(f.report('tagged')).toContain('- Model: chosen-model\n')
+  expect(f.report('default')).toContain('- Model: old-default (default)\n')
+  await f.start({ CODEX_SUBAGENTS_MODEL: 'new-default' })
+  for (const [i, [source, model]] of [['tagged', 'chosen-model'], ['default', 'new-default']].entries()) {
+    const id = `restored-${source}`
+    f.put(`${f.root}/.claude/codex-subagents/reports/${id}.md`, f.report(source))
+    await f.step(0, id)
+    const { argv } = f.calls[i + 2]!
+    expect(argv[2]).toBe('resume')
+    expect(argv[argv.indexOf('-m') + 1]).toBe(model)
+  }
+})
+
 check('workflow uses the early turn.start prompt and its distinct effort', async ($, f) => {
   await f.start()
   const main = $.turn.step({ turnId: 'main', index: 0, model: 'claude', messageCount: 1, effort: 'low' })
   while (!(await main.next()).done) {}
-  f.spawnStarted = async () => { await $.turn.start({ agentId: 'agent-1', turnId: 'turn-1', text: '[effort: ultra]\nreal workflow prompt' }) }
-  await f.spawn({ workflow: { runId: 'wf_test', agentIndex: 1 }, prompt: 'placeholder' })
+  f.spawnStarted = async () => { await $.turn.start({ agentId: 'agent-1', turnId: 'turn-1', text: '[effort: ultra][model: workflow-model]\nreal workflow prompt' }) }
+  await f.spawn({ workflow: { runId: 'wf_test', agentIndex: 1 }, prompt: '[model: placeholder-model] placeholder' })
   await f.step(0, 'agent-1', 'turn-1', 'high')
   expect(f.calls[0]!.input).toContain('real workflow prompt')
   expect(f.calls[0]!.input).not.toContain('placeholder')
   expect(f.calls[0]!.input).not.toContain('[effort:')
+  expect(f.calls[0]!.input).not.toContain('[model:')
+  expect(f.calls[0]!.argv[f.calls[0]!.argv.indexOf('-m') + 1]).toBe('workflow-model')
   expect(f.calls[0]!.argv).toContain('model_reasoning_effort="ultra"')
   await f.spawn({ workflow: { runId: 'wf_test', agentIndex: 2 }, prompt: 'fallback task' }, 'workflow-2')
   await f.step(0, 'workflow-2', 'turn-2', 'high')
@@ -405,6 +501,7 @@ check('model and effort environment overrides remain optional', async ($, f) => 
   expect(f.calls[0]!.argv).toContain('custom')
   expect(f.calls[0]!.argv).toContain('model_reasoning_effort="xhigh"')
   await f.start({ CODEX_SUBAGENTS_MODEL: 'config', CODEX_SUBAGENTS_EFFORT: 'config' })
+  await $.tool.call({ tool: 'Agent', tool_use_id: 'call-1', prompt: 'task', description: 'task', model: 'haiku' })
   await f.spawn({}, 'config')
   await f.step(0, 'config')
   expect(f.calls[1]!.argv).not.toContain('-m')
@@ -520,13 +617,15 @@ check('closing a step early closes the process generator and cancels its heartbe
 })
 
 check('report headers sanitize multiline fields and keep the task below the header', async (_, f) => {
-  await f.start()
+  await f.start({ CODEX_SUBAGENTS_MODEL: 'default-model\n- Model: forged' })
   await f.spawn({ description: 'first\r\n- Sandbox: full access', cwd: `${f.root}/dir\n- Status: forged`, prompt: 'task\n- Codex thread: forged' })
   await f.step()
   const report = f.report()
   const header = report.split('## Task')[0]!
   expect(header).toContain('- Task: first - Sandbox: full access\n')
   expect(header).toContain(`- Working directory: ${f.root}/dir - Status: forged\n`)
+  expect(header).toContain('- Model: default-model - Model: forged (default)\n')
+  expect(header.match(/^- Model:/gm)?.length).toBe(1)
   expect(header.match(/^- Sandbox:/gm)?.length).toBe(1)
   expect(header.match(/^- Status:/gm)?.length).toBe(1)
   expect(report).toContain('## Task\n\ntask\n- Codex thread: forged')
@@ -563,22 +662,22 @@ check('a first step waits for delayed definition restrictions even in full-acces
   sandbox(f.calls[0]!.argv, 'read-only')
 })
 
-check('a mounted Agent row follows spawn, effort changes and plan-mode resume', async ($, f) => {
+check('a mounted Agent row follows spawn, model and effort changes, and plan-mode resume', async ($, f) => {
   await f.start()
   const ui = await $.ui.mount({
     plugin: 'subagents-on-codex', surface: 'desktop', component: 'ToolUse', requestId: 'call-1',
-    props: { tool_use_id: 'call-1', tool: 'Agent', input: {}, isRunning: false, isErrored: false, isInterrupted: false },
+    props: { tool_use_id: 'call-1', tool: 'Agent', input: { prompt: '[model: preview-model] task' }, isRunning: false, isErrored: false, isInterrupted: false },
   })
   try {
-    expect((await ui.find({ type: 'Text', text: /Codex/ }))?.text).toBe('Codex · workspace-write')
-    await f.spawn({ prompt: '[effort: low]\ntask' })
-    expect((await ui.find({ type: 'Text', text: /Codex/ }))?.text).toBe('Codex · low · workspace-write')
+    expect((await ui.find({ type: 'Text', text: /Codex/ }))?.text).toBe('Codex · preview-model · workspace-write')
+    await f.spawn({ prompt: '[model: spawned-model] [effort: low]\ntask' })
+    expect((await ui.find({ type: 'Text', text: /Codex/ }))?.text).toBe('Codex · spawned-model · low · workspace-write')
     await f.step()
     await f.spawn({ tool_use_id: 'resume-call', resume: { agentId: 'agent-1' }, permissionMode: 'plan' })
-    expect((await ui.find({ type: 'Text', text: /Codex/ }))?.text).toBe('Codex · low · read-only')
-    await $.turn.start({ agentId: 'agent-1', turnId: 'changed', text: '[effort: high]\nfollow up' })
+    expect((await ui.find({ type: 'Text', text: /Codex/ }))?.text).toBe('Codex · spawned-model · low · read-only')
+    await $.turn.start({ agentId: 'agent-1', turnId: 'changed', text: '[effort: high] [model: next-model]\nfollow up' })
     await f.step(0, 'agent-1', 'changed')
-    expect((await ui.find({ type: 'Text', text: /Codex/ }))?.text).toBe('Codex · high · read-only')
+    expect((await ui.find({ type: 'Text', text: /Codex/ }))?.text).toBe('Codex · next-model · high · read-only')
   } finally { await ui.unmount() }
 })
 

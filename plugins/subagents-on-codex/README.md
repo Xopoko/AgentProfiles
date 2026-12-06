@@ -18,7 +18,7 @@ While Codex works, the plugin streams a progress line once a minute, for example
 
 Codex receives the task prompt, not the agent definition's system prompt, tool set, skills or MCP servers. Its tools and configuration come from Codex. A fork subagent receives its directive, not the parent conversation. Claude Code's permission rules and hooks do not govern commands run by Codex.
 
-For an Agent-tool subagent, the first task is the spawn prompt. For a workflow agent, the first task uses the first turn's `turn.start` text when non-empty, falling back to the spawn prompt. This also handles workflow scripts whose SDK events contain only a placeholder prompt. An `[effort: X]` tag line is removed from the selected text before it goes to Codex.
+For an Agent-tool subagent, the first task is the spawn prompt. For a workflow agent, the first task uses the first turn's `turn.start` text when non-empty, falling back to the spawn prompt. This also handles workflow scripts whose SDK events contain only a placeholder prompt. The plugin strips model and effort tags from the selected text before sending it to Codex.
 
 Teammate messaging is not bridged into Codex tools. Incoming engine messages can resume a Codex thread, but the Codex agent does not inherit Claude's teammate messaging tools.
 
@@ -75,18 +75,22 @@ Codex keeps `.git` read-only inside its `workspace-write` sandbox, in a worktree
 
 ## Model and reasoning effort
 
-With `CODEX_SUBAGENTS_MODEL` unset or set to `config`, the plugin passes no `-m`; Codex chooses the model from its own configuration. With `CODEX_SUBAGENTS_EFFORT` unset or set to `config`, it passes no reasoning effort unless the agent has its own. The interface reads unpinned model and effort from Codex's `config.toml`.
+Use `[model: <slug>]` to choose an agent's Codex model. It takes precedence over `CODEX_SUBAGENTS_MODEL`. When neither supplies a model, Codex chooses one from its configuration. The Agent tool's `model` parameter names a Claude model and has no effect on Codex routing.
 
-The orchestrator can set per-agent effort with the Agent tool's `effort` parameter or a workflow `agent()`'s `effort` option. A workflow effort is detected only when it differs from the session's level. Use a tag when they are equal:
+The orchestrator can also set per-agent effort with the Agent tool's `effort` parameter, a workflow `agent()`'s `effort` option or an `[effort: X]` tag. A workflow effort is detected only when it differs from the session's level. Use a tag when they are equal.
+
+Put tags at the start of a line in an Agent prompt, workflow prompt or SendMessage. Tags can share a line in either order or go on separate lines. Model slugs can contain letters, digits, dots, underscores and hyphens.
 
 ```text
-[effort: high]
+[model: gpt-6.1-terra] [effort: medium]
 Review the parser for malformed input.
 ```
 
-Put the tag on its own line in an Agent prompt, workflow prompt or SendMessage. It accepts Codex levels, including `ultra`, and is stripped before Codex sees the text. A tag in a later message changes that agent's effort from then on. Reports preserve the level for later restoration.
+Tags in later messages update that agent's model or effort for subsequent runs of the same Codex thread. Reports preserve the chosen model and level for restoration.
 
-Per-agent effort overrides the environment default. The plugin checks `models_cache.json` for the resolved model. If needed, it fits effort to a supported level: usually lowering it, or raising it to the minimum supported level when the request is below that minimum. With no cache entry for that model, it passes the requested level unchanged.
+The plugin checks model slugs case-insensitively against `$CODEX_HOME/models_cache.json` (default location `~/.codex/models_cache.json`). When the cache lists models, an unknown slug triggers a warning once per session and slug, and the agent uses the default model. With a missing, unreadable or empty cache, the plugin passes the slug through. Codex receives the slug with its original casing.
+
+Per-agent effort overrides `CODEX_SUBAGENTS_EFFORT` and accepts Codex levels including `ultra`. The plugin uses the selected model's cache entry to fit effort to a supported level. It usually lowers effort, or raises it to the minimum when the request is below that minimum. With no supported levels in the cache for the effective model, it passes the requested level through. When neither the agent nor the environment supplies an effort, Codex uses its configuration.
 
 ## Failures
 
@@ -98,7 +102,7 @@ If Codex exits without an answer and its errors or stderr mention authentication
 
 ## Reports and privacy
 
-Reports are stored in `~/.claude/codex-subagents/reports/<agent id>.md`. The agent id matches the task id in engine notifications. Reports record the full task and final answer, status (`running`, `completed`, `cut off`, `failed`), working directory, Codex thread id and effort. Their header also includes the effective mode:
+Reports are stored in `~/.claude/codex-subagents/reports/<agent id>.md`. The agent id matches the task id in engine notifications. Reports record the full task and final answer, status (`running`, `completed`, `cut off`, `failed`), working directory, Codex thread id, model and effort. A model marked `(default)` in the header follows the current session default when restored. The header also includes the effective sandbox mode.
 
 ```text
 - Sandbox: workspace-write
@@ -120,14 +124,14 @@ With `CODEX_SUBAGENTS_DEBUG=1`, the plugin writes `~/.claude/codex-subagents-deb
 
 Agent-tool tasks are labelled `Codex · <description>`. Agent rows show a dim line such as `Codex · <model> · <effort> · workspace-write`; Workflow rows show `agents: Codex · …`.
 
-Before an Agent call spawns an agent, its line estimates sandbox and effort. Once the call has spawned an agent, the row matches it by `tool_use_id` and shows that agent's actual sandbox and effort. Unpinned model and effort are displayed from Codex's config.
+Before an Agent call spawns an agent, its row estimates model, effort and sandbox from the call. After spawn, the row shows the agent's current model, effort and sandbox. The interface reads model and effort defaults from Codex's config when the environment leaves them unset.
 
 ## Environment variables
 
 | Variable | Effect |
 | --- | --- |
 | `CODEX_SUBAGENTS` | Set to `off` to disable routing and use Claude subagents again. |
-| `CODEX_SUBAGENTS_MODEL` | Pin a Codex model. Unset or `config`: use Codex's configuration without passing `-m`. |
+| `CODEX_SUBAGENTS_MODEL` | Default Codex model for agents without a `[model: <slug>]` tag. Unset or `config`: use Codex's configuration without passing `-m`. |
 | `CODEX_SUBAGENTS_EFFORT` | Default effort for agents without their own level. Unset or `config`: use Codex's configuration without an effort override. |
 | `CODEX_SUBAGENTS_SANDBOX` | Unset or `workspace-write`: sandbox writing agents. `full-access`, `bypass`, `danger-full-access`: full access for writing agents. `read-only`: all agents read-only. Other values: warn once and fall back to `workspace-write`. |
 | `CODEX_SUBAGENTS_BIN` | Path to the Codex executable. On Windows, the plugin can find the native `codex.exe` shipped by npm. |

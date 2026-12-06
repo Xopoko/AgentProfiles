@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.10.0 — 2026-12-06
+
+- Choose a per-agent Codex model with `[model: <slug>]` in Agent and workflow prompts or later messages. Model and effort tags can share a line. Each Agent row shows its effective model, and reports preserve an explicit choice across restores.
+- Validate model tags against Codex's cache when available, warn once per unknown slug and use the default model. Fit effort to the chosen model's supported levels.
+
 ## 0.9.1 — 2026-11-16
 
 - **Security:** Keep Claude Code's session variables and Anthropic credentials out of the Codex process. `CLAUDECODE`, `CLAUDE_PID`, the `CLAUDE_CODE_*` messaging token and socket, OAuth token and scopes, account email and ids, session ids, entrypoint and IDE port, `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN` are set to empty. Before, a Codex agent inherited them, and a command that printed its environment could send them to OpenAI. Other variables pass through unchanged.

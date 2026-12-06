@@ -14,7 +14,12 @@ import type { Register, EngineInterface, TurnStepChunk } from 'claude-code'
 type DeliveryTool = 'SubagentHandback' | 'StructuredOutput'
 type Outcome = { isError: boolean; text: string }
 
-type Routed = {
+type RoutingOverrides = {
+  model?: string
+  effort?: string
+}
+
+type Routed = RoutingOverrides & {
   id: string
   description: string
   agentType: string
@@ -25,8 +30,6 @@ type Routed = {
   initializationError?: string
   threadId?: string
   prompt: string
-  // The reasoning effort the orchestrator asked for, if any; else the default.
-  effort?: string
   lastAnswer: string
   pending?: { tool: DeliveryTool; id: string }
   corrections: number
@@ -63,48 +66,83 @@ let pinned = { model: '', effort: '' }
 // included). Claude's levels low…max are Codex's own names. A level the model
 // does not take is fitted to a supported level (at least the minimum).
 const EFFORT_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
-// At the start of a line: the engine may wrap a message in its own text.
-const EFFORT_TAG = /^[ 	]*\[effort:[ 	]*([a-z]+)[ 	]*\][ 	]*/im
+const ROUTING_TAG = /^[ \t]*\[(model|effort):[ \t]*([a-z0-9._-]+)[ \t]*\][ \t]*/i
+const MODEL_SLUG = /^[a-z0-9._-]+$/i
 const agentCallEffort = new Map<string, string>()
 const agentCallIsolation = new Map<string, string>()
 const agentsByCall = new Map<string, string>()
 const definitionCache = new Map<string, Promise<boolean>>()
+const unknownModels = new Set<string>()
 let sessionCwd = ''
 let configDir = ''
 let sessionEffort: string | undefined
-let modelLevels: string[] = []
+let modelLevels = new Map<string, string[]>()
 
-const readEffortTag = (text: string): { effort?: string; text: string } => {
-  const m = EFFORT_TAG.exec(text)
-  const level = m?.[1]?.toLowerCase()
-  if (!m || !level || !EFFORT_LEVELS.includes(level)) return { text }
-  return { effort: level, text: text.slice(0, m.index) + text.slice(m.index + m[0].length) }
+const readRoutingTags = (prompt: string) => {
+  let model: string | undefined
+  let effort: string | undefined
+  // The engine may wrap a message in its own text. Check the start of each line.
+  const text = prompt.replace(/^[ \t]*\[[^\r\n\u2028\u2029]*/gm, line => {
+    while (true) {
+      const tag = ROUTING_TAG.exec(line)
+      const value = tag?.[2]
+      if (!tag || !value) break
+      if (tag[1]?.toLowerCase() === 'model') {
+        model ??= value
+      } else {
+        const level = value.toLowerCase()
+        if (!EFFORT_LEVELS.includes(level)) break
+        effort ??= level
+      }
+      line = line.slice(tag[0].length)
+    }
+    return line
+  })
+  return { model, effort, text }
 }
 
-const fitEffort = (level: string) => {
-  if (!modelLevels.length || modelLevels.includes(level)) return level
+const modelOf = (r?: RoutingOverrides) => r?.model ?? codexModel.model
+
+const isKnownModel = (slug: string) => modelLevels.size === 0 || modelLevels.has(slug.toLowerCase())
+
+const selectTaggedModel = ($: EngineInterface, slug: string) => {
+  if (isKnownModel(slug)) return slug
+  const key = slug.toLowerCase()
+  if (!unknownModels.has(key)) {
+    unknownModels.add(key)
+    $.ui.toast(`Unknown Codex model ${JSON.stringify(slug)} in [model: …]; using the default.`)
+    debug($, { ev: 'model.fallback', value: slug, fallback: codexModel.model || 'Codex config' })
+  }
+  return undefined
+}
+
+const fitEffort = (level: string, model: string) => {
+  const levels = modelLevels.get(model.toLowerCase())
+  if (!levels?.length || levels.includes(level)) return level
   const rank = EFFORT_LEVELS.indexOf(level)
-  const below = modelLevels.filter(l => EFFORT_LEVELS.indexOf(l) <= rank)
-  return below.length ? below[below.length - 1] as string : modelLevels[0] as string
+  const below = levels.filter(l => EFFORT_LEVELS.indexOf(l) <= rank)
+  return below.length ? below[below.length - 1] as string : levels[0] as string
 }
 
-const effortOf = (r: Routed | undefined) => {
+const effortOf = (r?: RoutingOverrides) => {
   const level = r?.effort ?? pinned.effort
-  return level ? fitEffort(level) : ''
+  return level ? fitEffort(level, modelOf(r)) : ''
 }
 
-// The levels the subagent model takes, from Codex's models cache.
-const readModelLevels = async ($: EngineInterface, home: string | undefined, model: string) => {
+const readModelLevels = async ($: EngineInterface, home: string | undefined) => {
+  const byModel = new Map<string, string[]>()
   const codexHome = (await $.env.get('CODEX_HOME')) ?? (home ? `${home}/.codex` : undefined)
-  if (!codexHome || !model) return []
+  if (!codexHome) return byModel
   try {
     const cache = JSON.parse(await $.fs.read(`${codexHome}/models_cache.json`)) as { models?: { slug?: string; supported_reasoning_levels?: { effort?: string }[] }[] }
-    const entry = cache.models?.find(m => m.slug === model)
-    const levels = (entry?.supported_reasoning_levels ?? []).map(l => l.effort).filter((l): l is string => typeof l === 'string')
-    return levels.sort((a, b) => EFFORT_LEVELS.indexOf(a) - EFFORT_LEVELS.indexOf(b))
-  } catch {
-    return []
-  }
+    if (!Array.isArray(cache?.models)) return byModel
+    for (const entry of cache.models) {
+      if (typeof entry?.slug !== 'string' || !entry.slug) continue
+      const levels = Array.isArray(entry.supported_reasoning_levels) ? entry.supported_reasoning_levels : []
+      byModel.set(entry.slug.toLowerCase(), EFFORT_LEVELS.filter(level => levels.some(l => l?.effort === level)))
+    }
+  } catch {}
+  return byModel
 }
 
 const readPinned = async ($: EngineInterface) => {
@@ -229,8 +267,8 @@ const readCodexModel = async ($: EngineInterface, home: string | undefined) => {
   }
 }
 
-const codexLabel = (sandbox?: string, effort?: string) =>
-  ['Codex', codexModel.model, effort ? fitEffort(effort) : codexModel.effort, sandbox].filter(Boolean).join(' · ')
+const codexLabel = (sandbox?: string, overrides?: RoutingOverrides) =>
+  ['Codex', modelOf(overrides), effortOf(overrides) || codexModel.effort, sandbox].filter(Boolean).join(' · ')
 
 const debug = ($: EngineInterface, entry: Record<string, unknown>) => {
   if (!debugPath) return
@@ -256,6 +294,7 @@ const saveReport = ($: EngineInterface, r: Routed, status: 'running' | 'complete
     `- Updated: ${new Date().toISOString()}`,
     `- Working directory: ${line(r.cwd)}`,
     `- Codex thread: ${line(r.threadId ?? 'not started yet')}`,
+    `- Model: ${line(modelOf(r) || 'Codex config')}${r.model ? '' : ' (default)'}`,
     `- Effort: ${line(effortOf(r) || 'Codex config')}${r.effort ? '' : ' (default)'}`,
     `- Sandbox: ${sandboxOf(r.isReadOnly)}`,
     `- Isolation: ${line(r.isolation ?? 'none')}`,
@@ -301,6 +340,7 @@ const restoreFromReport = async ($: EngineInterface, id: string): Promise<Routed
   const thread = field('Codex thread')
   const cwd = field('Working directory')
   const agentType = field('Agent type') ?? 'general-purpose'
+  const model = field('Model')
   const effort = field('Effort')
   if (!cwd) throw new Error('Report has no working directory')
   const task = /\n## Task\n\n([\s\S]*?)(?:\n\n## Report\n|\n?$)/.exec(text)?.[1] ?? ''
@@ -315,6 +355,7 @@ const restoreFromReport = async ($: EngineInterface, id: string): Promise<Routed
     isolation: field('Isolation') === 'worktree' ? 'worktree' : undefined,
     threadId: thread && /^[0-9a-f-]{16,}$/i.test(thread) ? thread : undefined,
     prompt: task,
+    model: model && MODEL_SLUG.test(model) ? selectTaggedModel($, model) : undefined,
     effort: effort && !effort.endsWith('(default)') && EFFORT_LEVELS.includes(effort) ? effort : undefined,
     lastAnswer: '',
     corrections: 0,
@@ -399,14 +440,15 @@ async function* runCodex($: EngineInterface, r: Routed, text: string, signal: Ab
   // agents edit files, and commits are left to the orchestrator.
   if (isBypass) common.push('--dangerously-bypass-approvals-and-sandbox')
   else common.push('-c', `sandbox_mode="${sandbox}"`, '-c', 'approval_policy="never"')
-  if (pinned.model) common.push('-m', pinned.model)
+  const model = r.model ?? pinned.model
+  if (model) common.push('-m', model)
   const effort = effortOf(r)
   if (effort) common.push('-c', `model_reasoning_effort="${effort}"`)
   const argv = r.threadId
     ? [...codexBin, 'exec', 'resume', ...common, r.threadId, '-']
     : [...codexBin, 'exec', ...common, ...(isBypass ? [] : ['-s', sandbox]), '-C', r.cwd, '-']
   const input = r.threadId ? text : wrapPrompt(r, text)
-  debug($, { ev: 'codex.start', resume: r.threadId, effort, input: clip(input) })
+  debug($, { ev: 'codex.start', resume: r.threadId, model: modelOf(r), effort, input: clip(input) })
 
   const run: CodexRun = { answer: '', files: [], commands: 0, errors: [], exitCode: null, stderrTail: '', isComplete: false }
   const startedAt = Date.now()
@@ -582,6 +624,7 @@ export const register: Register = on => {
     sessionCwd = started.cwd
     configDir = (await $.env.get('CLAUDE_CONFIG_DIR')) ?? (home ? `${home}/.claude` : '')
     definitionCache.clear()
+    unknownModels.clear()
     debugPath = debugOn === '1' && home ? `${home}/.claude/codex-subagents-debug.jsonl` : undefined
     reportDir = home ? `${home}/.claude/codex-subagents/reports` : undefined
     codexBin = await resolveCodex($)
@@ -595,8 +638,8 @@ export const register: Register = on => {
     }
     const fromConfig = await readCodexModel($, home)
     codexModel = { model: pinned.model || fromConfig.model, effort: pinned.effort || fromConfig.effort }
-    modelLevels = await readModelLevels($, home, codexModel.model)
-    debug($, { ev: 'session.start', codexBin, codexModel, modelLevels, isEnabled })
+    modelLevels = await readModelLevels($, home)
+    debug($, { ev: 'session.start', codexBin, codexModel, modelLevels: modelLevels.get(codexModel.model.toLowerCase()) ?? [], isEnabled })
     return started
   })
 
@@ -639,7 +682,7 @@ export const register: Register = on => {
       }
       if (restored) routed.set(restored.id, restored)
       if (id && !result.deny && !routed.has(id)) {
-        const tagged = readEffortTag(e.prompt)
+        const tagged = readRoutingTags(e.prompt)
         const callEffort = e.workflow ? undefined : agentCallEffort.get(e.tool_use_id)
         agentCallEffort.delete(e.tool_use_id)
         routed.set(id, {
@@ -652,6 +695,7 @@ export const register: Register = on => {
           isolation: agentCallIsolation.get(e.tool_use_id),
           initializationError: restoreError,
           prompt: tagged.text,
+          model: tagged.model ? selectTaggedModel($, tagged.model) : undefined,
           effort: tagged.effort ?? callEffort,
           lastAnswer: '',
           corrections: 0,
@@ -782,10 +826,11 @@ export const register: Register = on => {
           const level = String(e.effort)
           if (EFFORT_LEVELS.includes(level)) r.effort = level
         }
-        // A message to a running thread may change its level: `[effort: low] …`.
+        // A later message can change the model and effort of the same thread.
         const started = turnText.get(e.turnId)
         const woke = r.threadId || r.isWorkflow && started?.trim() ? started : undefined
-        const tagged = woke ? readEffortTag(woke) : undefined
+        const tagged = woke ? readRoutingTags(woke) : undefined
+        if (tagged?.model) r.model = selectTaggedModel($, tagged.model)
         if (tagged?.effort) r.effort = tagged.effort
         $.ui.invalidate('ui.render')
         if (!r.threadId && r.isWorkflow && tagged) r.prompt = tagged.text
@@ -885,12 +930,15 @@ export const register: Register = on => {
     if (!isEnabled || (tool !== 'Agent' && tool !== 'Workflow')) return next(e)
     const row = await next(e)
     const input = (e.props.input ?? {}) as { subagent_type?: string; effort?: string; prompt?: string }
-    const effort = typeof input.prompt === 'string' ? readEffortTag(input.prompt).effort ?? input.effort : input.effort
     const agentId = tool === 'Agent' ? agentsByCall.get(e.props.tool_use_id) : undefined
     const agent = agentId ? routed.get(agentId) : undefined
+    const tagged = !agent && tool === 'Agent' && typeof input.prompt === 'string' ? readRoutingTags(input.prompt) : undefined
     const label = tool === 'Workflow'
       ? `agents: ${codexLabel()}`
-      : codexLabel(sandboxOf(agent?.isReadOnly ?? READ_ONLY_TYPES.has(input.subagent_type ?? '')), agent ? effortOf(agent) : effort)
+      : codexLabel(sandboxOf(agent?.isReadOnly ?? READ_ONLY_TYPES.has(input.subagent_type ?? '')), agent ?? {
+        model: tagged?.model && isKnownModel(tagged.model) ? tagged.model : undefined,
+        effort: tagged?.effort ?? input.effort,
+      })
     const { Box, Text } = $.ui.resolve(e)
     return (
       <Box flexDirection="column">

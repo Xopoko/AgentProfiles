@@ -1,6 +1,6 @@
 {
   "name": "subagents-on-codex",
-  "version": "0.9.1",
+  "version": "0.10.0",
   "description": "Runs every Claude Code subagent (Agent tool, teammates, Dynamic Workflow agents) on the Codex CLI instead of a Claude model.",
   "author": { "name": "Xopoko" },
   "homepage": "https://github.com/Xopoko/subagents-on-codex",

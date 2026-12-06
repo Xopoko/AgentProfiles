@@ -13,7 +13,7 @@ In a session that delegates, subagents and workflow agents do the hands-on work.
 - Routing happens in the engine. Built-in Explore, Plan and general-purpose agents, plugin agents, teammates and workflow agents run on Codex. Claude does not have to choose a Codex agent.
 - You keep the Agent tool, task list and SendMessage. Tasks appear as `Codex · <description>`, and a dim line under each Agent row names its sandbox and, when known, its model and effort, such as `Codex · gpt-6.1-sol · high · workspace-write`.
 - Dynamic Workflow `agent()` calls run on Codex too. Schema outputs return through `StructuredOutput`, with up to three correction requests per agent turn.
-- Claude can choose reasoning effort per agent through the Agent tool's `effort` or an `[effort: X]` tag line. Tags accept `ultra`; the mod fits effort to levels supported by the model when its cache entry is available.
+- Claude can choose a Codex model per agent with a `[model: <slug>]` tag and set reasoning effort with the Agent tool's `effort` or an `[effort: X]` tag. Tags go at the start of a line in an Agent prompt, workflow prompt or message. The mod fits effort, including `ultra`, to the chosen model's supported levels when its cache entry is available.
 - Writing agents default to `workspace-write`; read-only agents stay read-only. Codex failures return as agent errors instead of silently falling back to Claude.
 
 ## Quick start
@@ -111,7 +111,7 @@ Set environment variables before starting Claude Code:
 | --- | --- |
 | `CODEX_SUBAGENTS` | Unset: routing enabled. `off`: return subagents to Claude. |
 | `CODEX_SUBAGENTS_SANDBOX` | Unset or `workspace-write`: sandbox writers. `read-only`: all agents read-only. `full-access` (aliases `bypass`, `danger-full-access`): writers run without sandbox or approvals. Other values warn and fall back to `workspace-write`. |
-| `CODEX_SUBAGENTS_MODEL` | Unset or `config`: use Codex's configuration. Otherwise, pin a Codex model ID. |
+| `CODEX_SUBAGENTS_MODEL` | Unset or `config`: use Codex's configuration. Otherwise, set a default Codex model ID. A `[model: <slug>]` tag takes precedence. |
 | `CODEX_SUBAGENTS_EFFORT` | Unset or `config`: use Codex's configuration. Levels: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, `ultra`, subject to model support. Per-agent effort takes precedence. |
 
 See the [environment variable reference](plugins/subagents-on-codex/README.md#environment-variables) for `CODEX_SUBAGENTS_BIN`, `CODEX_SUBAGENTS_DEBUG` and details.
