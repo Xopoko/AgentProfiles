@@ -804,47 +804,49 @@ check('worktree discovery stops at the first assistant and rejects nonexistent p
   expect(f.calls[0]!.cwd).toBe(`${f.root}/spawn`)
 })
 
-check('StructuredOutput delivers JSON and permits only three schema corrections per turn', async (_, f) => {
+check('StructuredOutput delivers JSON and permits only six schema corrections per turn', async (_, f) => {
   f.outputs = ['{"ok":true}']
   await f.start()
   await f.spawn({ workflow: { runId: 'wf_test', agentIndex: 1 } })
   let current = await f.step()
   expect(current.result.toolUses[0]?.name).toBe('StructuredOutput')
   expect(f.input(current.chunks)).toEqual({ ok: true })
-  for (let index = 1; index <= 4; index++) {
-    await f.outcome(current.chunks, 'schema rejected')
+  for (let index = 1; index <= 7; index++) {
+    await f.outcome(current.chunks, '/verdict: must be equal to one of the allowed values')
     current = await f.step(index)
   }
-  expect(f.calls.length).toBe(4)
+  expect(f.calls.length).toBe(7)
+  const correction = f.calls[1]!.input
+  expect(correction).toContain('/verdict: must be equal to one of the allowed values')
+  expect(correction).toContain('You cannot see the schema')
   expect(current.result.stopReason).toBe('end_turn')
   f.messages.set('agent-1', [message('user', 'Call StructuredOutput')])
-  current = await f.step(5)
+  current = await f.step(8)
   expect(current.result.toolUses[0]?.name).toBe('StructuredOutput')
-  expect(f.calls.length).toBe(4)
+  expect(f.calls.length).toBe(7)
   await f.step(0, 'agent-1', 'new-turn')
-  expect(f.calls.length).toBe(5)
+  expect(f.calls.length).toBe(8)
 })
 
 check('engine JSON nudges share the correction cap and retain the last JSON', async (_, f) => {
-  f.outputs = ['{"old":true}', 'bad', 'bad', 'bad']
+  f.outputs = ['{"old":true}', 'bad']
   await f.start()
   await f.spawn({ workflow: { runId: 'wf_test', agentIndex: 1 } })
   const initial = await f.step()
   await f.outcome(initial.chunks, 'schema rejected')
   await f.step(1)
   f.messages.set('agent-1', [message('user', 'Use StructuredOutput')])
-  await f.step(2)
-  await f.step(3)
-  const capped = await f.step(4)
+  for (let i = 2; i <= 6; i++) await f.step(i)
+  const capped = await f.step(7)
   expect(f.input(capped.chunks)).toEqual({ old: true })
-  expect(f.calls.length).toBe(4)
+  expect(f.calls.length).toBe(7)
   // An agent that has never returned JSON ends with text at the same cap.
   f.outputs = ['bad']
   await f.spawn({ workflow: { runId: 'wf_test', agentIndex: 2 } }, 'no-json')
   await f.step(0, 'no-json')
   f.messages.set('no-json', [message('user', 'Use StructuredOutput')])
-  for (let i = 1; i <= 5; i++) expect((await f.step(i, 'no-json')).result.stopReason).toBe('end_turn')
-  expect(f.calls.length).toBe(8)
+  for (let i = 1; i <= 8; i++) expect((await f.step(i, 'no-json')).result.stopReason).toBe('end_turn')
+  expect(f.calls.length).toBe(14)
 })
 
 check('process startup errors deliver an explicit failure without Claude fallthrough', async (_, f) => {

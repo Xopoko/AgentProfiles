@@ -509,6 +509,20 @@ const resolveCopilot = async ($: EngineInterface): Promise<string> => {
   return 'copilot.exe'
 }
 
+// The harness never sees a workflow agent's schema (the engine does not hand
+// it to mods), and the validator names a few errors at a time, so reaching the
+// right shape can take several rounds.
+const MAX_SCHEMA_CORRECTIONS = 6
+
+const schemaCorrection = (errors: string) => [
+  'The workflow rejected your JSON. Its output schema validator says:',
+  errors,
+  '',
+  'You cannot see the schema, and the validator reports only some errors at a time: fix every error above and anything else of the same kind.',
+  'Use exactly the field names it asks for. A field limited to allowed values takes exactly one of them; put any explanation in another string field. A field that must be a string takes one string, not a list.',
+  'Keep your findings and change only their shape. Reply with the corrected JSON object only.',
+].join('\n')
+
 const wrapPrompt = (r: Routed, task: string) => {
   const lines = [
     `You are running as a delegated subagent (role: ${r.agentType}) for an orchestrating agent.`,
@@ -1096,9 +1110,9 @@ export const register: Register = on => {
         } else if (!outcome || /no such tool|not available|unknown tool/i.test(outcome.text)) {
           r.noTool.add(p.tool)
           plan = text(r.lastAnswer)
-        } else if (p.tool === 'StructuredOutput' && r.corrections < 3) {
+        } else if (p.tool === 'StructuredOutput' && r.corrections < MAX_SCHEMA_CORRECTIONS) {
           r.corrections++
-          const fixed = yield* execute(`Your JSON was rejected by the output schema validator:\n${outcome.text}\n\nReply with the corrected JSON object only, keeping the same data.`)
+          const fixed = yield* execute(schemaCorrection(outcome.text))
           r.lastAnswer = fixed
           const json = rememberJson(fixed)
           plan = json !== undefined ? call('StructuredOutput', json) : text(fixed)
@@ -1111,8 +1125,8 @@ export const register: Register = on => {
         debug($, { ev: 'nudge', text: clip(nudge, 300) })
         if (nudge === undefined || /StructuredOutput/.test(nudge)) {
           r.noTool.delete('StructuredOutput')
-          let json = rememberJson(r.lastAnswer) ?? (r.corrections >= 3 ? r.lastJson : undefined)
-          if (json === undefined && r.corrections < 3) {
+          let json = rememberJson(r.lastAnswer) ?? (r.corrections >= MAX_SCHEMA_CORRECTIONS ? r.lastJson : undefined)
+          if (json === undefined && r.corrections < MAX_SCHEMA_CORRECTIONS) {
             r.corrections++
             r.lastAnswer = yield* execute('Return the result of your work as a single JSON object only, nothing else.')
             json = rememberJson(r.lastAnswer)

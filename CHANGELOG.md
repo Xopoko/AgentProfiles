@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.2 — 2026-12-07
+
+- Allow six StructuredOutput correction requests per agent turn instead of three. The correction request says that the schema is not visible and that the validator reports only some errors, and asks for exact field names, allowed values and single strings.
+
 ## 0.11.1 — 2026-12-07
 
 - Show Workflow agent counts by harness, model and effort. Refresh the counts when routing changes and mark the session settings as default until agents are linked.
