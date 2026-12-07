@@ -46,6 +46,7 @@ function fixture($: Engine, on: On) {
   let spawnError = false
   let partial = false
   let deliveryError = ''
+  let workflowResult: { result: unknown; text?: string } = { result: {} }
   let spawnStarted: (() => Promise<void>) | undefined
   let beforeRead: ((path: string) => Promise<void>) | undefined
   const put = (path: string, text: string) => {
@@ -90,7 +91,10 @@ function fixture($: Engine, on: On) {
     await spawnStarted?.()
     return { model: 'claude', agentId }
   })
-  on('tool.call', () => deliveryError ? { deny: deliveryError } : { result: {} })
+  on('tool.call', (_, e) => {
+    if (e.tool === 'Workflow') return workflowResult
+    return deliveryError ? { deny: deliveryError } : { result: {} }
+  })
   on('ui.render', { component: 'ToolUse' }, ($, e) => {
     const { Text } = $.ui.resolve(e)
     return <Text>engine</Text>
@@ -167,6 +171,7 @@ function fixture($: Engine, on: On) {
     set stderr(v: string) { stderr = v },
     set spawnError(v: boolean) { spawnError = v },
     set partial(v: boolean) { partial = v },
+    set workflowResult(v: typeof workflowResult) { workflowResult = v },
     set spawnStarted(v: (() => Promise<void>) | undefined) { spawnStarted = v },
     set beforeRead(v: ((path: string) => Promise<void>) | undefined) { beforeRead = v },
     get closed() { return closed },
@@ -947,6 +952,74 @@ check('a mounted Agent row follows spawn, model and effort changes, and plan-mod
     await $.turn.start({ agentId: 'agent-1', turnId: 'changed', text: '[effort: high] [model: next-model]\nfollow up' })
     await f.step(0, 'agent-1', 'changed')
     expect((await ui.find({ type: 'Text', text: /Codex/ }))?.text).toBe('Codex · next-model · high · read-only')
+  } finally { await ui.unmount() }
+})
+
+async function mountWorkflowRow($: Engine) {
+  const ui = await $.ui.mount({
+    plugin: 'subagents-on-codex', surface: 'desktop', component: 'ToolUse', requestId: 'workflow-call',
+    props: { tool_use_id: 'workflow-call', tool: 'Workflow', input: {}, isRunning: false, isErrored: false, isInterrupted: false },
+  })
+  return { label: async () => (await ui.find({ type: 'Text', text: /^agents: / }))?.text, unmount: () => ui.unmount() }
+}
+
+check('a Workflow row marks the session routing as default before agents are linked', async ($, f) => {
+  await f.start({ CODEX_SUBAGENTS_MODEL: 'gpt-6.2-sol', CODEX_SUBAGENTS_EFFORT: 'xhigh' })
+  const ui = await mountWorkflowRow($)
+  try {
+    expect(await ui.label()).toBe('agents: default Codex · gpt-6.2-sol · xhigh')
+  } finally { await ui.unmount() }
+})
+
+check('a Workflow result links its agents and shows the three most frequent routes', async ($, f) => {
+  f.put(`${f.root}/.copilot/providers.json`, providersJson(qwen))
+  await f.start({ CODEX_SUBAGENTS_MODEL: 'gpt-6.2-sol', CODEX_SUBAGENTS_EFFORT: 'xhigh', CODEX_SUBAGENTS_DEBUG: '1' })
+  const ui = await mountWorkflowRow($)
+  try {
+    const prompts = [
+      '[model: gpt-6.1-terra] [effort: medium]',
+      '[model: qwen4] [effort: high]', '[model: qwen4] [effort: high]', '[model: qwen4] [effort: high]',
+      '[effort: high]', '[effort: high]', '[effort: low]',
+    ]
+    for (const [agentIndex, tags] of prompts.entries()) {
+      await f.spawn({ tool_use_id: `spawn-${agentIndex}`, workflow: { runId: 'wf_run-123', agentIndex }, prompt: `${tags} task` }, `worker-${agentIndex}`)
+    }
+    expect(await ui.label()).toBe('agents: default Codex · gpt-6.2-sol · xhigh')
+    f.workflowResult = { result: {}, text: 'Started workflow (wf_run-123).' }
+    const result = await $.tool.call({ tool: 'Workflow', tool_use_id: 'workflow-call', script: '' })
+    expect(result).toEqual({ result: {}, text: 'Started workflow (wf_run-123).' })
+    expect(await ui.label()).toBe('agents: Copilot · strata/qwen4 · high ×3, Codex · gpt-6.2-sol · high ×2, Codex · gpt-6.1-terra · medium ×1, +1 more')
+    const log = f.files.get(`${f.root}/.claude/codex-subagents-debug.jsonl`)
+    expect(log).toContain('"ev":"agent.spawn","id":"worker-0","tool_use_id":"spawn-0"')
+    expect(log).toContain('"ev":"workflow.link","toolUseId":"workflow-call","runId":"wf_run-123"')
+  } finally { await ui.unmount() }
+})
+
+check('a Workflow row links by the spawn tool use ID and counts each agent once', async ($, f) => {
+  await f.start({ CODEX_SUBAGENTS_MODEL: 'gpt-6.2-sol' })
+  const ui = await mountWorkflowRow($)
+  try {
+    await f.spawn({ tool_use_id: 'workflow-call', workflow: { runId: 'wf_shared', agentIndex: 1 }, prompt: '[effort: high] task' })
+    expect(await ui.label()).toBe('agents: Codex · gpt-6.2-sol · high ×1')
+    f.workflowResult = { result: { message: 'Started workflow wf_shared.' } }
+    await $.tool.call({ tool: 'Workflow', tool_use_id: 'workflow-call', script: '' })
+    await f.spawn({ tool_use_id: 'other-spawn', workflow: { runId: 'wf_shared', agentIndex: 2 }, prompt: '[effort: high] task' }, 'agent-2')
+    expect(await ui.label()).toBe('agents: Codex · gpt-6.2-sol · high ×2')
+  } finally { await ui.unmount() }
+})
+
+check('a mounted Workflow row follows effort tags at the first turn and on later messages', async ($, f) => {
+  await f.start({ CODEX_SUBAGENTS_MODEL: 'gpt-6.2-sol' })
+  const ui = await mountWorkflowRow($)
+  try {
+    await f.spawn({ tool_use_id: 'workflow-call', workflow: { runId: 'wf_follow-up', agentIndex: 1 }, prompt: '[effort: low] task' })
+    expect(await ui.label()).toBe('agents: Codex · gpt-6.2-sol · low ×1')
+    await $.turn.start({ agentId: 'agent-1', turnId: 'turn-1', text: '[effort: medium] start' })
+    await f.step()
+    expect(await ui.label()).toBe('agents: Codex · gpt-6.2-sol · medium ×1')
+    await $.turn.start({ agentId: 'agent-1', turnId: 'follow-up', text: '[effort: high] continue' })
+    await f.step(0, 'agent-1', 'follow-up')
+    expect(await ui.label()).toBe('agents: Codex · gpt-6.2-sol · high ×1')
   } finally { await ui.unmount() }
 })
 

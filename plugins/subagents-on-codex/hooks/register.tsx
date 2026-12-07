@@ -76,6 +76,9 @@ const COPILOT_MODEL_SLUG = /^[a-z0-9._-]+\/[a-z0-9._-]+$/i
 const agentCallEffort = new Map<string, string>()
 const agentCallIsolation = new Map<string, string>()
 const agentsByCall = new Map<string, string>()
+const workflowRunByCall = new Map<string, string>()
+const workflowAgentsByRun = new Map<string, Set<string>>()
+const workflowAgentsByCall = new Map<string, Set<string>>()
 const definitionCache = new Map<string, Promise<boolean>>()
 const unknownModels = new Set<string>()
 let sessionCwd = ''
@@ -333,6 +336,34 @@ const readCodexModel = async ($: EngineInterface, home: string | undefined) => {
 const harnessLabel = (sandbox?: string, overrides?: RoutingOverrides) =>
   [harnessName(overrides?.harness), modelOf(overrides), effortOf(overrides) || (overrides?.harness === 'copilot' ? '' : codexModel.effort), sandbox]
     .filter(Boolean).join(' · ')
+
+function rememberWorkflowAgent(links: Map<string, Set<string>>, key: string, agentId: string) {
+  const agents = links.get(key) ?? new Set<string>()
+  agents.add(agentId)
+  links.set(key, agents)
+}
+
+function workflowLabel(toolUseId: string) {
+  const runId = workflowRunByCall.get(toolUseId)
+  const ids = new Set(workflowAgentsByCall.get(toolUseId))
+  if (runId) {
+    for (const id of workflowAgentsByRun.get(runId) ?? []) ids.add(id)
+  }
+  const counts = new Map<string, number>()
+  for (const id of ids) {
+    const agent = routed.get(id)
+    if (!agent) continue
+    const label = harnessLabel(undefined, agent)
+    counts.set(label, (counts.get(label) ?? 0) + 1)
+  }
+  if (!counts.size) return `agents: default ${harnessLabel()}`
+  const labels = [...counts]
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 3)
+    .map(([label, count]) => `${label} ×${count}`)
+  if (counts.size > labels.length) labels.push(`+${counts.size - labels.length} more`)
+  return `agents: ${labels.join(', ')}`
+}
 
 const debug = ($: EngineInterface, entry: Record<string, unknown>) => {
   if (!debugPath) return
@@ -864,7 +895,8 @@ export const register: Register = on => {
       const result = await next(isLabelled ? { ...e, description: `${name} · ${e.description}` } : e)
       const id = result.agentId ?? e.resume?.agentId
       debug($, {
-        ev: 'agent.spawn', id, callEffort: agentCallEffort.get(e.tool_use_id), type: e.subagentType, workflow: e.workflow, resume: e.resume,
+        ev: 'agent.spawn', id, tool_use_id: e.tool_use_id ?? null, callEffort: agentCallEffort.get(e.tool_use_id), type: e.subagentType,
+        workflow: e.workflow, resume: e.resume,
         fork: e.fork, teammate: e.isTeammate, cwd: e.cwd, mode: e.permissionMode, prompt: clip(e.prompt, 200), deny: result.deny,
       })
       // A resumed agent this process has not seen (the session restarted, the
@@ -900,7 +932,12 @@ export const register: Register = on => {
       }
       const agent = id ? routed.get(id) : undefined
       if (agent && !result.deny) {
-        if (!e.workflow) agentsByCall.set(e.tool_use_id, agent.id)
+        if (e.workflow) {
+          if (e.workflow.runId) rememberWorkflowAgent(workflowAgentsByRun, e.workflow.runId, agent.id)
+          if (e.tool_use_id) rememberWorkflowAgent(workflowAgentsByCall, e.tool_use_id, agent.id)
+        } else {
+          agentsByCall.set(e.tool_use_id, agent.id)
+        }
         agent.isReadOnly ||= e.permissionMode === 'plan' || writeMode === 'read-only' || definitionReader
         $.ui.invalidate('ui.render')
         // On disk before the first step, so a reload never loses the agent.
@@ -1114,13 +1151,27 @@ export const register: Register = on => {
     return { turnId: e.turnId, index: e.index, answer: '', toolUses: [{ name: plan.tool, input: plan.input }], stopReason: 'tool_use', usage: null }
   })
 
-  // Outcomes of the delivery calls this mod made, by tool_use_id.
   on('tool.call', async ($, e, next) => {
     if (e.tool === 'Agent' && isEnabled) {
       const level = e.effort
       if (level) agentCallEffort.set(e.tool_use_id, level)
       if (e.isolation) agentCallIsolation.set(e.tool_use_id, e.isolation)
     }
+    if (e.tool === 'Workflow' && isEnabled) {
+      const result = await next(e)
+      if (result.deny === undefined && (result as { isError?: boolean }).isError !== true) {
+        const text = (result as { text?: string }).text ??
+          (typeof result.result === 'string' ? result.result : JSON.stringify(result.result)) ?? ''
+        const runId = /\bwf_[a-z0-9-]{6,}(?![\w-])/.exec(text)?.[0]
+        if (runId && workflowRunByCall.get(e.tool_use_id) !== runId) {
+          workflowRunByCall.set(e.tool_use_id, runId)
+          debug($, { ev: 'workflow.link', toolUseId: e.tool_use_id, runId })
+          $.ui.invalidate('ui.render')
+        }
+      }
+      return result
+    }
+    // Outcomes of the delivery calls this mod made, by tool_use_id.
     if (!e.tool_use_id.startsWith(TOOL_ID_PREFIX)) return next(e)
     const result = await next(e)
     const isError = result.deny !== undefined || (result as { isError?: boolean }).isError === true
@@ -1148,7 +1199,7 @@ export const register: Register = on => {
     const agent = agentId ? routed.get(agentId) : undefined
     const tagged = !agent && tool === 'Agent' && typeof input.prompt === 'string' ? readRoutingTags(input.prompt) : undefined
     const label = tool === 'Workflow'
-      ? `agents: ${harnessLabel()}`
+      ? workflowLabel(e.props.tool_use_id)
       : harnessLabel(sandboxOf(agent?.isReadOnly ?? READ_ONLY_TYPES.has(input.subagent_type ?? '')), agent ?? {
         ...findTaggedModel(tagged?.model),
         effort: tagged?.effort ?? input.effort,

@@ -149,7 +149,7 @@ With `CODEX_SUBAGENTS_DEBUG=1`, the plugin writes `~/.claude/codex-subagents-deb
 
 ## Interface
 
-Agent-tool tasks show their harness, such as `Copilot · <description>`. Agent rows show a dim line such as `Codex · <model> · <effort> · workspace-write` or `Copilot · local/qwen-local · high · workspace-write`. Workflow rows show the Codex default for untagged agents in the workflow.
+Agent-tool tasks show their harness, such as `Copilot · <description>`. Agent rows show a dim line such as `Codex · <model> · <effort> · workspace-write` or `Copilot · local/qwen-local · high · workspace-write`. Workflow rows group agents by their current harness, model and effort, with counts such as `agents: Codex · gpt-6.2-sol · high ×5`. The three most common combinations are shown first, followed by `+N more` when needed. Until agents are linked, the row shows the session settings prefixed with `agents: default`.
 
 Before an Agent call spawns an agent, its row estimates model, effort and sandbox from the call. After spawn, the row shows the agent's current model, effort and sandbox. The interface reads model and effort defaults from Codex's config when the environment leaves them unset.
 

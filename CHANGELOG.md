@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.1 — 2026-12-07
+
+- Show Workflow agent counts by harness, model and effort. Refresh the counts when routing changes and mark the session settings as default until agents are linked.
+
 ## 0.11.0 — 2026-12-06
 
 - Route agents tagged with a configured BYOK model to GitHub Copilot CLI. Use `[model: <id>]` for a unique ID or `[model: <provider>/<id>]` to select its provider. Untagged agents still use Codex.
