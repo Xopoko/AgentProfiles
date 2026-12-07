@@ -19,6 +19,7 @@ type RoutingOverrides = {
   harness?: Harness
   model?: string
   effort?: string
+  account?: string
 }
 
 type Routed = RoutingOverrides & {
@@ -34,6 +35,7 @@ type Routed = RoutingOverrides & {
   threadId?: string
   prompt: string
   lastAnswer: string
+  accountResets?: string
   pending?: { tool: DeliveryTool; id: string }
   corrections: number
   lastJson?: unknown
@@ -60,6 +62,9 @@ let copilotBin = 'copilot'
 let isEnabled = true
 let debugPath: string | undefined
 let codexModel = { model: '', effort: '' }
+let codexModelsByAccount = new Map<string, typeof codexModel>()
+let cleanCodex = true
+const codexFeatures = new Map<string, Promise<string[]>>()
 
 // Unset values and "config" leave Codex's own configuration in charge.
 let pinned = { model: '', effort: '' }
@@ -110,7 +115,8 @@ const readRoutingTags = (prompt: string) => {
   return { model, effort, text }
 }
 
-const modelOf = (r?: RoutingOverrides) => r?.model ?? codexModel.model
+const codexDefaultsOf = (r?: RoutingOverrides) => codexModelsByAccount.get(r?.account ?? '') ?? codexModel
+const modelOf = (r?: RoutingOverrides) => r?.model ?? (r?.harness === 'copilot' ? codexModel : codexDefaultsOf(r)).model
 const harnessName = (harness?: Harness) => harness === 'copilot' ? 'Copilot' : 'Codex'
 
 const isKnownModel = (slug: string) =>
@@ -311,8 +317,7 @@ const definitionReadOnly = ($: EngineInterface, type: string) => {
 
 // The model Codex runs on, as its config.toml sets it (top level, or the
 // selected profile's section), for showing beside each subagent.
-const readCodexModel = async ($: EngineInterface, home: string | undefined) => {
-  const codexHome = (await $.env.get('CODEX_HOME')) ?? (home ? `${home}/.codex` : undefined)
+const readCodexModel = async ($: EngineInterface, codexHome: string | undefined) => {
   if (!codexHome) return { model: '', effort: '' }
   let toml: string
   try { toml = await $.fs.read(`${codexHome}/config.toml`) } catch { return { model: '', effort: '' } }
@@ -333,9 +338,17 @@ const readCodexModel = async ($: EngineInterface, home: string | undefined) => {
   }
 }
 
-const harnessLabel = (sandbox?: string, overrides?: RoutingOverrides) =>
-  [harnessName(overrides?.harness), modelOf(overrides), effortOf(overrides) || (overrides?.harness === 'copilot' ? '' : codexModel.effort), sandbox]
+const harnessLabel = (sandbox?: string, overrides?: RoutingOverrides) => {
+  if (!overrides?.account && overrides?.harness !== 'copilot' && accounts[0]?.name) {
+    overrides = { ...overrides, account: accounts[0].name }
+  }
+  const account = overrides?.harness !== 'copilot' && accounts.length > 1
+    ? overrides?.account || accounts[0]?.name
+    : undefined
+  const name = account ? `Codex ${account}` : harnessName(overrides?.harness)
+  return [name, modelOf(overrides), effortOf(overrides) || (overrides?.harness === 'copilot' ? '' : codexDefaultsOf(overrides).effort), sandbox]
     .filter(Boolean).join(' · ')
+}
 
 function rememberWorkflowAgent(links: Map<string, Set<string>>, key: string, agentId: string) {
   const agents = links.get(key) ?? new Set<string>()
@@ -353,7 +366,7 @@ function workflowLabel(toolUseId: string) {
   for (const id of ids) {
     const agent = routed.get(id)
     if (!agent) continue
-    const label = harnessLabel(undefined, agent)
+    const label = harnessLabel(accounts.length > 1 && agent.harness === 'codex' ? sandboxOf(agent.isReadOnly) : undefined, agent)
     counts.set(label, (counts.get(label) ?? 0) + 1)
   }
   if (!counts.size) return `agents: default ${harnessLabel()}`
@@ -398,21 +411,25 @@ const saveReport = ($: EngineInterface, r: Routed, status: 'running' | 'complete
     `- Sandbox: ${sandboxOf(r.isReadOnly)}`,
     `- Isolation: ${line(r.isolation ?? 'none')}`,
   ]
+  if (r.harness === 'codex' && r.account) lines.push(`- Account: ${line(r.account)}`)
+  if (r.accountResets) lines.push(`- Usage resets: ${line(r.accountResets)}`)
   if (files.length) lines.push(`- Files changed: ${line(files.join(', '))}`)
   if (status === 'running' || status === 'cut off') {
     const resume = r.harness === 'copilot'
       ? `copilot --resume ${r.threadId ?? '<session>'}`
       : `codex exec resume ${r.threadId ?? '<thread>'}`
+    const home = r.harness === 'codex' && r.account ? ` using the configured Codex home for ${line(r.account)}` : ''
     lines.push(
       '',
       status === 'running'
         ? 'Still running when this file was written. If the Claude session that ran it has ended, the run was cut off.'
         : `The run stopped before ${name} finished its turn (the session ended, or the agent was stopped).`,
-      `Partial changes are in the working directory, and the ${sessionField} can be continued with \`${resume}\`.`,
+      `Partial changes are in the working directory, and the ${sessionField} can be continued with \`${resume}\`${home}.`,
     )
   }
   lines.push('', '## Task', '', r.prompt)
-  if (answer) lines.push('', '## Report', '', answer)
+  const report = answer || (r.harness === 'codex' ? r.lastAnswer : '')
+  if (report) lines.push('', '## Report', '', report)
   return $.fs.write(`${reportDir}/${r.id}.md`, lines.join('\n') + '\n').catch(() => {})
 }
 
@@ -449,8 +466,12 @@ const restoreFromReport = async ($: EngineInterface, id: string): Promise<Routed
   const knownModel = model && (harness === 'copilot' || isKnownModel(model)) ? model : undefined
   if (harness === 'codex' && model && MODEL_SLUG.test(model) && !knownModel) warnUnknownModel($, model)
   if (!cwd) throw new Error('Report has no working directory')
-  const task = /\n## Task\n\n([\s\S]*?)(?:\n\n## Report\n|\n?$)/.exec(text)?.[1] ?? ''
-  debug($, { ev: 'restore', id, harness, thread, cwd })
+  const body = taskIndex < 0 ? '' : lines.slice(taskIndex + 1).join('\n').replace(/^\n/, '')
+  const reportIndex = body.indexOf('\n\n## Report\n\n')
+  const task = (reportIndex < 0 ? body : body.slice(0, reportIndex)).trimEnd()
+  const lastAnswer = harness === 'codex' && reportIndex >= 0 ? body.slice(reportIndex + '\n\n## Report\n\n'.length).trimEnd() : ''
+  const account = harness === 'codex' ? field('Account') : undefined
+  debug($, { ev: 'restore', id, harness, thread, cwd, account })
   return {
     id,
     harness,
@@ -464,7 +485,9 @@ const restoreFromReport = async ($: EngineInterface, id: string): Promise<Routed
     prompt: task,
     model: knownModel,
     effort: effort && !effort.endsWith('(default)') && EFFORT_LEVELS.includes(effort) ? effort : undefined,
-    lastAnswer: '',
+    lastAnswer,
+    account,
+    accountResets: field('Usage resets'),
     corrections: 0,
     noTool: new Set(),
   }
@@ -546,6 +569,8 @@ type HarnessRun = {
   exitCode: number | null
   stderrTail: string
   isComplete: boolean
+  usageLimitEvent?: boolean
+  usageLimitStderr?: boolean
 }
 
 const HEARTBEAT_MS = 60_000
@@ -564,6 +589,346 @@ const HIDDEN_ENV: Record<string, string> = Object.fromEntries([
   'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN',
 ].map(name => [name, '']))
 
+const CLEAN_FEATURES = [
+  'apps', 'plugins', 'memories', 'hooks', 'image_generation', 'browser_use',
+  'browser_use_external', 'computer_use', 'in_app_browser', 'goals', 'multi_agent',
+  'remote_plugin', 'skill_mcp_dependency_install', 'plugin_sharing',
+]
+
+async function cleanCodexArgs($: EngineInterface, account: CodexAccount) {
+  if (!cleanCodex) return []
+  const key = codexBin.join('\0')
+  let flags = codexFeatures.get(key)
+  if (!flags) {
+    flags = (async () => {
+      try {
+        const { stdout, exitCode, isStdoutTruncated } = await $.process.run([...codexBin, 'features', 'list'], { env: accountEnv(account), timeoutMs: 5000 })
+        if (exitCode !== 0 || isStdoutTruncated) return []
+        const supported = new Set<string>()
+        for (const line of stdout.split(/\r?\n/)) {
+          const feature = /^(\w+)\s+(.+?)\s+(?:true|false)\s*$/.exec(line.trim())
+          if (feature?.[1] && feature[2] !== 'removed') supported.add(feature[1])
+        }
+        return CLEAN_FEATURES.filter(name => supported.has(name)).flatMap(name => ['--disable', name])
+      } catch { return [] }
+    })()
+    codexFeatures.set(key, flags)
+  }
+  return ['-c', 'skills.include_instructions=false', '-c', 'mcp_servers={}', ...await flags]
+}
+
+type CodexAccount = { name: string; home?: string }
+type ResetAttempt = { at: number; outcome: string }
+type AccountState = { exhaustedUntil?: number; lastResetAttempt?: ResetAttempt }
+type RateLimits = {
+  rateLimits?: {
+    primary?: { usedPercent?: number; resetsAt?: number }
+    secondary?: { usedPercent?: number; resetsAt?: number }
+  }
+  rateLimitResetCredits?: { availableCount?: number } | null
+}
+
+const USAGE_LIMIT = /usage limit|usageLimitReached|usage_limit_reached/i
+const PROBE_CACHE_MS = 60_000
+const RESET_COOLDOWN_MS = 600_000
+const EXHAUSTION_FALLBACK_MS = 1_800_000
+const RESET_METHOD = 'account/rateLimitResetCredit/consume'
+const inheritedAccount: CodexAccount = { name: '' }
+let accounts: CodexAccount[] = [inheritedAccount]
+let resetAccounts: string[] = []
+let accountConfigError: string | undefined
+let accountsPath: string | undefined
+let accountState = new Map<string, AccountState>()
+let pendingReset: Promise<void> | undefined
+const rateLimitProbes = new Map<string, { at: number; result: Promise<RateLimits | undefined> }>()
+
+async function configureAccounts($: EngineInterface, home: string | undefined) {
+  const configured = await $.env.get('CODEX_SUBAGENTS_ACCOUNTS')
+  accounts = [inheritedAccount]
+  accountConfigError = undefined
+  if (configured !== undefined) {
+    const named = configured.split(';').map(entry => {
+      const pair = /^([^=;\r\n\u2028\u2029]+)=([^;\r\n\u2028\u2029]+)$/.exec(entry.trim())
+      return { name: pair?.[1]?.trim() ?? '', home: pair?.[2]?.trim() ?? '' }
+    })
+    if (named.some(account => !account.name || !account.home) ||
+        new Set(named.map(account => account.name.toLowerCase())).size !== named.length) {
+      accountConfigError = 'Invalid CODEX_SUBAGENTS_ACCOUNTS. Use semicolon-separated Name=path entries with unique names.'
+    } else {
+      accounts = named
+    }
+  } else {
+    const local = await $.env.get('LOCALAPPDATA')
+    if (local) {
+      const root = local + '/ProfileStore/codex-homes'
+      const homes = [{ name: 'Main', home: root + '/account-2' }, { name: 'Second', home: root + '/second' }]
+      const exists = await Promise.all(homes.map(async account =>
+        (await $.fs.stat(account.home).catch(() => undefined))?.kind === 'dir'))
+      if (exists.every(Boolean)) accounts = homes
+    }
+  }
+  resetAccounts = [...new Set(((await $.env.get('CODEX_SUBAGENTS_RESET_ACCOUNTS')) ?? 'Second')
+    .split(',').map(name => name.trim()).filter(Boolean))]
+  accountsPath = home ? home + '/.claude/codex-subagents/accounts.json' : undefined
+  accountState = new Map()
+  rateLimitProbes.clear()
+  await refreshAccounts($)
+}
+
+const accountEnv = (account: CodexAccount) => account.home ? { ...HIDDEN_ENV, CODEX_HOME: account.home } : HIDDEN_ENV
+
+async function readAccounts($: EngineInterface, path: string) {
+  const stat = await $.fs.stat(path).catch(error => {
+    if (/ENOENT|not found/i.test(String(error))) return undefined
+    throw error
+  })
+  const saved = new Map<string, AccountState>()
+  if (stat) {
+    const data = JSON.parse(await $.fs.read(path)) as Record<string, AccountState>
+    for (const [name, value] of Object.entries(data)) {
+      if (!value || typeof value !== 'object') continue
+      const { exhaustedUntil, lastResetAttempt } = value
+      saved.set(name, {
+        exhaustedUntil: typeof exhaustedUntil === 'number' && Number.isFinite(exhaustedUntil) &&
+          Math.abs(exhaustedUntil) <= 8.64e15 ? exhaustedUntil : undefined,
+        lastResetAttempt: typeof lastResetAttempt?.at === 'number' && Number.isFinite(lastResetAttempt.at) &&
+          typeof lastResetAttempt.outcome === 'string' ? lastResetAttempt : undefined,
+      })
+    }
+  }
+  return { version: stat?.version ?? 0, saved }
+}
+
+async function refreshAccounts($: EngineInterface) {
+  if (!accountsPath) return
+  try {
+    accountState = (await readAccounts($, accountsPath)).saved
+  } catch (error) {
+    debug($, { ev: 'account.state.readFailed', error: clip(String(error)) })
+  }
+}
+
+// Compare versions so two sessions sharing the file cannot both reserve a reset.
+async function updateAccounts($: EngineInterface, update: (saved: Map<string, AccountState>) => boolean) {
+  const path = accountsPath
+  if (!path) return update(accountState)
+  try {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const { saved, version } = await readAccounts($, path)
+      if (!update(saved)) {
+        accountState = saved
+        return false
+      }
+      const written = await $.fs.write(path, JSON.stringify(Object.fromEntries(saved), null, 2) + '\n', { ifVersion: version })
+      if (written?.isSet) {
+        accountState = saved
+        return true
+      }
+      if (!written) return false
+    }
+  } catch (error) {
+    debug($, { ev: 'account.state.writeFailed', error: clip(String(error)) })
+  }
+  return false
+}
+
+const isExhausted = (account: CodexAccount, saved = accountState) =>
+  (saved.get(account.name)?.exhaustedUntil ?? 0) > Date.now()
+
+const resetAllowed = (account: CodexAccount) =>
+  !!account.home && account.name.toLowerCase() !== 'main' && resetAccounts.includes(account.name) && accounts.includes(account)
+
+async function appServerRequest(
+  $: EngineInterface, account: CodexAccount, method: 'account/rateLimits/read' | typeof RESET_METHOD,
+  params: Record<string, string> | null, signal?: AbortSignal,
+) {
+  const argv = [...codexBin, 'app-server']
+  const env = accountEnv(account)
+  const initialize = { method: 'initialize', id: 1, params: { clientInfo: { name: 'subagents-on-codex', title: 'Subagents on Codex', version: '0.12.0' } } }
+  const initialized = { method: 'initialized' }
+  const call = { method, id: 2, params }
+  const maySend = () => method !== RESET_METHOD ||
+    (resetAllowed(account) && !signal?.aborted && accounts.every(candidate => isExhausted(candidate)))
+  let timer: ReturnType<EngineInterface['clock']['after']> | undefined
+  let child: Awaited<ReturnType<EngineInterface['process']['open']>> | undefined
+  let closed = false
+  try {
+    const request = async () => {
+      child = await $.process.open({ argv, env })
+      const { token } = child
+      if (closed) {
+        await $.process.close({ token }).catch(() => {})
+        return undefined
+      }
+      const send = (message: object) => $.process.send({ token, text: JSON.stringify(message) + '\n' })
+      let buffer = ''
+      const receive = async (id: number) => {
+        while (!closed) {
+          const piece = await $.process.read({ token })
+          if ('exit' in piece) break
+          if (piece.stream !== 'stdout' || !('text' in piece)) continue
+          buffer += piece.text
+          let end: number
+          while ((end = buffer.indexOf('\n')) >= 0) {
+            const line = buffer.slice(0, end)
+            buffer = buffer.slice(end + 1)
+            const message = parseJson(line) as { id?: number; result?: Record<string, unknown> } | undefined
+            if (message?.id === id) return message.result
+          }
+        }
+        return undefined
+      }
+
+      await send(initialize)
+      if (!await receive(1) || closed) return undefined
+      await send(initialized)
+      // Check the allowlist at the point that can actually consume a credit.
+      if (closed || !maySend()) return undefined
+      await send(call)
+      return receive(2)
+    }
+    const timeout = new Promise<undefined>(resolve => { timer = $.clock.after(8000, () => resolve(undefined)) })
+    return await Promise.race([request(), timeout])
+  } catch (error) {
+    debug($, { ev: 'account.rpc.failed', account: account.name, method, error: clip(String(error)) })
+    return undefined
+  } finally {
+    closed = true
+    timer?.cancel()
+    if (child) await $.process.close(child).catch(() => {})
+  }
+}
+
+function readRateLimits($: EngineInterface, account: CodexAccount) {
+  const now = Date.now()
+  const cached = rateLimitProbes.get(account.name)
+  if (cached && now - cached.at < PROBE_CACHE_MS) return cached.result
+  const result = appServerRequest($, account, 'account/rateLimits/read', null) as Promise<RateLimits | undefined>
+  rateLimitProbes.set(account.name, { at: now, result })
+  return result
+}
+
+async function markExhausted($: EngineInterface, account: CodexAccount) {
+  const limits = await readRateLimits($, account)
+  const now = Date.now()
+  const windows = [limits?.rateLimits?.primary, limits?.rateLimits?.secondary].flatMap(window =>
+    typeof window?.resetsAt === 'number' && window.resetsAt * 1000 > now && window.resetsAt * 1000 <= 8.64e15
+      ? [{ until: window.resetsAt * 1000, full: (window.usedPercent ?? 0) >= 100 }]
+      : [])
+  const full = windows.filter(window => window.full).map(window => window.until)
+  const until = full.length ? Math.max(...full) : windows.length ? Math.min(...windows.map(window => window.until)) : now + EXHAUSTION_FALLBACK_MS
+  const mark = (saved: Map<string, AccountState>) => {
+    saved.set(account.name, { ...saved.get(account.name), exhaustedUntil: until })
+    return true
+  }
+  if (!await updateAccounts($, mark)) mark(accountState)
+  debug($, { ev: 'account.exhausted', account: account.name, until: new Date(until).toISOString() })
+}
+
+const canAttemptReset = (account: CodexAccount, saved = accountState) => {
+  const attempt = saved.get(account.name)?.lastResetAttempt
+  return accounts.every(candidate => isExhausted(candidate, saved)) &&
+    (!attempt || Date.now() - attempt.at >= RESET_COOLDOWN_MS)
+}
+
+async function redeemReset($: EngineInterface, r: Routed, signal: AbortSignal) {
+  for (const name of resetAccounts) {
+    const account = accounts.find(candidate => candidate.name === name)
+    if (!account || !resetAllowed(account) || !canAttemptReset(account) || signal.aborted) continue
+    const limits = await readRateLimits($, account)
+    const availableCount = limits?.rateLimitResetCredits?.availableCount ?? 0
+    if (!Number.isInteger(availableCount) || availableCount <= 0 || signal.aborted) continue
+    const at = Date.now()
+    const reserved = await updateAccounts($, saved => {
+      if (!canAttemptReset(account, saved)) return false
+      saved.set(name, { ...saved.get(name), lastResetAttempt: { at, outcome: 'pending' } })
+      return true
+    })
+    if (!reserved) continue
+    const response = await appServerRequest($, account, RESET_METHOD, { idempotencyKey: crypto.randomUUID() }, signal)
+    rateLimitProbes.delete(name)
+    const outcome = typeof response?.outcome === 'string' ? response.outcome : 'unknown'
+    const cleared = outcome === 'reset' || outcome === 'alreadyRedeemed'
+    const finish = (saved: Map<string, AccountState>) => {
+      const current = saved.get(name)
+      if (current?.lastResetAttempt?.at !== at) return false
+      saved.set(name, { exhaustedUntil: cleared ? undefined : current.exhaustedUntil, lastResetAttempt: { at, outcome } })
+      return true
+    }
+    if (!await updateAccounts($, finish)) finish(accountState)
+    debug($, { ev: 'account.reset', account: name, outcome })
+    r.accountResets = [r.accountResets, name + ' (' + outcome + ')'].filter(Boolean).join(', ')
+    if (cleared) return
+  }
+}
+
+class AccountsExhausted extends Error {}
+
+function noCodexAccountAvailable(): never {
+  // A fallback to a different harness would start here.
+  const availability = accounts.map(account => {
+    const until = accountState.get(account.name)?.exhaustedUntil
+    return (account.name || 'the default Codex account') + (until ? ' (until ' + new Date(until).toISOString() + ')' : '')
+  })
+  throw new AccountsExhausted('Codex usage is exhausted on ' + new Intl.ListFormat('en').format(availability) + '; no reset available.')
+}
+
+async function chooseAccount($: EngineInterface, r: Routed, preferred: CodexAccount | undefined, signal: AbortSignal) {
+  if (accountConfigError) throw new Error(accountConfigError)
+  const candidates = preferred ? [preferred, ...accounts.filter(account => account !== preferred)] : accounts
+  const available = () => candidates.find(account => !isExhausted(account))
+  const account = available()
+  if (account) return account
+  if (pendingReset) {
+    await pendingReset
+  } else {
+    const reset = redeemReset($, r, signal)
+    pendingReset = reset
+    try { await reset } finally { pendingReset = undefined }
+  }
+  signal.throwIfAborted()
+  return available() ?? noCodexAccountAvailable()
+}
+
+function continuationPrompt(r: Routed, previousAnswer: string, message: string) {
+  return [
+    'This continues earlier work from another Codex session.',
+    'Original task:\n' + r.prompt,
+    'Last answer so far:\n' + (previousAnswer || '(No answer yet.)'),
+    'New message:\n' + message,
+  ].join('\n\n')
+}
+
+async function* runCodexWithAccounts(
+  $: EngineInterface, r: Routed, task: string, signal: AbortSignal, onThread: () => Promise<void>,
+): AsyncGenerator<string, HarnessRun, void> {
+  const originalThread = r.threadId
+  const originalAccount = r.account
+  const preferred = originalThread
+    ? r.account ? accounts.find(account => account.name === r.account) : inheritedAccount
+    : undefined
+  let previousAnswer = r.lastAnswer
+  await refreshAccounts($)
+  while (true) {
+    signal.throwIfAborted()
+    const account = await chooseAccount($, r, preferred, signal)
+    const moving = !!originalThread && account !== preferred
+    if (moving && r.isolation === 'worktree' && !await isLinkedWorktree($, r.cwd)) {
+      throw new Error('The saved git worktree was not found. The mod will not continue this agent in the main checkout.')
+    }
+    r.account = account.name || undefined
+    r.threadId = moving ? undefined : originalThread
+    $.ui.invalidate('ui.render')
+    await onThread()
+    const run = yield* runCodex($, r, account, moving ? continuationPrompt(r, previousAnswer, task) : task, signal, onThread)
+    if (signal.aborted || !(run.usageLimitEvent ?? run.usageLimitStderr)) return run
+    if (originalThread && run.answer) previousAnswer = run.answer
+    r.account = originalAccount
+    r.threadId = originalThread
+    await markExhausted($, account)
+  }
+}
+
 const COPILOT_ENV: Record<string, string> = {
   ...HIDDEN_ENV,
   ...Object.fromEntries([
@@ -578,10 +943,10 @@ const COPILOT_ENV: Record<string, string> = {
 type Progress = { activity?: string; note?: string }
 
 // Runs Codex for one message, yielding progress lines while it works.
-async function* runCodex($: EngineInterface, r: Routed, text: string, signal: AbortSignal, onThread: () => void): AsyncGenerator<string, HarnessRun, void> {
+async function* runCodex($: EngineInterface, r: Routed, account: CodexAccount, text: string, signal: AbortSignal, onThread: () => void): AsyncGenerator<string, HarnessRun, void> {
   const isBypass = !r.isReadOnly && writeMode === 'full-access'
   const sandbox = r.isReadOnly ? 'read-only' : 'workspace-write'
-  const common = ['--json', '--skip-git-repo-check']
+  const common = ['--json', '--skip-git-repo-check', ...await cleanCodexArgs($, account)]
   // workspace-write keeps .git read-only (Codex's own protection): sandboxed
   // agents edit files, and commits are left to the orchestrator.
   if (isBypass) common.push('--dangerously-bypass-approvals-and-sandbox')
@@ -594,9 +959,9 @@ async function* runCodex($: EngineInterface, r: Routed, text: string, signal: Ab
     ? [...codexBin, 'exec', 'resume', ...common, r.threadId, '-']
     : [...codexBin, 'exec', ...common, ...(isBypass ? [] : ['-s', sandbox]), '-C', r.cwd, '-']
   const input = r.threadId ? text : wrapPrompt(r, text)
-  debug($, { ev: 'codex.start', resume: r.threadId, model: modelOf(r), effort, input: clip(input) })
+  debug($, { ev: 'codex.start', resume: r.threadId, account: r.account, model: modelOf(r), effort, input: clip(input) })
 
-  return yield* runProcess($, r.harness, { argv, cwd: r.cwd, input, env: HIDDEN_ENV }, signal, (ev, run) => {
+  return yield* runProcess($, r.harness, { argv, cwd: r.cwd, input, env: accountEnv(account) }, signal, (ev, run) => {
     if (ev.type === 'thread.started' && typeof ev.thread_id === 'string') {
       run.threadId = ev.thread_id
       r.threadId = ev.thread_id
@@ -622,8 +987,9 @@ async function* runCodex($: EngineInterface, r: Routed, text: string, signal: Ab
       }
     } else if (ev.type === 'turn.completed') {
       run.isComplete = true
-    } else if ((ev.type === 'turn.failed' || ev.type === 'error') && (ev.error?.message || ev.message)) {
-      run.errors.push(String(ev.error?.message ?? ev.message))
+    } else if (ev.type === 'turn.failed' || ev.type === 'error') {
+      run.usageLimitEvent = !!run.usageLimitEvent || USAGE_LIMIT.test(JSON.stringify(ev))
+      if (ev.error?.message || ev.message) run.errors.push(String(ev.error?.message ?? ev.message))
     }
   })
 }
@@ -745,7 +1111,9 @@ async function* runProcess(
       pull = stream.next()
       const chunk = won.step.value
       if (chunk.stream === 'stderr') {
-        run.stderrTail = (run.stderrTail + chunk.text).slice(-2000)
+        const stderr = run.stderrTail + chunk.text
+        if (harness === 'codex' && USAGE_LIMIT.test(stderr)) run.usageLimitStderr = true
+        run.stderrTail = stderr.slice(-2000)
         continue
       }
       buffer += chunk.text
@@ -873,8 +1241,15 @@ export const register: Register = on => {
       $.ui.toast(`Unknown CODEX_SUBAGENTS_SANDBOX value ${JSON.stringify(mode)}; falling back to workspace-write.`)
       debug($, { ev: 'sandbox.fallback', value: mode, fallback: 'workspace-write' })
     }
-    const fromConfig = await readCodexModel($, home)
+    cleanCodex = (await $.env.get('CODEX_SUBAGENTS_CLEAN')) !== '0'
+    await configureAccounts($, home)
+    const inheritedHome = (await $.env.get('CODEX_HOME')) ?? (home ? `${home}/.codex` : undefined)
+    const fromConfig = await readCodexModel($, inheritedHome)
     codexModel = { model: pinned.model || fromConfig.model, effort: pinned.effort || fromConfig.effort }
+    codexModelsByAccount = new Map(await Promise.all(accounts.filter(account => account.home).map(async account => {
+      const config = await readCodexModel($, account.home)
+      return [account.name, { model: pinned.model || config.model, effort: pinned.effort || config.effort }] as const
+    })))
     modelLevels = await readModelLevels($, home)
     copilotModels = await readCopilotModels($, home)
     debug($, { ev: 'session.start', codexBin, copilotBin, codexModel, modelLevels: modelLevels.get(codexModel.model.toLowerCase()) ?? [], isEnabled })
@@ -1023,7 +1398,9 @@ export const register: Register = on => {
       }
       saveReport($, r, 'running')
       const onThread = () => saveReport($, r, 'running')
-      const run = r.harness === 'copilot' ? runCopilot($, r, task, next.signal, onThread) : runCodex($, r, task, next.signal, onThread)
+      const run = r.harness === 'copilot'
+        ? runCopilot($, r, task, next.signal, onThread)
+        : runCodexWithAccounts($, r, task, next.signal, onThread)
       try {
         while (true) {
           const step = await run.next()
@@ -1144,7 +1521,8 @@ export const register: Register = on => {
       const why = error instanceof Error ? error.message : String(error)
       const answer = r.harness === 'copilot'
         ? `Copilot subagent failed: ${why}\nInstall GitHub Copilot CLI or set CODEX_SUBAGENTS_COPILOT_BIN to its executable.`
-        : `Codex subagent failed: ${why}\nInstall the Codex CLI and run \`codex login\`, or set CODEX_SUBAGENTS_BIN to its executable.`
+        : error instanceof AccountsExhausted || accountConfigError === why ? `Codex subagent failed: ${why}`
+          : `Codex subagent failed: ${why}\nInstall the Codex CLI and run \`codex login\`, or set CODEX_SUBAGENTS_BIN to its executable.`
       debug($, { ev: `${r.harness}.failure`, id, error: why })
       saveReport($, r, 'failed', answer)
       plan = deliver(answer)

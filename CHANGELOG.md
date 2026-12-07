@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.12.0 — 2026-12-07
+
+- Start and resume Codex agents with a smaller context. Disable supported optional features, skill instructions and MCP servers by default. Set `CODEX_SUBAGENTS_CLEAN=0` to opt out.
+- Route Codex agents through ordered account homes. Keep exhaustion across reloads, move follow-ups to a new thread when changing accounts and show the account in reports and agent rows.
+- Check earned reset credits when all accounts are exhausted. The default reset account is Second. Main requires a manual reset.
+
 ## 0.11.2 — 2026-12-07
 
 - Allow six StructuredOutput correction requests per agent turn instead of three. The correction request says that the schema is not visible and that the validator reports only some errors, and asks for exact field names, allowed values and single strings.

@@ -22,6 +22,22 @@ For an Agent-tool subagent, the first task is the spawn prompt. For a workflow a
 
 Incoming engine messages can resume either CLI. Claude's teammate messaging tools are unavailable within the CLI.
 
+## Clean Codex profile
+
+Every Codex start and resume uses a smaller context by default. The plugin turns off the supported features for apps, plugins, memories, hooks, image generation, browser and computer use, goals and additional agents. It also disables skill instructions and clears the MCP server config for that run. It caches the output of `codex features list` per executable and skips missing or removed flags. If the feature list is unavailable, the skill and MCP overrides still apply.
+
+Codex still reads project `AGENTS.md` files from the task's working directory and its project ancestors. Use Codex homes without global `AGENTS.md` or `AGENTS.override.md` for a clean context. The default ProfileStore subagent homes are separate from `~/.codex`, and Codex reads global instructions from the home it uses. Set `CODEX_SUBAGENTS_CLEAN=0` to use the account's normal features, skills and MCP configuration.
+
+## Codex accounts and usage resets
+
+Account probing and reset redemption use the mod APIs in Claude Code 2.1.336.
+
+Set `CODEX_SUBAGENTS_ACCOUNTS` to an ordered list of signed-in Codex homes, formatted as `Main=C:\path\to\main;Second=C:\path\to\second`. Each Codex run receives the selected directory as `CODEX_HOME`. When unset on Windows, the plugin uses `Main` and `Second` if both `account-2` and `second` exist under `%LOCALAPPDATA%\ProfileStore\codex-homes`. Otherwise it uses one unnamed account and inherits the current Codex home.
+
+New tasks start on the first available account. When Codex reports an exhausted usage limit, the plugin reads that account's reset time through app-server and records it in `~/.claude/codex-subagents/accounts.json`. When the time is unavailable it waits 30 minutes. Ordinary transient rate errors stay on their original account. A fresh task retries the same prompt on the next available account. A follow-up normally resumes on its original account. If it has to move, the plugin starts a new thread with the original task, previous answer and new message, and uses that thread and account for later messages. The same applies to workflow schema corrections and nudges.
+
+When all configured accounts are exhausted, the plugin checks earned reset credits on the accounts in `CODEX_SUBAGENTS_RESET_ACCOUNTS`, a comma-separated list that defaults to `Second`. An empty list turns off automatic redemptions. `Main` always requires a manual reset, even if it is in the list. An eligible account must have an available credit and no reset attempt in the last ten minutes. The plugin records the attempt and outcome in the state file and the triggering agent's report. If no account becomes available, the agent returns a failure with each account's next reset time.
+
 ## Sandbox modes
 
 Set `CODEX_SUBAGENTS_SANDBOX` before starting the Claude session:
@@ -129,7 +145,7 @@ If Codex exits without an answer and its errors or stderr mention authentication
 
 ## Reports and privacy
 
-Reports are stored in `~/.claude/codex-subagents/reports/<agent id>.md`. The agent id matches the task id in engine notifications. Reports record the full task and final answer, status (`running`, `completed`, `cut off`, `failed`), working directory, harness, Codex thread or Copilot session ID, model and effort. Older reports without a Harness field restore through Codex. A model marked `(default)` in the header follows the current session default when restored. The header also includes the effective sandbox mode.
+Reports are stored in `~/.claude/codex-subagents/reports/<agent id>.md`. The agent id matches the task id in engine notifications. Reports record the full task and final answer, status (`running`, `completed`, `cut off`, `failed`), working directory, harness, Codex thread or Copilot session ID, model and effort. Older reports without a Harness field restore through Codex. A model marked `(default)` in the header follows the current session default when restored. The header also includes the effective sandbox mode and the Codex account name when assigned.
 
 ```text
 - Sandbox: workspace-write
@@ -149,7 +165,7 @@ With `CODEX_SUBAGENTS_DEBUG=1`, the plugin writes `~/.claude/codex-subagents-deb
 
 ## Interface
 
-Agent-tool tasks show their harness, such as `Copilot · <description>`. Agent rows show a dim line such as `Codex · <model> · <effort> · workspace-write` or `Copilot · local/qwen-local · high · workspace-write`. Workflow rows group agents by their current harness, model and effort, with counts such as `agents: Codex · gpt-6.2-sol · high ×5`. The three most common combinations are shown first, followed by `+N more` when needed. Until agents are linked, the row shows the session settings prefixed with `agents: default`.
+Agent-tool tasks show their harness, such as `Copilot · <description>`. Agent rows show a dim line such as `Codex · <model> · <effort> · workspace-write` or `Copilot · local/qwen-local · high · workspace-write`. With multiple Codex accounts, Agent rows show the account, such as `Codex Second · gpt-6.2-sol · high · full access`. Workflow rows group these Codex agents by the same label. Other Workflow agents are grouped by their current harness, model and effort, with counts such as `agents: Codex · gpt-6.2-sol · high ×5`. The three most common combinations are shown first, followed by `+N more` when needed. Until agents are linked, the row shows the session settings prefixed with `agents: default`.
 
 Before an Agent call spawns an agent, its row estimates model, effort and sandbox from the call. After spawn, the row shows the agent's current model, effort and sandbox. The interface reads model and effort defaults from Codex's config when the environment leaves them unset.
 
@@ -158,6 +174,9 @@ Before an Agent call spawns an agent, its row estimates model, effort and sandbo
 | Variable | Effect |
 | --- | --- |
 | `CODEX_SUBAGENTS` | Set to `off` to disable routing and use Claude subagents again. |
+| `CODEX_SUBAGENTS_CLEAN` | Set to `0` to disable the clean Codex profile. On by default. |
+| `CODEX_SUBAGENTS_ACCOUNTS` | Ordered `Name=path;Name=path` list of signed-in Codex homes. |
+| `CODEX_SUBAGENTS_RESET_ACCOUNTS` | Comma-separated account names eligible for automatic earned resets. Defaults to `Second`. |
 | `CODEX_SUBAGENTS_MODEL` | Default Codex model for agents without a `[model: <slug>]` tag. Unset or `config`: use Codex's configuration without passing `-m`. |
 | `CODEX_SUBAGENTS_EFFORT` | Default effort for agents without their own level. Unset or `config`: use Codex's configuration without an effort override. |
 | `CODEX_SUBAGENTS_SANDBOX` | Unset or `workspace-write`: sandbox writing agents. `full-access`, `bypass`, `danger-full-access`: full access for writing agents. `read-only`: all agents read-only. Other values: warn once and fall back to `workspace-write`. |

@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine, TestBody } from 'claude-code/testing'
-import type { AgentInfo, AgentSpawnInput, ApiMessage, FsEntry, On, ProcessSpawnRequest, TurnStepChunk } from 'claude-code'
+import type { AgentInfo, AgentSpawnInput, ApiMessage, Child, ChildPiece, FsEntry, On, ProcessSpawnRequest, TurnStepChunk } from 'claude-code'
 
 type Fixture = ReturnType<typeof fixture>
 const normalize = (path: string) => path.replace(/\\/g, '/').replace(/\/$/, '')
@@ -12,6 +12,8 @@ const providersJson = (...models: { id: string; provider: string }[]) => JSON.st
   })),
   models,
 })
+const mainThread = '01234567-89ab-cdef-0123-456789abcdef'
+const secondThread = '22222222-2222-2222-2222-222222222222'
 const qwen = { id: 'qwen4', provider: 'strata', wireModel: 'local-model-35b' }
 
 function fixture($: Engine, on: On) {
@@ -28,6 +30,7 @@ function fixture($: Engine, on: On) {
   }
   const files = new Map<string, string>()
   const dirs = new Map<string, number>([[root, 1]])
+  const versions = new Map<string, number>()
   const calls: ProcessSpawnRequest[] = []
   const spawns: AgentSpawnInput[] = []
   const toasts: string[] = []
@@ -43,6 +46,16 @@ function fixture($: Engine, on: On) {
   let copilotEvents: object[] | undefined
   let beforeCopilotExit: (() => Promise<void>) | undefined
   let stderr = ''
+  let featureList: string | null = ''
+  const featureCalls: string[] = []
+  let codexFailure: ((request: ProcessSpawnRequest) => { event?: object; stderr?: string } | undefined) | undefined
+  const rpcCalls: { home: string; method: string; params?: unknown }[] = []
+  let rpcChild: { home: string; ready: boolean; pieces: ChildPiece[] } | undefined
+  let rpcHandler: (home: string, method: string) => object = () => ({})
+  const rpcReply = (home: string, method: string, params: unknown) => {
+    rpcCalls.push({ home, method, params })
+    return rpcHandler(home, method)
+  }
   let spawnError = false
   let partial = false
   let deliveryError = ''
@@ -53,6 +66,7 @@ function fixture($: Engine, on: On) {
     const p = canon(path)
     expect(p.startsWith(root + '/')).toBe(true)
     files.set(p, text)
+    versions.set(p, (versions.get(p) ?? 0) + 1)
     let parent = p.slice(0, p.lastIndexOf('/'))
     while (parent.startsWith(root)) {
       if (!dirs.has(parent)) dirs.set(parent, 1)
@@ -66,7 +80,13 @@ function fixture($: Engine, on: On) {
     if (readErrors.has(path)) return { deny: readErrors.get(path) as string }
     return files.has(path) ? { value: files.get(path) as string } : { deny: `ENOENT: ${e.path}` }
   })
-  on('fs.write', (_, e) => { put(e.path, e.text); return { value: undefined } })
+  on('fs.write', (_, e) => {
+    const path = canon(e.path)
+    const version = versions.get(path) ?? 0
+    if (e.ifVersion !== undefined && e.ifVersion !== version) return { value: { isSet: false, version } }
+    put(path, e.text)
+    return { value: e.ifVersion === undefined ? undefined : { isSet: true, version: version + 1 } }
+  })
   on('fs.exists', (_, e) => ({ value: files.has(canon(e.path)) || dirs.has(canon(e.path)) }))
   on('fs.list', (_, e) => {
     const dir = canon(e.path)
@@ -79,7 +99,11 @@ function fixture($: Engine, on: On) {
     }
     return { value: entries }
   })
-  on('fs.stat', (_, e) => ({ value: { kind: dirs.has(canon(e.path)) ? 'dir' : 'file', mtimeMs: dirs.get(canon(e.path)) ?? 1, size: 0, isLink: false } }))
+  on('fs.stat', (_, e) => {
+    const path = canon(e.path)
+    if (!dirs.has(path) && !files.has(path)) return { deny: `ENOENT: ${e.path}` }
+    return { value: { kind: dirs.has(path) ? 'dir' : 'file', mtimeMs: dirs.get(path) ?? 1, size: 0, isLink: false, version: versions.get(path) } }
+  })
   on('ui.toast', (_, e) => { toasts.push(e.text); return { value: undefined } })
   on('session.cwd', () => ({ value: `${root}/project` }))
   on('session.messages', (_, e) => ({ value: messages.get(e.agentId ?? '') ?? [] }))
@@ -104,10 +128,44 @@ function fixture($: Engine, on: On) {
     return { turnId: e.turnId, index: e.index, answer: 'CLAUDE', toolUses: [], stopReason: 'end_turn', usage: null }
   })
   on('process.run', (_, e) => {
+    if (e.argv.slice(1).join(' ') === 'features list') {
+      featureCalls.push(e.argv[0] ?? '')
+      return { value: { stdout: featureList ?? '', stderr: '', exitCode: featureList === null ? 1 : 0, isStdoutTruncated: false, isStderrTruncated: false } }
+    }
     expect(e.argv).toEqual(['where.exe', 'copilot'])
     const shim = `${root}/VS Code/bin/copilot-shim/copilot`
     return { value: { stdout: `${shim}\r\n${shim}.exe\r\n`, stderr: '', exitCode: 0, isStdoutTruncated: false, isStderrTruncated: false } }
   })
+  on('process.open', (_, e) => {
+    expect(e.argv.slice(1)).toEqual(['app-server'])
+    expect(e.env?.CLAUDECODE).toBe('')
+    const token = crypto.randomUUID() as Child
+    expect(rpcChild).toBeUndefined()
+    rpcChild = { home: e.env?.CODEX_HOME ?? '', ready: false, pieces: [] }
+    return { value: { token } }
+  })
+  on('process.send', (_, e) => {
+    const child = rpcChild!
+    const { id, method, params } = JSON.parse(e.text)
+    if (method === 'initialized') {
+      child.ready = true
+      return { value: undefined }
+    }
+    let result: object
+    if (method === 'initialize') {
+      expect(params.clientInfo.name).toBe('subagents-on-codex')
+      result = { userAgent: 'fake' }
+    } else {
+      expect(child.ready).toBe(true)
+      result = rpcReply(child.home, method, params)
+    }
+    const jsonl = JSON.stringify({ id, result }) + '\r\n'
+    child.pieces.push({ stream: 'stderr', text: 'server log' },
+      { stream: 'stdout', text: jsonl.slice(0, 7) }, { stream: 'stdout', text: jsonl.slice(7) })
+    return { value: undefined }
+  })
+  on('process.read', () => ({ value: rpcChild!.pieces.shift() ?? { exit: { code: 1, signal: null } } }))
+  on('process.close', () => { rpcChild = undefined; return { value: undefined } })
   on('process.spawn', async function* (_, e) {
     calls.push(e.cwd === undefined ? e : { ...e, cwd: canon(e.cwd) })
     if (spawnError) throw new Error(`ENOENT: missing ${e.argv.includes('--output-format') ? 'Copilot' : 'Codex'} CLI`)
@@ -126,7 +184,15 @@ function fixture($: Engine, on: On) {
         await beforeCopilotExit?.()
         return { value: { code: 0, signal: null } }
       }
-      yield { stream: 'stdout', text: JSON.stringify({ type: 'thread.started', thread_id: '01234567-89ab-cdef-0123-456789abcdef' }) + '\n' }
+      const thread = e.argv.includes('resume') ? e.argv.at(-2)
+        : e.env?.CODEX_HOME?.endsWith('/second') ? secondThread : mainThread
+      yield { stream: 'stdout', text: JSON.stringify({ type: 'thread.started', thread_id: thread }) + '\n' }
+      const failure = codexFailure?.(e)
+      if (failure) {
+        if (failure.event) yield { stream: 'stdout', text: JSON.stringify(failure.event) + '\n' }
+        if (failure.stderr) yield { stream: 'stderr', text: failure.stderr }
+        return { value: { code: 1, signal: null } }
+      }
       if (partial) yield { stream: 'stdout', text: '{"type":"item.started","item":{"type":"command_execution","command":"test"}}\n' }
       const answer = outputs.length > 1 ? outputs.shift() as string : outputs[0] ?? ''
       if (stderr) yield { stream: 'stderr', text: stderr }
@@ -164,6 +230,11 @@ function fixture($: Engine, on: On) {
   const input = (chunks: TurnStepChunk[]) => JSON.parse(chunks.filter(c => c.kind === 'input').map(c => c.json).join('')) as Record<string, unknown>
   return {
     root, files, dirs, calls, spawns, toasts, messages, agents, readErrors, clock, put, start, spawn, step, outcome, input,
+    featureCalls, rpcCalls,
+    get appServerOpen() { return rpcChild !== undefined },
+    set featureList(v: string | null) { featureList = v },
+    set codexFailure(v: typeof codexFailure) { codexFailure = v },
+    set rpcHandler(v: typeof rpcHandler) { rpcHandler = v },
     report: (id = 'agent-1') => files.get(`${root}/.claude/codex-subagents/reports/${id}.md`) ?? '',
     set outputs(v: string[]) { outputs = v },
     set copilotEvents(v: object[]) { copilotEvents = v },
@@ -224,6 +295,225 @@ check('writers default to workspace-write and deliver SubagentHandback', async (
   await f.spawn({}, 'disabled')
   expect((await f.step(0, 'disabled')).result.answer).toBe('CLAUDE')
   expect(f.calls.length).toBe(1)
+})
+
+check('the clean Codex profile filters advertised flags and caches the list across exec and resume', async ($, f) => {
+  f.featureList = 'apps   stable   true\r\nplugins   removed   true\r\nhooks   under development   false\r\n' +
+    'unknown_to_the_mod   stable   true\r\n'
+  const bin = f.root + '/features-codex'
+  await f.start({ CODEX_SUBAGENTS_BIN: bin })
+  await f.spawn()
+  await f.step()
+  await $.turn.start({ agentId: 'agent-1', turnId: 'resume', text: 'continue' })
+  await f.step(0, 'agent-1', 'resume')
+  expect(f.featureCalls).toEqual([bin])
+  expect(f.calls[1]!.argv).toContain('resume')
+  for (const { argv } of f.calls) {
+    expect(argv.flatMap((arg, index) => arg === '--disable' ? [argv[index + 1]] : [])).toEqual(['apps', 'hooks'])
+    expect(argv).toContain('skills.include_instructions=false')
+    expect(argv).toContain('mcp_servers={}')
+  }
+})
+
+check('clean mode can be disabled and keeps config overrides when features list fails', async (_, f) => {
+  f.featureList = 'apps stable true'
+  await f.start({ CODEX_SUBAGENTS_CLEAN: '0' })
+  await f.spawn({}, 'no-clean')
+  await f.step(0, 'no-clean')
+  expect(f.featureCalls).toEqual([])
+  expect(f.calls[0]!.argv).not.toContain('--disable')
+  expect(f.calls[0]!.argv).not.toContain('skills.include_instructions=false')
+  expect(f.calls[0]!.argv).not.toContain('mcp_servers={}')
+
+  f.featureList = null
+  const bin = f.root + '/unreadable-features-codex'
+  await f.start({ CODEX_SUBAGENTS_BIN: bin })
+  await f.spawn({}, 'unreadable-features')
+  await f.step(0, 'unreadable-features')
+  expect(f.featureCalls).toEqual([bin])
+  expect(f.calls[1]!.argv).not.toContain('--disable')
+  expect(f.calls[1]!.argv).toContain('skills.include_instructions=false')
+  expect(f.calls[1]!.argv).toContain('mcp_servers={}')
+})
+
+const testAccounts = (f: Fixture) => {
+  const main = f.root + '/main'
+  const second = f.root + '/second'
+  return {
+    main, second, vars: { CODEX_SUBAGENTS_ACCOUNTS: 'Main=' + main + ';Second=' + second },
+    statePath: f.root + '/.claude/codex-subagents/accounts.json',
+  }
+}
+const readLimits = 'account/rateLimits/read'
+const consumeReset = 'account/rateLimitResetCredit/consume'
+const usageFailure = { event: { type: 'turn.failed', error: { code: 'usage_limit_reached' } } }
+const limits = (at: number, availableCount: number) => ({
+  rateLimits: { primary: { usedPercent: 100, resetsAt: at } },
+  rateLimitResetCredits: { availableCount },
+})
+
+check('a new agent retries the same task on Second after default ProfileStore Main hits its limit', async ($, f) => {
+  const local = f.root + '/Local'
+  const main = local + '/ProfileStore/codex-homes/account-2'
+  const second = local + '/ProfileStore/codex-homes/second'
+  f.put(main + '/config.toml', 'model = "gpt-6.2-sol"\nmodel_reasoning_effort = "high"')
+  f.put(second + '/config.toml', 'model = "gpt-6.2-sol"\nmodel_reasoning_effort = "high"')
+  const resetsAt = Math.floor(Date.now() / 1000) + 3600
+  f.rpcHandler = () => limits(resetsAt, 0)
+  f.codexFailure = request => request.env?.CODEX_HOME === main ? usageFailure : undefined
+  await f.start({ LOCALAPPDATA: local, CODEX_SUBAGENTS_SANDBOX: 'full-access', CODEX_SUBAGENTS_DEBUG: '1' })
+  await f.spawn({ prompt: 'first task' })
+  const result = await f.step()
+  expect(f.calls.map(call => call.env?.CODEX_HOME)).toEqual([main, second])
+  expect(f.calls[0]!.input).toBe(f.calls[1]!.input)
+  expect(f.input(result.chunks).message).toContain('done')
+  expect(f.report()).toContain('- Account: Second')
+  expect(f.report()).toContain('- Codex thread: ' + secondThread)
+  expect(await rowLabel($, 'call-1', 'desktop')).toBe('Codex Second · gpt-6.2-sol · high · full access')
+  expect(f.rpcCalls).toEqual([{ home: main, method: readLimits, params: null }])
+  expect(f.appServerOpen).toBe(false)
+  const { statePath } = testAccounts(f)
+  expect(JSON.parse(f.files.get(statePath)!).Main.exhaustedUntil).toBe(resetsAt * 1000)
+  expect(f.files.get(f.root + '/.claude/codex-subagents-debug.jsonl')).toContain('"ev":"account.exhausted","account":"Main"')
+})
+
+check('a restored Main agent continues on Second using the saved task and answer, then resumes there', async ($, f) => {
+  const { main, second, vars, statePath } = testAccounts(f)
+  await f.start(vars)
+  f.outputs = ['Main answer']
+  await f.spawn({ prompt: 'original task details' })
+  await f.step()
+  expect(f.report()).toContain('- Account: Main')
+  f.put(f.root + '/.claude/codex-subagents/reports/restored-main.md', f.report())
+  f.put(statePath, JSON.stringify({ Main: { exhaustedUntil: Date.now() + 600_000 } }))
+  await f.start(vars)
+
+  await f.spawn({ resume: { agentId: 'restored-main' } }, 'restored-main')
+  await $.turn.start({ agentId: 'restored-main', turnId: 'moved', text: 'new instructions' })
+  await f.step(0, 'restored-main', 'moved')
+  expect(f.calls.map(call => call.env?.CODEX_HOME)).toEqual([main, second])
+  expect(f.calls[1]!.argv).not.toContain('resume')
+  expect(f.calls[1]!.input).toContain('This continues earlier work from another Codex session.\n\n' +
+    'Original task:\noriginal task details\n\nLast answer so far:\nMain answer')
+  expect(f.calls[1]!.input).toContain('\n\nNew message:\nnew instructions')
+  expect(f.report('restored-main')).toContain('- Account: Second')
+  expect(f.report('restored-main')).toContain('- Codex thread: ' + secondThread)
+
+  await $.turn.start({ agentId: 'restored-main', turnId: 'resumed', text: 'next message' })
+  await f.step(0, 'restored-main', 'resumed')
+  expect(f.calls[2]!.env?.CODEX_HOME).toBe(second)
+  expect(f.calls[2]!.argv.slice(-2)).toEqual([secondThread, '-'])
+  expect(f.calls[2]!.input).toBe('next message')
+})
+
+check('a workflow correction moves on a usage failure and a later nudge resumes on Second', async ($, f) => {
+  const { main, second, vars } = testAccounts(f)
+  f.outputs = ['{"value":"original"}', '{"value":"corrected"}', '{"value":"nudged"}']
+  await f.start({ ...vars, CODEX_SUBAGENTS_MODEL: 'gpt-6.2-sol', CODEX_SUBAGENTS_EFFORT: 'high' })
+  const ui = await mountWorkflowRow($)
+  try {
+    await f.spawn({ tool_use_id: 'workflow-call', workflow: { runId: 'workflow-test', agentIndex: 1 } })
+    await $.turn.start({ agentId: 'agent-1', turnId: 'turn-1', text: 'original workflow task' })
+    const first = await f.step()
+    await f.outcome(first.chunks, 'wrong field')
+    f.codexFailure = request => request.env?.CODEX_HOME === main ? usageFailure : undefined
+    const secondResult = await f.step(1)
+    expect(f.input(secondResult.chunks)).toEqual({ value: 'corrected' })
+    expect(f.calls[1]!.argv).toContain('resume')
+    expect(f.calls[2]!.argv).not.toContain('resume')
+    expect(f.calls[2]!.input).toContain('Original task:\noriginal workflow task\n\nLast answer so far:\n{"value":"original"}')
+    expect(f.calls[2]!.input).toContain('wrong field')
+    expect(await ui.label()).toBe('agents: Codex Second · gpt-6.2-sol · high · workspace-write ×1')
+
+    await f.outcome(secondResult.chunks)
+    await f.step(2)
+    f.messages.set('agent-1', [message('user', 'recheck the result')])
+    await f.step(3)
+    expect(f.calls[3]!.env?.CODEX_HOME).toBe(second)
+    expect(f.calls[3]!.argv.slice(-2)).toEqual([secondThread, '-'])
+    expect(f.calls[3]!.input).toBe('recheck the result')
+  } finally { await ui.unmount() }
+})
+
+check('reset redemption is guarded at Main even with credits and an explicit allowlist entry', async (_, f) => {
+  const { main, second, vars, statePath } = testAccounts(f)
+  const resetsAt = Math.floor(Date.now() / 1000) + 3600
+  f.rpcHandler = (_, method) => method === consumeReset ? { outcome: 'reset' } : limits(resetsAt, 2)
+  f.codexFailure = request => request.env?.CODEX_HOME === main || !f.rpcCalls.some(call => call.method === consumeReset)
+    ? usageFailure : undefined
+  await f.start({ ...vars, CODEX_SUBAGENTS_RESET_ACCOUNTS: 'Main, Second', CODEX_SUBAGENTS_DEBUG: '1' })
+  await f.spawn()
+  const result = await f.step()
+  expect(f.input(result.chunks).message).toContain('done')
+  expect(f.calls.map(call => call.env?.CODEX_HOME)).toEqual([main, second, second])
+  expect(f.calls.map(call => call.input)).toEqual([f.calls[0]!.input, f.calls[0]!.input, f.calls[0]!.input])
+  expect(f.rpcCalls.map(call => [call.home, call.method])).toEqual([[main, readLimits], [second, readLimits], [second, consumeReset]])
+  const params = f.rpcCalls[2]!.params as { idempotencyKey: string }
+  expect(Object.keys(params)).toEqual(['idempotencyKey'])
+  expect(params.idempotencyKey).toMatch(/^[0-9a-f-]{36}$/)
+  expect(f.report()).toContain('- Usage resets: Second (reset)')
+  expect(f.report()).toContain('- Account: Second')
+  const state = JSON.parse(f.files.get(statePath)!)
+  expect(state.Main.exhaustedUntil).toBe(resetsAt * 1000)
+  expect(state.Main.lastResetAttempt).toBeUndefined()
+  expect(state.Second.exhaustedUntil).toBeUndefined()
+  expect(state.Second.lastResetAttempt.outcome).toBe('reset')
+  expect(f.files.get(f.root + '/.claude/codex-subagents-debug.jsonl')).toContain('"ev":"account.reset","account":"Second","outcome":"reset"')
+})
+
+check('no credits produces an explicit failure and expired exhaustion makes Main available', async (_, f) => {
+  const { main, second, vars, statePath } = testAccounts(f)
+  const reset = Math.floor(Date.now() / 1000) + 3600
+  f.rpcHandler = () => limits(reset, 0)
+  f.codexFailure = request => request.env?.CODEX_HOME === main
+    ? { stderr: "You've reached your usage limit." }
+    : usageFailure
+  await f.start(vars)
+  await f.spawn()
+  const result = await f.step()
+  const until = new Date(reset * 1000).toISOString()
+  expect(f.input(result.chunks).message).toBe('Codex subagent failed: Codex usage is exhausted on Main (until ' +
+    until + ') and Second (until ' + until + '); no reset available.')
+  expect(f.rpcCalls.map(call => [call.home, call.method])).toEqual([[main, readLimits], [second, readLimits]])
+  expect(f.fallthrough).toBe(0)
+
+  const saved = JSON.parse(f.files.get(statePath)!)
+  saved.Main.exhaustedUntil = Date.now() - 1
+  f.put(statePath, JSON.stringify(saved))
+  f.codexFailure = undefined
+  await f.spawn({}, 'expired')
+  await f.step(0, 'expired')
+  expect(f.calls.map(call => call.env?.CODEX_HOME)).toEqual([main, second, main])
+  expect(f.report('expired')).toContain('- Account: Main')
+})
+
+check('a failed Second reset stays recorded and cannot be repeated during its cooldown', async (_, f) => {
+  const { second, vars, statePath } = testAccounts(f)
+  const until = Date.now() + 3_600_000
+  f.put(statePath, JSON.stringify({ Main: { exhaustedUntil: until }, Second: { exhaustedUntil: until } }))
+  f.rpcHandler = (_, method) => method === consumeReset ? { outcome: 'nothingToReset' } : limits(until / 1000, 1)
+  await f.start(vars)
+  await f.spawn()
+  expect(f.input((await f.step()).chunks).message).toContain('no reset available')
+  expect(f.report()).toContain('- Usage resets: Second (nothingToReset)')
+  expect(JSON.parse(f.files.get(statePath)!).Second.lastResetAttempt.outcome).toBe('nothingToReset')
+  await f.start(vars)
+  await f.spawn({}, 'cooldown')
+  expect(f.input((await f.step(0, 'cooldown')).chunks).message).toContain('no reset available')
+  expect(f.calls).toEqual([])
+  expect(f.rpcCalls.map(call => [call.home, call.method])).toEqual([[second, readLimits], [second, consumeReset]])
+})
+
+check('other 429 errors do not exhaust the account or switch homes', async (_, f) => {
+  const { main, vars, statePath } = testAccounts(f)
+  f.codexFailure = () => ({ event: { type: 'error', message: '429 Too Many Requests' }, stderr: 'usage limit mentions in a log' })
+  await f.start(vars)
+  await f.spawn()
+  const result = await f.step()
+  expect(f.input(result.chunks).message).toContain('429 Too Many Requests')
+  expect(f.calls.map(call => call.env?.CODEX_HOME)).toEqual([main])
+  expect(f.files.has(statePath)).toBe(false)
+  expect(f.rpcCalls).toEqual([])
 })
 
 check('Claude session variables and Anthropic keys are blank in the Codex process', async (_, f) => {
