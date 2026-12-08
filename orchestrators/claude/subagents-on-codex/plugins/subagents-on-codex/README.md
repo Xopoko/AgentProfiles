@@ -2,7 +2,12 @@
 
 A Claude Code mod that routes Agent-tool subagents, teammates and Dynamic Workflow `agent()` calls to the Codex CLI by default. When its accounts run out of usage, the mod tries Antigravity, GitHub Copilot CLI and the local Strata model. A model tag can also select a configured Copilot BYOK model directly. The main Claude session plans and coordinates.
 
-See the [project README](../../README.md) for installation, migration from `codex-subagents`, privacy and tested versions. Version 0.9.0 keeps the `CODEX_SUBAGENTS_*` environment variables and existing report and debug log paths.
+The mod lives in `Xopoko/AgentProfiles` under `orchestrators/claude/subagents-on-codex`. Install it from the `agentprofiles` marketplace at the AgentProfiles repo root in Claude Code.
+
+```text
+/plugin marketplace add Xopoko/AgentProfiles
+/plugin install subagents-on-codex@agentprofiles
+```
 
 ## How it works
 
@@ -18,13 +23,21 @@ While a CLI works, the plugin streams a progress line once a minute, such as `Co
 
 Codex receives the task prompt, not the agent definition's system prompt, tool set, skills or MCP servers. Its tools and configuration come from Codex. A fork subagent receives its directive, not the parent conversation. Claude Code's permission rules and hooks do not govern commands run by Codex.
 
-For an Agent-tool subagent, the first task is the spawn prompt. For a workflow agent, the first task uses the first turn's `turn.start` text when non-empty, falling back to the spawn prompt. This also handles workflow scripts whose SDK events contain only a placeholder prompt. The plugin strips model and effort tags from the selected text before sending it to the CLI.
+For an Agent-tool subagent, the first task is the spawn prompt. For a workflow agent, the first task uses the first turn's `turn.start` text when non-empty, falling back to the spawn prompt. This also handles workflow scripts whose SDK events contain only a placeholder prompt. The plugin strips model, effort and profile tags from the selected text before sending it to the CLI.
 
 Incoming engine messages can resume the active CLI session. Claude's teammate messaging tools are unavailable within the CLI.
 
-## Clean Codex profile
+## Agent profiles
 
-Every Codex start and resume uses a smaller context by default. The plugin turns off the supported features for apps, plugins, memories, hooks, image generation, browser and computer use, goals and additional agents. It also disables skill instructions and clears the MCP server config for that run. It caches the output of `codex features list` per executable and skips missing or removed flags. If the feature list is unavailable, the skill and MCP overrides still apply.
+Put `[profile: <name>]` at the start of a line in an Agent, teammate or workflow `agent()` prompt. It can appear alongside model and effort tags in any order. Without a tag, the mod searches for the nearest `.agent-profile` from the agent's working directory up to the filesystem root. It uses the file's first non-empty, trimmed line that does not start with `#`. Names must match `^[a-z0-9][a-z0-9-]{0,40}$`. The default is `standard`. Invalid names trigger a toast and use `standard`.
+
+A named profile other than `standard` requires `<name>.config.toml` in the selected Codex account's `CODEX_HOME`. The AgentProfiles renderer installs these layers. The mod passes `-p <name>` to layer the file over the account config. It drops `-c skills.include_instructions=false`, `-c mcp_servers={}` and `--disable plugins` so the profile can use its packs. The other clean-mode feature disables still apply. If the profile layer is missing, the mod toasts once for that profile and account and starts the thread as `standard`.
+
+A follow-up uses the thread's profile. If it contains a new profile tag, the mod strips it and shows a toast. An account move starts a new thread and checks the selected profile in the new account home. Antigravity, Copilot and Local use their usual configuration. Their reports mark the selected profile as unapplied.
+
+### Standard profile and clean mode
+
+The `standard` profile uses a smaller context by default on new threads and resumes. The plugin turns off supported features for apps, plugins, memories, hooks, image generation, browser and computer use, goals and additional agents. It also disables skill instructions and clears the MCP server config for that run. It caches the output of `codex features list` per executable and skips missing or removed flags. If the feature list is unavailable, the skill and MCP overrides still apply.
 
 Codex still reads project `AGENTS.md` files from the task's working directory and its project ancestors. Use Codex homes without global `AGENTS.md` or `AGENTS.override.md` for a clean context. The default ProfileStore subagent homes are separate from `~/.codex`, and Codex reads global instructions from the home it uses. Set `CODEX_SUBAGENTS_CLEAN=0` to use the account's normal features, skills and MCP configuration.
 
@@ -66,6 +79,8 @@ An invalid value produces one toast per session naming the value and fallback, a
 Read-only agents use their CLI's read-only flags regardless of the mode set for writers. Copilot's `--deny-tool write` blocks write tools. Its non-interactive rules allow shell commands the CLI classifies as read-only and deny requests with no matching approval. For writers, `--sandbox` applies Copilot's OS-level sandbox to shell commands.
 
 Sandboxed runs pass `-c sandbox_mode="workspace-write"` or `-c sandbox_mode="read-only"`, plus `-c approval_policy="never"`, on both new and resumed threads. New threads also pass `-s` with the same sandbox mode. Full access uses `--dangerously-bypass-approvals-and-sandbox`. Codex describes that flag as intended solely for externally sandboxed environments.
+
+On Windows, when `codex features list` advertises `prefer_mxc`, every Codex start and resume passes `--enable prefer_mxc -c suppress_unstable_features_warning=true`. This lets read-only and workspace-write agents run shell commands in account homes that lack elevated sandbox setup. The warning override keeps the unstable-feature notice out of the run. The Windows flags also apply with `CODEX_SUBAGENTS_CLEAN=0`.
 
 Network access in `workspace-write` follows Codex's own config. For example:
 
@@ -109,10 +124,10 @@ Use `[model: <slug>]` to choose an agent's model. The plugin checks the Copilot 
 
 The orchestrator can also set per-agent effort with the Agent tool's `effort` parameter, a workflow `agent()`'s `effort` option or an `[effort: X]` tag. A workflow effort is detected only when it differs from the session's level. Use a tag when they are equal.
 
-Put tags at the start of a line in an Agent prompt, workflow prompt or SendMessage. Tags can share a line in either order or go on separate lines. Model slugs can contain letters, digits, dots, underscores and hyphens. A slash separates the Copilot provider and model ID.
+Put tags at the start of a line in an Agent prompt, teammate prompt, workflow prompt or SendMessage. Tags can share a line in any order or go on separate lines. Model slugs can contain letters, digits, dots, underscores and hyphens. A slash separates the Copilot provider and model ID.
 
 ```text
-[model: gpt-6.1-terra] [effort: medium]
+[model: gpt-6.1-terra] [effort: medium] [profile: research]
 Review the parser for malformed input.
 ```
 
@@ -157,7 +172,7 @@ If Codex exits without an answer and its errors or stderr mention authentication
 
 ## Reports and privacy
 
-Reports are stored in `~/.claude/codex-subagents/reports/<agent id>.md`. The agent id matches the task id in engine notifications. Reports record the full task and final answer, status (`running`, `completed`, `cut off`, `failed`), working directory, harness, thread, conversation or session ID, model and effort. Fallback reports include `Fallback: Codex exhausted`. Older reports without a Harness field restore through Codex. A model marked `(default)` in the header follows the current session default when restored. The header also includes the effective sandbox mode and the Codex account name when assigned.
+Reports are stored in `~/.claude/codex-subagents/reports/<agent id>.md`. The agent id matches the task id in engine notifications. Reports record the full task and final answer, status (`running`, `completed`, `cut off`, `failed`), working directory, harness, thread, conversation or session ID, model, effort and profile. The profile field records when a layer was missing or the harness could not apply it. Fallback reports include `Fallback: Codex exhausted`. Older reports without a Harness field restore through Codex. Reports without a Profile field restore with `standard`. A model marked `(default)` in the header follows the current session default when restored. The header also includes the effective sandbox mode and the Codex account name when assigned.
 
 ```text
 - Sandbox: workspace-write
@@ -179,14 +194,14 @@ With `CODEX_SUBAGENTS_DEBUG=1`, the plugin writes `~/.claude/codex-subagents-deb
 
 Agent-tool tasks show their harness, such as `Copilot · <description>`. Agent rows show a dim line such as `Codex · <model> · <effort> · workspace-write` or `Copilot · local/qwen-local · high · workspace-write`. With multiple Codex accounts, Agent rows show the account, such as `Codex Second · gpt-6.2-sol · high · full access`. Fallback rows use `Gemini · gemini-4-neon-high · …`, `Copilot · auto · …` or `Local · strata/qwen4 · …`. Workflow rows group agents by the same routing details, with counts such as `agents: Gemini · gemini-4-neon-high · high · full access ×5`. The three most common combinations are shown first, followed by `+N more` when needed. Until agents are linked, the row shows the session settings prefixed with `agents: default`.
 
-Before an Agent call spawns an agent, its row estimates model, effort and sandbox from the call. After spawn, the row shows the agent's current model, effort and sandbox. The interface reads model and effort defaults from Codex's config when the environment leaves them unset.
+Before an Agent call spawns an agent, its row estimates model, effort and sandbox from the call. After spawn, the row shows the agent's current settings. A profile other than `standard` appears after the model and effort on Agent and Workflow rows. The interface reads model and effort defaults from Codex's config when the environment leaves them unset.
 
 ## Environment variables
 
 | Variable | Effect |
 | --- | --- |
 | `CODEX_SUBAGENTS` | Set to `off` to disable routing and use Claude subagents again. |
-| `CODEX_SUBAGENTS_CLEAN` | Set to `0` to disable the clean Codex profile. On by default. |
+| `CODEX_SUBAGENTS_CLEAN` | Set to `0` to disable Codex clean-mode overrides. On by default. |
 | `CODEX_SUBAGENTS_ACCOUNTS` | Ordered `Name=path;Name=path` list of signed-in Codex homes. |
 | `CODEX_SUBAGENTS_RESET_ACCOUNTS` | Comma-separated account names eligible for automatic earned resets. Defaults to `Second`. |
 | `CODEX_SUBAGENTS_MODEL` | Default Codex model for agents without a `[model: <slug>]` tag. Unset or `config`: use Codex's configuration without passing `-m`. |

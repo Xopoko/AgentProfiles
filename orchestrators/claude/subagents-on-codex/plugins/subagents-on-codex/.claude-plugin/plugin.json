@@ -1,10 +1,10 @@
 {
   "name": "subagents-on-codex",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "description": "Runs Claude Code subagents on Codex with Antigravity, Copilot, and local Strata fallbacks.",
   "author": { "name": "Xopoko" },
-  "homepage": "https://github.com/Xopoko/subagents-on-codex",
-  "repository": "https://github.com/Xopoko/subagents-on-codex",
+  "homepage": "https://github.com/Xopoko/AgentProfiles/tree/main/orchestrators/claude/subagents-on-codex",
+  "repository": "https://github.com/Xopoko/AgentProfiles",
   "license": "MIT",
   "keywords": ["codex", "antigravity", "copilot", "subagents", "orchestration", "workflows"]
 }

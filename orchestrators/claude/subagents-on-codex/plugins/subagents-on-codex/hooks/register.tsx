@@ -26,6 +26,7 @@ type RoutingOverrides = {
   harness?: Harness
   model?: string
   effort?: string
+  profile?: string
   account?: string
 }
 
@@ -40,6 +41,7 @@ type Routed = RoutingOverrides & {
   isolation?: string
   initializationError?: string
   threadId?: string
+  profileMissingFor?: string
   prompt: string
   lastAnswer: string
   fallbackFailure?: string
@@ -79,7 +81,10 @@ let debugPath: string | undefined
 let codexModel = { model: '', effort: '' }
 let codexModelsByAccount = new Map<string, typeof codexModel>()
 let cleanCodex = true
-const codexFeatures = new Map<string, Promise<string[]>>()
+const codexFeatures = new Map<string, Promise<Set<string>>>()
+const STANDARD_PROFILE = 'standard'
+const PROFILE_NAME = /^[a-z0-9][a-z0-9-]{0,40}$/
+const profileWarnings = new Set<string>()
 
 // Unset values and "config" leave Codex's own configuration in charge.
 let pinned = { model: '', effort: '' }
@@ -90,7 +95,7 @@ let pinned = { model: '', effort: '' }
 // included). Claude's levels low…max are Codex's own names. A level the model
 // does not take is fitted to a supported level (at least the minimum).
 const EFFORT_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
-const ROUTING_TAG = /^[ \t]*\[(model|effort):[ \t]*([a-z0-9._/-]+)[ \t]*\][ \t]*/i
+const ROUTING_TAG = /^[ \t]*\[(?:(model|effort):[ \t]*([a-z0-9._/-]+)[ \t]*|profile:([^\]\r\n\u2028\u2029]*))\][ \t]*/i
 const MODEL_SLUG = /^[a-z0-9._-]+$/i
 const COPILOT_MODEL_SLUG = /^[a-z0-9._-]+\/[a-z0-9._-]+$/i
 const agentCallEffort = new Map<string, string>()
@@ -110,24 +115,56 @@ let copilotModels = new Map<string, string | null>()
 const readRoutingTags = (prompt: string) => {
   let model: string | undefined
   let effort: string | undefined
+  let profile: string | undefined
   // The engine may wrap a message in its own text. Check the start of each line.
   const text = prompt.replace(/^[ \t]*\[[^\r\n\u2028\u2029]*/gm, line => {
     while (true) {
       const tag = ROUTING_TAG.exec(line)
-      const value = tag?.[2]
-      if (!tag || !value) break
-      if (tag[1]?.toLowerCase() === 'model') {
+      if (!tag) break
+      const [, kind, value, profileValue] = tag
+      if (profileValue !== undefined) {
+        profile ??= profileValue.trim()
+      } else if (kind?.toLowerCase() === 'model') {
         model ??= value
       } else {
-        const level = value.toLowerCase()
-        if (!EFFORT_LEVELS.includes(level)) break
+        const level = value?.toLowerCase()
+        if (!level || !EFFORT_LEVELS.includes(level)) break
         effort ??= level
       }
       line = line.slice(tag[0].length)
     }
     return line
   })
-  return { model, effort, text }
+  return { model, effort, profile, text }
+}
+
+const warnProfileOnce = ($: EngineInterface, message: string) => {
+  if (profileWarnings.has(message)) return
+  profileWarnings.add(message)
+  $.ui.toast(message)
+}
+
+const selectProfile = ($: EngineInterface, value: string) => {
+  if (PROFILE_NAME.test(value)) return value
+  warnProfileOnce($, `Invalid agent profile ${JSON.stringify(value)}; running standard`)
+  return STANDARD_PROFILE
+}
+
+async function profileFromDirectory($: EngineInterface, cwd: string) {
+  const path = cwd.replaceAll('\\', '/')
+  const root = /^(?:[a-z]:\/|\/\/[^/]+\/[^/]+\/?|\/)/i.exec(path)?.[0].replace(/\/?$/, '/') ?? ''
+  const segments = path.slice(root.length).split('/').filter(Boolean)
+  while (true) {
+    const directory = root + segments.join('/')
+    const marker = `${directory}${segments.length ? '/' : ''}.agent-profile`
+    if ((await $.fs.stat(marker).catch(() => undefined))?.kind === 'file') {
+      const text = await $.fs.read(marker).catch(() => '')
+      const value = text.split(/\r?\n/).map(line => line.trim()).find(line => line && !line.startsWith('#'))
+      return value === undefined ? STANDARD_PROFILE : selectProfile($, value)
+    }
+    if (!segments.length) return STANDARD_PROFILE
+    segments.pop()
+  }
 }
 
 const codexDefaultsOf = (r?: RoutingOverrides) => codexModelsByAccount.get(r?.account ?? '') ?? codexModel
@@ -380,7 +417,8 @@ const harnessLabel = (sandbox?: string, overrides?: RoutingOverrides) => {
     ? overrides?.account || accounts[0]?.name
     : undefined
   const name = account ? `Codex ${account}` : harnessName(overrides?.harness)
-  return [name, modelOf(overrides), effortOf(overrides) || (isCodex(overrides) ? codexDefaultsOf(overrides).effort : ''), sandbox]
+  const profile = overrides?.profile === STANDARD_PROFILE ? undefined : overrides?.profile
+  return [name, modelOf(overrides), effortOf(overrides) || (isCodex(overrides) ? codexDefaultsOf(overrides).effort : ''), profile, sandbox]
     .filter(Boolean).join(' · ')
 }
 
@@ -430,6 +468,9 @@ const saveReport = ($: EngineInterface, r: Routed, status: 'running' | 'complete
   const line = (value: string) => value.replace(/[\r\n\u2028\u2029]+/g, ' ')
   const name = harnessName(r.harness)
   const sessionField = sessionFieldOf(r.harness)
+  const profile = r.profile ?? STANDARD_PROFILE
+  const profileNote = r.harness !== 'codex' ? ` (not applied on ${r.harness})`
+    : r.profileMissingFor ? ` (not installed for ${line(r.profileMissingFor)}; ran standard)` : ''
   const lines = [
     `# ${name} subagent ${line(r.id)}`,
     '',
@@ -442,9 +483,11 @@ const saveReport = ($: EngineInterface, r: Routed, status: 'running' | 'complete
     `- ${sessionField}: ${line(r.threadId ?? 'not started yet')}`,
     `- Model: ${line(modelOf(r) || 'Codex config')}${r.model || r.fallback ? '' : ' (default)'}`,
     `- Effort: ${line(effortOf(r) || `${name} config`)}${r.effort || r.harness === 'antigravity' ? '' : ' (default)'}`,
+    `- Profile: ${profile}${profileNote}`,
     `- Sandbox: ${agentSandbox(r)}`,
     `- Isolation: ${line(r.isolation ?? 'none')}`,
   ]
+  if (r.profile === undefined) lines.push('- Profile source: working directory')
   if (r.harness === 'codex' && r.account) lines.push(`- Account: ${line(r.account)}`)
   if (r.fallback) {
     lines.push('- Fallback: Codex exhausted')
@@ -454,7 +497,8 @@ const saveReport = ($: EngineInterface, r: Routed, status: 'running' | 'complete
   if (status === 'failed' && r.fallbackFailure) lines.push(`- Failure: ${line(r.fallbackFailure)}`)
   if (files.length) lines.push(`- Files changed: ${line(files.join(', '))}`)
   if (status === 'running' || status === 'cut off') {
-    const resume = r.harness === 'codex' ? `codex exec resume ${r.threadId ?? '<thread>'}`
+    const profileArg = profile !== STANDARD_PROFILE && !r.profileMissingFor ? ` -p ${profile}` : ''
+    const resume = r.harness === 'codex' ? `codex exec${profileArg} resume ${r.threadId ?? '<thread>'}`
       : r.harness === 'antigravity' ? `agy --conversation ${r.threadId ?? '<conversation>'}`
         : `copilot --resume ${r.threadId ?? '<session>'}`
     const home = r.harness === 'codex' && r.account ? ` using the configured Codex home for ${line(r.account)}` : ''
@@ -502,6 +546,10 @@ const restoreFromReport = async ($: EngineInterface, id: string): Promise<Routed
   const agentType = field('Agent type') ?? 'general-purpose'
   const model = field('Model')
   const effort = fallback ? field('Requested effort') : field('Effort')
+  const profileField = field('Profile')
+  const profile = profileField?.split(' ', 1)[0] ?? STANDARD_PROFILE
+  if (!PROFILE_NAME.test(profile)) throw new Error('Invalid report Profile field')
+  const profileMissingFor = / \(not installed for (.+); ran standard\)$/.exec(profileField ?? '')?.[1]
   if (harness === 'copilot' && (!model || !(COPILOT_MODEL_SLUG.test(model) || fallback && MODEL_SLUG.test(model)))) {
     throw new Error('Invalid report Copilot model')
   }
@@ -527,6 +575,8 @@ const restoreFromReport = async ($: EngineInterface, id: string): Promise<Routed
     prompt: task,
     model: knownModel,
     effort: effort && !effort.endsWith('(default)') && EFFORT_LEVELS.includes(effort) ? effort : undefined,
+    profile: field('Profile source') === 'working directory' ? undefined : profile,
+    profileMissingFor,
     lastAnswer,
     account,
     accountResets: field('Usage resets'),
@@ -663,26 +713,41 @@ const CLEAN_FEATURES = [
   'remote_plugin', 'skill_mcp_dependency_install', 'plugin_sharing',
 ]
 
-async function cleanCodexArgs($: EngineInterface, account: CodexAccount) {
-  if (!cleanCodex) return []
+async function supportedCodexFeatures($: EngineInterface, account: CodexAccount) {
   const key = codexBin.join('\0')
-  let flags = codexFeatures.get(key)
-  if (!flags) {
-    flags = (async () => {
+  let features = codexFeatures.get(key)
+  if (!features) {
+    features = (async () => {
+      const supported = new Set<string>()
       try {
         const { stdout, exitCode, isStdoutTruncated } = await $.process.run([...codexBin, 'features', 'list'], { env: accountEnv(account), timeoutMs: 5000 })
-        if (exitCode !== 0 || isStdoutTruncated) return []
-        const supported = new Set<string>()
+        if (exitCode !== 0 || isStdoutTruncated) return supported
         for (const line of stdout.split(/\r?\n/)) {
           const feature = /^(\w+)\s+(.+?)\s+(?:true|false)\s*$/.exec(line.trim())
           if (feature?.[1] && feature[2] !== 'removed') supported.add(feature[1])
         }
-        return CLEAN_FEATURES.filter(name => supported.has(name)).flatMap(name => ['--disable', name])
-      } catch { return [] }
+      } catch {}
+      return supported
     })()
-    codexFeatures.set(key, flags)
+    codexFeatures.set(key, features)
   }
-  return ['-c', 'skills.include_instructions=false', '-c', 'mcp_servers={}', ...await flags]
+  return features
+}
+
+async function codexFeatureArgs($: EngineInterface, account: CodexAccount, hasProfile: boolean) {
+  if (!cleanCodex && !isWindows) return []
+  const supported = await supportedCodexFeatures($, account)
+  const args: string[] = []
+  if (cleanCodex) {
+    if (!hasProfile) args.push('-c', 'skills.include_instructions=false', '-c', 'mcp_servers={}')
+    for (const name of CLEAN_FEATURES) {
+      if (supported.has(name) && !(hasProfile && name === 'plugins')) args.push('--disable', name)
+    }
+  }
+  if (isWindows && supported.has('prefer_mxc')) {
+    args.push('--enable', 'prefer_mxc', '-c', 'suppress_unstable_features_warning=true')
+  }
+  return args
 }
 
 type CodexAccount = { name: string; home?: string }
@@ -702,6 +767,7 @@ const RESET_COOLDOWN_MS = 600_000
 const EXHAUSTION_FALLBACK_MS = 1_800_000
 const RESET_METHOD = 'account/rateLimitResetCredit/consume'
 const inheritedAccount: CodexAccount = { name: '' }
+let inheritedCodexHome: string | undefined
 let accounts: CodexAccount[] = [inheritedAccount]
 let resetAccounts: string[] = []
 let accountConfigError: string | undefined
@@ -744,6 +810,15 @@ async function configureAccounts($: EngineInterface, home: string | undefined) {
 }
 
 const accountEnv = (account: CodexAccount) => account.home ? { ...HIDDEN_ENV, CODEX_HOME: account.home } : HIDDEN_ENV
+
+async function missingProfileAccount($: EngineInterface, profile: string | undefined, account: CodexAccount) {
+  if (!profile || profile === STANDARD_PROFILE) return undefined
+  const home = account.home ?? inheritedCodexHome
+  if (home && (await $.fs.stat(`${home}/${profile}.config.toml`).catch(() => undefined))?.kind === 'file') return undefined
+  const name = account.name || 'default'
+  warnProfileOnce($, `Profile ${profile} is not installed for Codex account ${name}; running standard`)
+  return name
+}
 
 async function readAccounts($: EngineInterface, path: string) {
   const stat = await $.fs.stat(path).catch(error => {
@@ -975,6 +1050,7 @@ async function* runCodexWithAccounts(
 ): AsyncGenerator<string, HarnessRun, void> {
   const originalThread = r.threadId
   const originalAccount = r.account
+  const originalProfileMissingFor = r.profileMissingFor
   const preferred = originalThread
     ? r.account ? accounts.find(account => account.name === r.account) : inheritedAccount
     : undefined
@@ -988,6 +1064,9 @@ async function* runCodexWithAccounts(
     if (moving) await requireWorktree($, r)
     r.account = account.name || undefined
     r.threadId = moving ? undefined : originalThread
+    // Keep the layer decision for the existing thread, even if its account's
+    // installed layers have changed. A new thread makes its own decision.
+    r.profileMissingFor = r.threadId ? originalProfileMissingFor : await missingProfileAccount($, r.profile, account)
     $.ui.invalidate('ui.render')
     await onThread()
     const run = yield* runCodex($, r, account, moving ? continuationPrompt(r, previousAnswer, task) : task, signal, onThread)
@@ -995,6 +1074,7 @@ async function* runCodexWithAccounts(
     if (run.answer) previousAnswer = run.answer
     r.account = originalAccount
     r.threadId = originalThread
+    r.profileMissingFor = originalProfileMissingFor
     await markExhausted($, account)
   }
 }
@@ -1168,7 +1248,8 @@ type Progress = { activity?: string; note?: string }
 async function* runCodex($: EngineInterface, r: Routed, account: CodexAccount, text: string, signal: AbortSignal, onThread: () => void): AsyncGenerator<string, HarnessRun, void> {
   const isBypass = !r.isReadOnly && writeMode === 'full-access'
   const sandbox = r.isReadOnly ? 'read-only' : 'workspace-write'
-  const common = ['--json', '--skip-git-repo-check', ...await cleanCodexArgs($, account)]
+  const profile = r.profile !== STANDARD_PROFILE && !r.profileMissingFor ? r.profile : undefined
+  const common = ['--json', '--skip-git-repo-check', ...await codexFeatureArgs($, account, !!profile)]
   // workspace-write keeps .git read-only (Codex's own protection): sandboxed
   // agents edit files, and commits are left to the orchestrator.
   if (isBypass) common.push('--dangerously-bypass-approvals-and-sandbox')
@@ -1177,9 +1258,11 @@ async function* runCodex($: EngineInterface, r: Routed, account: CodexAccount, t
   if (model) common.push('-m', model)
   const effort = effortOf(r)
   if (effort) common.push('-c', `model_reasoning_effort="${effort}"`)
+  // The profile flag is an exec option, including when exec runs resume.
+  const exec = [...codexBin, 'exec', ...(profile ? ['-p', profile] : [])]
   const argv = r.threadId
-    ? [...codexBin, 'exec', 'resume', ...common, r.threadId, '-']
-    : [...codexBin, 'exec', ...common, ...(isBypass ? [] : ['-s', sandbox]), '-C', r.cwd, '-']
+    ? [...exec, 'resume', ...common, r.threadId, '-']
+    : [...exec, ...common, ...(isBypass ? [] : ['-s', sandbox]), '-C', r.cwd, '-']
   const input = r.threadId ? text : wrapPrompt(r, text)
   debug($, { ev: 'codex.start', resume: r.threadId, account: r.account, model: modelOf(r), effort, input: clip(input) })
 
@@ -1204,7 +1287,7 @@ async function* runCodex($: EngineInterface, r: Routed, account: CodexAccount, t
       } else if (item.type === 'file_change' && Array.isArray(item.changes)) {
         for (const c of item.changes) if (c && typeof c.path === 'string' && !run.files.includes(c.path)) run.files.push(c.path)
         return { activity: `edited ${run.files.length} files` }
-      } else if (item.type === 'error' && typeof item.message === 'string' && !item.message.startsWith('Under-development features')) {
+      } else if (item.type === 'error' && typeof item.message === 'string' && !/^\s*Under-development features\b/i.test(item.message)) {
         run.errors.push(item.message)
       }
     } else if (ev.type === 'turn.completed') {
@@ -1676,6 +1759,7 @@ export const register: Register = on => {
     configDir = (await $.env.get('CLAUDE_CONFIG_DIR')) ?? (home ? `${home}/.claude` : '')
     definitionCache.clear()
     unknownModels.clear()
+    profileWarnings.clear()
     debugPath = debugOn === '1' && home ? `${home}/.claude/codex-subagents-debug.jsonl` : undefined
     reportDir = home ? `${home}/.claude/codex-subagents/reports` : undefined
     tasksDir = home ? `${home}/.claude/codex-subagents/tasks` : undefined
@@ -1692,8 +1776,8 @@ export const register: Register = on => {
     cleanCodex = (await $.env.get('CODEX_SUBAGENTS_CLEAN')) !== '0'
     await configureAccounts($, home)
     await configureFallbacks($)
-    const inheritedHome = (await $.env.get('CODEX_HOME')) ?? (home ? `${home}/.codex` : undefined)
-    const fromConfig = await readCodexModel($, inheritedHome)
+    inheritedCodexHome = (await $.env.get('CODEX_HOME')) || (home ? `${home}/.codex` : undefined)
+    const fromConfig = await readCodexModel($, inheritedCodexHome)
     codexModel = { model: pinned.model || fromConfig.model, effort: pinned.effort || fromConfig.effort }
     codexModelsByAccount = new Map(await Promise.all(accounts.filter(account => account.home).map(async account => {
       const config = await readCodexModel($, account.home)
@@ -1763,6 +1847,7 @@ export const register: Register = on => {
           prompt: tagged.text,
           model: selected?.model,
           effort: tagged.effort ?? callEffort,
+          profile: tagged.profile === undefined ? undefined : selectProfile($, tagged.profile),
           lastAnswer: '',
           corrections: 0,
           noTool: new Set(),
@@ -1816,7 +1901,7 @@ export const register: Register = on => {
         // A report that exists but cannot be read must not send a routed agent to Claude.
         routed.set(id, {
           id, harness: 'codex', description: id, agentType: 'general-purpose', isReadOnly: true,
-          isWorkflow: false, cwd: sessionCwd, prompt: '', lastAnswer: '',
+          isWorkflow: false, cwd: sessionCwd, prompt: '', lastAnswer: '', profile: STANDARD_PROFILE,
           corrections: 0, noTool: new Set(), initializationError: String(error),
         })
       }
@@ -1846,6 +1931,9 @@ export const register: Register = on => {
         }
         debug($, { ev: 'workdir', cwd: r.cwd, worktree })
       }
+      // The engine can provide the actual working directory after spawn.
+      r.profile ??= await profileFromDirectory($, r.cwd)
+      $.ui.invalidate('ui.render')
       saveReport($, r, 'running')
       const onThread = () => saveReport($, r, 'running')
       const run = r.harness === 'codex' ? runCodexWithAccounts($, r, task, next.signal, onThread)
@@ -1905,6 +1993,13 @@ export const register: Register = on => {
         const started = turnText.get(e.turnId)
         const woke = r.threadId || r.fallback || r.isWorkflow && started?.trim() ? started : undefined
         const tagged = woke ? readRoutingTags(woke) : undefined
+        if (tagged?.profile !== undefined) {
+          if (r.threadId || r.fallback) {
+            $.ui.toast(`Ignoring [profile: …] on a follow-up; keeping profile ${r.profile ?? STANDARD_PROFILE}`)
+          } else {
+            r.profile = selectProfile($, tagged.profile)
+          }
+        }
         if (tagged?.model) {
           const selected = selectTaggedModel($, tagged.model, r.threadId ? r : undefined)
           if (selected) {
@@ -2053,6 +2148,7 @@ export const register: Register = on => {
       : harnessLabel(agent ? agentSandbox(agent) : sandboxOf(READ_ONLY_TYPES.has(input.subagent_type ?? '')), agent ?? {
         ...findTaggedModel(tagged?.model),
         effort: tagged?.effort ?? input.effort,
+        profile: tagged?.profile && PROFILE_NAME.test(tagged.profile) ? tagged.profile : undefined,
       })
     const { Box, Text } = $.ui.resolve(e)
     return (

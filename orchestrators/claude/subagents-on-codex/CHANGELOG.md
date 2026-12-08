@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.14.0 — 2026-12-08
+
+- Enable Codex's advertised `prefer_mxc` feature on Windows starts and resumes, including with clean mode off. This lets sandboxed shell commands run in account homes without elevated sandbox setup. Suppress the unstable-feature warning.
+- Select AgentProfiles layers with `[profile: <name>]` or the nearest `.agent-profile`. Keep the profile on resumes, check it again on account changes and show it in reports and rows. Allow the profile's plugins, skills and MCP configuration while retaining the other clean-mode feature disables.
+- Install the mod from the `agentprofiles` marketplace in `Xopoko/AgentProfiles`.
+
 ## 0.13.0 — 2026-12-08
 
 - Fall back to Antigravity Gemini Neon, GitHub Copilot CLI and local Strata BYOK when Codex accounts are exhausted and no reset succeeds. Configure the order with `CODEX_SUBAGENTS_FALLBACK` and the subscription model with `CODEX_SUBAGENTS_COPILOT_MODEL`.

@@ -348,6 +348,7 @@ check('writers default to workspace-write and deliver SubagentHandback', async (
   expect((await f.step(1)).result.answer).toContain('done')
   expect(f.calls.length).toBe(1)
   expect(f.report()).toContain('- Model: Codex config (default)\n')
+  expect(f.report()).toContain('- Profile: standard\n')
   expect(f.report()).toContain('- Sandbox: workspace-write')
   expect(f.spawns[0]!.description).toBe('Codex · test task')
   expect((await f.step(0, 'engine-fork')).result.answer).toBe('CLAUDE')
@@ -357,9 +358,9 @@ check('writers default to workspace-write and deliver SubagentHandback', async (
   expect(f.calls.length).toBe(1)
 })
 
-check('the clean Codex profile filters advertised flags and caches the list across exec and resume', async ($, f) => {
+check('standard keeps the clean flags and caches the feature list across exec and resume', async ($, f) => {
   f.featureList = 'apps   stable   true\r\nplugins   removed   true\r\nhooks   under development   false\r\n' +
-    'unknown_to_the_mod   stable   true\r\n'
+    'unknown_to_the_mod   stable   true\r\nprefer_mxc   under development   false\r\n'
   const bin = f.root + '/features-codex'
   await f.start({ CODEX_SUBAGENTS_BIN: bin })
   await f.spawn()
@@ -372,6 +373,9 @@ check('the clean Codex profile filters advertised flags and caches the list acro
     expect(argv.flatMap((arg, index) => arg === '--disable' ? [argv[index + 1]] : [])).toEqual(['apps', 'hooks'])
     expect(argv).toContain('skills.include_instructions=false')
     expect(argv).toContain('mcp_servers={}')
+    expect(argv).not.toContain('-p')
+    expect(argv).not.toContain('prefer_mxc')
+    expect(argv).not.toContain('suppress_unstable_features_warning=true')
   }
 })
 
@@ -396,6 +400,116 @@ check('clean mode can be disabled and keeps config overrides when features list 
   expect(f.calls[1]!.argv).toContain('mcp_servers={}')
 })
 
+check('Windows uses the advertised sandbox flags on exec and resume even with clean mode off', async ($, f) => {
+  f.featureList = 'prefer_mxc   under development   false\r\napps   stable   true\r\n'
+  const bin = f.root + '/windows-codex'
+  await f.start({ OS: 'Windows_NT', CODEX_SUBAGENTS_BIN: bin, CODEX_SUBAGENTS_CLEAN: '0' })
+  await f.spawn({ subagentType: 'Explore' })
+  await f.step()
+  await $.turn.start({ agentId: 'agent-1', turnId: 'resume', text: 'continue' })
+  await f.step(0, 'agent-1', 'resume')
+  expect(f.featureCalls).toEqual([bin])
+  expect(f.calls[1]!.argv).toContain('resume')
+  for (const { argv } of f.calls) {
+    expect(option(argv, '--enable')).toBe('prefer_mxc')
+    expect(argv).toContain('suppress_unstable_features_warning=true')
+    expect(argv).not.toContain('--disable')
+    expect(argv).not.toContain('skills.include_instructions=false')
+    expect(argv).not.toContain('mcp_servers={}')
+    sandbox(argv, 'read-only')
+  }
+})
+
+check('Windows skips the sandbox flags unless prefer_mxc is advertised and filters its JSON warning', async (_, f) => {
+  const bin = f.root + '/older-windows-codex'
+  f.featureList = 'apps stable true\r\n'
+  f.codexFailure = () => ({
+    event: { type: 'item.completed', item: { type: 'error', message: 'Under-development features enabled: prefer_mxc' } },
+  })
+  await f.start({ OS: 'Windows_NT', CODEX_SUBAGENTS_BIN: bin })
+  await f.spawn()
+  const result = await f.step()
+  expect(f.featureCalls).toEqual([bin])
+  expect(f.calls[0]!.argv).not.toContain('prefer_mxc')
+  expect(f.calls[0]!.argv).not.toContain('suppress_unstable_features_warning=true')
+  expect(f.input(result.chunks).message).toContain('codex exited with code 1')
+  expect(f.report()).not.toContain('Under-development features')
+})
+
+check('a profile tag layers packs, keeps the other clean flags and stays on resume', async ($, f) => {
+  const home = f.root + '/codex-home'
+  f.put(home + '/research.config.toml', '')
+  f.put(f.root + '/project/.agent-profile', 'standard')
+  f.featureList = 'plugins stable true\napps stable true\nhooks stable true\nprefer_mxc under development false'
+  await f.start({ CODEX_HOME: home, OS: 'Windows_NT', CODEX_SUBAGENTS_BIN: f.root + '/profile-codex' })
+  const prompt = '[effort: low] [profile: research]\n[model: test-model] Actual task'
+  expect(await rowLabel($, 'call-1', 'desktop', prompt)).toBe('Codex · test-model · low · research · workspace-write')
+  await f.spawn({ prompt })
+  await f.step()
+  expect(f.calls[0]!.input).toContain('Actual task')
+  expect(f.calls[0]!.input).not.toContain('[profile:')
+  expect(await rowLabel($, 'call-1', 'desktop')).toBe('Codex · test-model · low · research · workspace-write')
+  await $.turn.start({ agentId: 'agent-1', turnId: 'resume', text: '[profile: standard] [effort: high] follow up' })
+  await f.step(0, 'agent-1', 'resume')
+  expect(f.calls[1]!.argv.slice(1, 5)).toEqual(['exec', '-p', 'research', 'resume'])
+  expect(f.calls[1]!.input).toBe('follow up')
+  for (const { argv } of f.calls) {
+    expect(option(argv, '-p')).toBe('research')
+    expect(option(argv, '--enable')).toBe('prefer_mxc')
+    expect(argv.flatMap((arg, index) => arg === '--disable' ? [argv[index + 1]] : [])).toEqual(['apps', 'hooks'])
+    expect(argv).not.toContain('skills.include_instructions=false')
+    expect(argv).not.toContain('mcp_servers={}')
+  }
+  expect(f.report()).toContain('- Profile: research\n')
+  expect(f.toasts).toEqual(['Ignoring [profile: …] on a follow-up; keeping profile research'])
+})
+
+check('a teammate finds the nearest parent marker and an explicit standard tag overrides it', async (_, f) => {
+  f.put(f.root + '/.codex/research.config.toml', '')
+  f.put(f.root + '/.agent-profile', 'other\n')
+  f.put(f.root + '/project/.agent-profile', '\r\n  # local default\r\n   research  \r\nother\r\n')
+  await f.start()
+  const cwd = (f.root + '/project/team/nested').replaceAll('/', '\\')
+  await f.spawn({ cwd, isTeammate: true })
+  await f.step()
+  expect(option(f.calls[0]!.argv, '-p')).toBe('research')
+  await f.spawn({ cwd, prompt: '[profile: standard] Task' }, 'standard')
+  await f.step(0, 'standard')
+  expect(f.calls[1]!.argv).not.toContain('-p')
+  expect(f.report('standard')).toContain('- Profile: standard\n')
+})
+
+check('a workflow selects the profile on its first turn and restores it from the report', async ($, f) => {
+  f.put(f.root + '/.codex/research.config.toml', '')
+  await f.start()
+  await f.spawn({ workflow: { runId: 'wf_test', agentIndex: 0 }, prompt: 'placeholder' })
+  await $.turn.start({ agentId: 'agent-1', turnId: 'initial', text: '[profile: research] real task' })
+  await f.step(0, 'agent-1', 'initial')
+  expect(option(f.calls[0]!.argv, '-p')).toBe('research')
+  expect(f.calls[0]!.input).toContain('real task')
+  expect(f.calls[0]!.input).not.toContain('[profile:')
+  f.put(f.root + '/.claude/codex-subagents/reports/restored-profile.md', f.report())
+  await $.turn.start({ agentId: 'restored-profile', turnId: 'resume', text: 'continue' })
+  await f.step(0, 'restored-profile', 'resume')
+  expect(f.calls[1]!.argv.slice(1, 5)).toEqual(['exec', '-p', 'research', 'resume'])
+  expect(f.report('restored-profile')).toContain('- Profile: research\n')
+})
+
+check('invalid profile values from a tag or file run standard and toast once per value', async (_, f) => {
+  f.put(f.root + '/project/.agent-profile', '  Bad name\n')
+  await f.start()
+  await f.spawn({ prompt: '[profile: Bad name] [effort: high] Task' })
+  await f.step()
+  await f.spawn({}, 'from-file')
+  await f.step(0, 'from-file')
+  expect(f.calls[0]!.input).not.toContain('[profile:')
+  expect(f.calls[0]!.argv).toContain('model_reasoning_effort="high"')
+  for (const { argv } of f.calls) expect(argv).not.toContain('-p')
+  expect(f.report()).toContain('- Profile: standard\n')
+  expect(f.report('from-file')).toContain('- Profile: standard\n')
+  expect(f.toasts).toEqual(['Invalid agent profile "Bad name"; running standard'])
+})
+
 const testAccounts = (f: Fixture) => {
   const main = f.root + '/main'
   const second = f.root + '/second'
@@ -410,6 +524,36 @@ const usageFailure = { event: { type: 'turn.failed', error: { code: 'usage_limit
 const limits = (at: number, availableCount: number) => ({
   rateLimits: { primary: { usedPercent: 100, resetsAt: at } },
   rateLimitResetCredits: { availableCount },
+})
+
+check('failover checks the new account for the selected profile and restores a standard thread there', async ($, f) => {
+  const { main, second, vars, statePath } = testAccounts(f)
+  f.put(main + '/research.config.toml', '')
+  f.featureList = 'plugins stable true'
+  await f.start({ ...vars, CODEX_SUBAGENTS_BIN: f.root + '/failover-profile-codex' })
+  await f.spawn({ prompt: '[profile: research] task' })
+  await f.step()
+  expect(option(f.calls[0]!.argv, '-p')).toBe('research')
+
+  f.put(statePath, JSON.stringify({ Main: { exhaustedUntil: Date.now() + 120_000 } }))
+  await $.turn.start({ agentId: 'agent-1', turnId: 'move', text: 'continue' })
+  await f.step(0, 'agent-1', 'move')
+  expect(f.calls[1]!.env?.CODEX_HOME).toBe(second)
+  expect(f.calls[1]!.argv).not.toContain('resume')
+  expect(f.calls[1]!.argv).not.toContain('-p')
+  expect(option(f.calls[1]!.argv, '--disable')).toBe('plugins')
+  expect(f.calls[1]!.argv).toContain('skills.include_instructions=false')
+  expect(f.calls[1]!.argv).toContain('mcp_servers={}')
+  expect(f.report()).toContain('- Profile: research (not installed for Second; ran standard)\n')
+
+  f.put(second + '/research.config.toml', '')
+  f.put(f.root + '/.claude/codex-subagents/reports/restored-second.md', f.report())
+  await $.turn.start({ agentId: 'restored-second', turnId: 'resume', text: 'continue again' })
+  await f.step(0, 'restored-second', 'resume')
+  expect(f.calls[2]!.argv).toContain('resume')
+  expect(f.calls[2]!.argv).not.toContain('-p')
+  expect(f.report('restored-second')).toContain('- Profile: research (not installed for Second; ran standard)\n')
+  expect(f.toasts).toEqual(['Profile research is not installed for Codex account Second; running standard'])
 })
 
 check('a new agent retries the same task on Second after default ProfileStore Main hits its limit', async ($, f) => {
@@ -575,13 +719,14 @@ async function startExhausted(f: Fixture, vars: Record<string, string> = {}, fal
 }
 
 check('Codex exhaustion uses Antigravity stdin, the Neon effort mapping and full access', async ($, f) => {
-  const { vars } = testAccounts(f)
+  const { main, second, vars } = testAccounts(f)
+  for (const home of [main, second]) f.put(home + '/research.config.toml', '')
   const local = f.root + '/Local'
   f.codexFailure = () => usageFailure
   f.rpcHandler = () => limits(Math.floor(Date.now() / 1000) + 3600, 0)
   await f.start({ ...vars, OS: 'Windows_NT', LOCALAPPDATA: local })
   const task = 'a'.repeat(35_000)
-  await f.spawn({ prompt: '[effort: max]\n' + task })
+  await f.spawn({ prompt: '[effort: max] [profile: research]\n' + task })
   const first = await f.step()
   const run = f.calls[2]!
   expect(run.argv[0]).toBe(local + '/agy/bin/agy.exe')
@@ -589,13 +734,15 @@ check('Codex exhaustion uses Antigravity stdin, the Neon effort mapping and full
   expect(option(run.argv, '--effort')).toBe('xhigh')
   expect(option(run.argv, '--input-format')).toBe('stream-json')
   expect(run.argv).toContain('--dangerously-skip-permissions')
+  expect(run.argv).not.toContain('-p')
   expect(geminiPrompt(run)).toContain(task)
   expect(f.input(first.chunks).message).toBe('done')
   expect(first.chunks.some(chunk => chunk.kind === 'thinking' && chunk.text.includes('Gemini · writing its answer'))).toBe(true)
   expect(f.report()).toContain('- Harness: antigravity\n- Gemini conversation: ' + conversation)
   expect(f.report()).toContain('- Fallback: Codex exhausted')
   expect(f.report()).toContain('- Model: gemini-4-neon-xhigh\n- Effort: xhigh')
-  expect(await rowLabel($, 'call-1', 'desktop')).toBe('Gemini · gemini-4-neon-xhigh · xhigh · full access')
+  expect(f.report()).toContain('- Profile: research (not applied on antigravity)\n')
+  expect(await rowLabel($, 'call-1', 'desktop')).toBe('Gemini · gemini-4-neon-xhigh · xhigh · research · full access')
   expect(f.rpcCalls.map(call => call.method)).not.toContain(consumeReset)
 })
 
@@ -1328,6 +1475,8 @@ check('a missing requested worktree fails without spawning Codex', async ($, f) 
 check('a verified linked worktree runs Codex there, and its thread stays there', async ($, f) => {
   const worktree = `${f.root}/work tree`
   f.put(`${worktree}/.git`, 'gitdir: ../repo/.git/worktrees/agent\n')
+  f.put(`${worktree}/.agent-profile`, 'research')
+  f.put(f.root + '/.codex/research.config.toml', '')
   f.messages.set('agent-1', [message('user', `Primary working directory: ${worktree}\n- This is a git worktree`)])
   await f.start()
   await $.tool.call({ tool: 'Agent', tool_use_id: 'worktree-call', prompt: 'task', description: 'task', isolation: 'worktree' })
@@ -1337,6 +1486,7 @@ check('a verified linked worktree runs Codex there, and its thread stays there',
   expect(f.calls[0]!.argv).toContain('-C')
   expect(f.calls[0]!.argv).toContain(worktree)
   expect(f.calls[0]!.cwd).toBe(worktree)
+  expect(option(f.calls[0]!.argv, '-p')).toBe('research')
   expect(f.calls[1]!.argv).toContain('resume')
   expect(f.calls[1]!.cwd).toBe(worktree)
   expect(f.report()).toContain(`- Working directory: ${worktree}`)
