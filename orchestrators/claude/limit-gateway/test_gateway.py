@@ -22,7 +22,7 @@ class Fake(http.server.BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers['content-length'])))
         type(self).seen.append(body)
-        if body['model'] in type(self).limited:
+        if body.get('model') in type(self).limited:
             data = json.dumps({'type': 'error', 'error': {'type': 'rate_limit_error', 'message': 'usage limit'}}).encode()
             self.send_response(429)
             self.send_header('content-type', 'application/json')
@@ -31,12 +31,14 @@ class Fake(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(data)
             return
-        data = f'event: message_start\ndata: {{"model": "{body["model"]}"}}\n\n'.encode()
+        data = f'event: message_start\ndata: {{"model": "{body.get("model")}"}}\n\n'.encode()
         self.send_response(200)
         self.send_header('content-type', 'text/event-stream')
         self.send_header('content-length', str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+    do_PUT = do_POST
 
 
 def serve(handler):
@@ -124,6 +126,14 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(Fake.seen, [])
         self.assertEqual(LocalFake.seen[0]['model'], 'qwen4-test')
+
+    def test_limit_on_a_request_without_a_model_reaches_claude_code(self):
+        Fake.limited.add(None)
+        conn = http.client.HTTPConnection('127.0.0.1', GATEWAY.server_address[1], timeout=10)
+        conn.request('PUT', '/v1/files', body=b'{}', headers={'content-type': 'application/json'})
+        resp = conn.getresponse()
+        self.assertEqual((resp.status, json.loads(resp.read())['error']['type']), (429, 'rate_limit_error'))
+        conn.close()
 
     def test_errors_other_than_limits_reach_claude_code(self):
         self.assertFalse(gateway.is_usage_limit(400, b'{"error": {"type": "invalid_request_error"}}'))

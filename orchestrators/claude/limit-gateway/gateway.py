@@ -126,6 +126,8 @@ def is_local(model):
 
 EXHAUSTION = Exhaustion()
 localmodel.configure(CONFIG.get('local'), log)
+# Requests since start: passed to Anthropic, moved to another Claude model, sent to the local model.
+COUNTS = {'anthropic': 0, 'moved': 0, 'local': 0}
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -136,15 +138,16 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == '/gateway/health':
-            body = json.dumps({'ok': True, 'exhausted': {m: int(t) for m, t in EXHAUSTION.until.items() if t > time.time()},
-                               'local': localmodel.status()}).encode()
+            body = json.dumps({'ok': True, 'requests': COUNTS, 'local': localmodel.status(),
+                               'exhausted': {m: int(t) for m, t in EXHAUSTION.until.items() if t > time.time()}}).encode()
             return self.reply(200, {'content-type': 'application/json'}, body)
         self.forward('GET', b'')
 
-    def do_POST(self):
+    def with_body(self):
         length = int(self.headers.get('content-length') or 0)
-        body = self.rfile.read(length) if length else b''
-        self.forward('POST', body)
+        self.forward(self.command, self.rfile.read(length) if length else b'')
+
+    do_POST = do_PUT = do_PATCH = do_DELETE = with_body
 
     def do_HEAD(self):
         self.forward('HEAD', b'')
@@ -168,11 +171,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
         model = request.get('model') if isinstance(request, dict) else None
         if is_local(model):
             return self.to_local(path, request, reason='requested')
+        COUNTS['anthropic'] += 1
         if request is None or not model:
             status, headers, response = self.upstream(method, path, body, stream_to_client=True)
+            if status is not None:
+                self.relay(status, headers, response)
             return
-        for index, name in enumerate(candidates(model, EXHAUSTION)):
+        for name in candidates(model, EXHAUSTION):
             if name != model:
+                COUNTS['moved'] += 1
                 request = dict(request, model=name)
                 body = json.dumps(request).encode()
             status, headers, response = self.upstream(method, path, body, stream_to_client=False)
@@ -239,6 +246,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             message = f'Claude usage is exhausted and the local model could not start: {error}'
             return self.reply(529, {'content-type': 'application/json'},
                               json.dumps({'type': 'error', 'error': {'type': 'overloaded_error', 'message': message}}).encode())
+        COUNTS['local'] += 1
         body = json.dumps(localmodel.adapt(request, server)).encode()
         log(f'local {server["alias"]} ({reason}) model={request.get("model")} stream={request.get("stream")}')
         conn = http.client.HTTPConnection('127.0.0.1', server['port'], timeout=3600)

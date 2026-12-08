@@ -21,9 +21,9 @@
 & D:\Examples\AgentProfiles\orchestrators\claude\limit-gateway\start-gateway.ps1
 ```
 
-Шлюз слушает `127.0.0.1:8796`. Состояние: `http://127.0.0.1:8796/gateway/health`. Журнал: `~/.claude/limit-gateway/gateway.log`, журнал llama-server — рядом. Настройки можно переопределить в `config.json` рядом со скриптом (ключи как в `DEFAULTS` в `gateway.py`; локальная модель — в `local`).
+Шлюз слушает `127.0.0.1:8796`. Состояние: `http://127.0.0.1:8796/gateway/health` — сколько запросов ушло в Anthropic, сколько переведено на другую модель Claude и сколько на локальную, какие модели упёрлись в лимит. Журнал: `~/.claude/limit-gateway/gateway.log`, журнал llama-server — рядом. Настройки можно переопределить в `config.json` рядом со скриптом (ключи как в `DEFAULTS` в `gateway.py`; локальная модель — в `local`).
 
-Чтобы Claude Code ходил через шлюз, нужна переменная `ANTHROPIC_BASE_URL=http://127.0.0.1:8796` (блок `env` в `~/.claude/settings.json`). Пока она задана, шлюз должен работать постоянно: без него ни одна сессия Claude Code не достучится до API. Поэтому вместе с переменной ставится автозапуск `start-gateway.ps1` при входе в Windows.
+Чтобы Claude Code ходил через шлюз, нужна переменная `ANTHROPIC_BASE_URL=http://127.0.0.1:8796` (блок `env` в `~/.claude/settings.json`). Пока она задана, шлюз должен работать постоянно: без него ни одна сессия Claude Code не достучится до API. Поэтому вместе с переменной ставится автозапуск: ярлык `Claude limit gateway` в папке «Автозагрузка» запускает `pythonw.exe -X utf8 gateway.py` без окна. Если шлюз уже работает, второй экземпляр сразу выходит. Отключить шлюз — убрать `ANTHROPIC_BASE_URL` из `settings.json` и перезапустить сессии.
 
 ## Проверка
 
