@@ -1,0 +1,11 @@
+{
+  "name": "subagents-on-codex",
+  "owner": { "name": "Xopoko" },
+  "plugins": [
+    {
+      "name": "subagents-on-codex",
+      "source": "./plugins/subagents-on-codex",
+      "description": "Runs every Claude Code subagent on the Codex CLI instead of a Claude model."
+    }
+  ]
+}

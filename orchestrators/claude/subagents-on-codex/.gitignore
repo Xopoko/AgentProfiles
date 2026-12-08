@@ -1,0 +1,7 @@
+# Engine API declarations generated when a development mod loads.
+plugins/*/.claude-plugin/types/
+
+# OS-generated folder metadata.
+.DS_Store
+Thumbs.db
+Desktop.ini
