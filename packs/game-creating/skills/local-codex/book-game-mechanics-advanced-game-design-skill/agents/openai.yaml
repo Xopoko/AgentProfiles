@@ -1,0 +1,4 @@
+interface:
+  display_name: "Игровая механика · Адамс и Дорманс"
+  short_description: "Экономика, прогрессия и баланс игр по Адамсу и Дормансу"
+  default_prompt: "Примени $book-game-mechanics-advanced-game-design-skill к правилам моей игры и помоги проверить, какие стратегии они поощряют."

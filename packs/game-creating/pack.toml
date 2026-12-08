@@ -1,0 +1,95 @@
+name = "game-creating"
+version = "1.0.0"
+description = "Unreal Engine 5.8 editor, development, Niagara, and game design skills."
+
+[[sources]]
+id = "epic-claude"
+url = "https://github.com/EpicGames/unreal-engine-skills-for-claude-code-plugin"
+commit = "0e27bde2b55c5d3f6948532f4296aaa3654d8f4b"
+clients = ["claude"]
+skills = [
+    "create-toolset",
+    "epic-unreal-mcp",
+    "unreal-skill",
+]
+
+[[sources]]
+id = "oleg-codex"
+url = "https://github.com/Oleg-Soroko/unreal-engine-skills-for-codex-plugin"
+commit = "f0fa5197aae4d35d8683f07ddc44638165f71bfb"
+clients = ["codex"]
+skills = [
+    "oleg-unreal-mcp",
+]
+
+[[sources]]
+id = "quodsoler"
+url = "https://github.com/quodsoler/unreal-engine-skills"
+commit = "f3742d7b688690810df369802b90430324e380b9"
+clients = ["claude", "codex"]
+skills = [
+    "ue-actor-component-architecture",
+    "ue-ai-navigation",
+    "ue-animation-system",
+    "ue-async-threading",
+    "ue-audio-system",
+    "ue-blueprint-cpp-interop",
+    "ue-character-movement",
+    "ue-cpp-foundations",
+    "ue-data-assets-tables",
+    "ue-editor-tools",
+    "ue-game-features",
+    "ue-gameplay-abilities",
+    "ue-gameplay-cameras",
+    "ue-gameplay-framework",
+    "ue-gameplay-tags-messaging",
+    "ue-input-system",
+    "ue-mass-entity",
+    "ue-materials-rendering",
+    "ue-module-build-system",
+    "ue-mover",
+    "ue-networking-replication",
+    "ue-niagara-effects",
+    "ue-physics-collision",
+    "ue-procedural-generation",
+    "ue-project-context",
+    "ue-sequencer-cinematics",
+    "ue-serialization-savegames",
+    "ue-state-trees",
+    "ue-testing-debugging",
+    "ue-ui-umg-slate",
+    "ue-world-level-streaming",
+]
+
+[[sources]]
+id = "dreamfx"
+url = "https://github.com/TypeDreamMoon/DreamFX"
+commit = "f182975d801dc95c893d6d6cbf5bce5539163703"
+clients = ["claude", "codex"]
+skills = [
+    "dream-fx-create",
+    "dream-fx-decompile",
+    "dream-fx-diagnose",
+    "dream-fx-verify",
+]
+
+[[sources]]
+id = "local-claude"
+origin = "~/.claude/skills"
+clients = ["claude"]
+skills = [
+    "book-art-of-game-design-skill",
+]
+
+[[sources]]
+id = "local-codex"
+origin = "~/.codex/skills"
+clients = ["codex"]
+skills = [
+    "book-art-of-game-design-skill",
+    "book-game-mechanics-advanced-game-design-skill",
+]
+
+[mcp_servers.unreal-mcp]
+transport = "http"
+url = "http://127.0.0.1:8000/mcp"
