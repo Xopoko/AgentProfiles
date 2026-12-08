@@ -1,8 +1,9 @@
-import type { Register, EngineInterface, ProcessSpawnRequest, TurnStepChunk } from 'claude-code'
+import type { Child, Register, EngineInterface, ProcessSpawnRequest, TurnStepChunk } from 'claude-code'
 
 // subagents-on-codex: every subagent the engine spawns (Agent tool, teammates,
 // Dynamic Workflow agent() calls) gets its model requests answered by the
-// Codex CLI by default or GitHub Copilot CLI by model tag. The engine's own
+// Codex CLI by default, with a fallback chain when its accounts are exhausted.
+// A model tag can select GitHub Copilot CLI directly. The engine's own
 // forks (compaction, memory) are left alone.
 //
 // The engine expects some agents to hand their result over through a tool:
@@ -13,7 +14,13 @@ import type { Register, EngineInterface, ProcessSpawnRequest, TurnStepChunk } fr
 
 type DeliveryTool = 'SubagentHandback' | 'StructuredOutput'
 type Outcome = { isError: boolean; text: string }
-type Harness = 'codex' | 'copilot'
+const FALLBACK_HARNESSES = ['antigravity', 'copilot', 'local'] as const
+type FallbackHarness = typeof FALLBACK_HARNESSES[number]
+type Harness = 'codex' | FallbackHarness
+
+const isFallbackHarness = (name: string): name is FallbackHarness =>
+  FALLBACK_HARNESSES.some(harness => harness === name)
+const LOCAL_MODEL = 'strata/qwen4'
 
 type RoutingOverrides = {
   harness?: Harness
@@ -35,7 +42,9 @@ type Routed = RoutingOverrides & {
   threadId?: string
   prompt: string
   lastAnswer: string
+  fallbackFailure?: string
   accountResets?: string
+  fallback?: boolean
   pending?: { tool: DeliveryTool; id: string }
   corrections: number
   lastJson?: unknown
@@ -59,6 +68,12 @@ const debugLines: string[] = []
 
 let codexBin: string[] = ['codex']
 let copilotBin = 'copilot'
+let antigravityBin = 'agy'
+let copilotFallbackModel = 'auto'
+let fallbackOrder: FallbackHarness[] = []
+let localAppData: string | undefined
+let isWindows = false
+let localQueue: Promise<void> | undefined
 let isEnabled = true
 let debugPath: string | undefined
 let codexModel = { model: '', effort: '' }
@@ -116,8 +131,24 @@ const readRoutingTags = (prompt: string) => {
 }
 
 const codexDefaultsOf = (r?: RoutingOverrides) => codexModelsByAccount.get(r?.account ?? '') ?? codexModel
-const modelOf = (r?: RoutingOverrides) => r?.model ?? (r?.harness === 'copilot' ? codexModel : codexDefaultsOf(r)).model
-const harnessName = (harness?: Harness) => harness === 'copilot' ? 'Copilot' : 'Codex'
+const geminiEffort = (r?: RoutingOverrides) => {
+  const level = r?.effort ?? pinned.effort
+  if (level === 'low' || level === 'minimal') return 'low'
+  if (level === 'medium') return 'medium'
+  if (['xhigh', 'max', 'ultra'].includes(level)) return 'xhigh'
+  return 'high'
+}
+
+const modelOf = (r?: RoutingOverrides) => {
+  if (r?.harness === 'antigravity') return 'gemini-4-neon-' + geminiEffort(r)
+  if (r?.harness === 'local') return LOCAL_MODEL
+  return r?.model ?? codexDefaultsOf(r).model
+}
+const harnessName = (harness: Harness = 'codex') =>
+  ({ codex: 'Codex', antigravity: 'Gemini', copilot: 'Copilot', local: 'Local' })[harness]
+const sessionFieldOf = (harness: Harness) =>
+  ({ codex: 'Codex thread', antigravity: 'Gemini conversation', copilot: 'Copilot session', local: 'Copilot session' })[harness]
+const isCodex = (r?: RoutingOverrides) => !r?.harness || r.harness === 'codex'
 
 const isKnownModel = (slug: string) =>
   MODEL_SLUG.test(slug) && (modelLevels.size === 0 || modelLevels.has(slug.toLowerCase()))
@@ -135,8 +166,8 @@ const warnUnknownModel = ($: EngineInterface, slug: string, agent?: Routed) => {
   const key = `${name}/${slug.toLowerCase()}`
   if (unknownModels.has(key)) return
   unknownModels.add(key)
-  if (agent?.harness === 'copilot') {
-    $.ui.toast(`Unknown Copilot model ${JSON.stringify(slug)} in [model: …]; keeping ${modelOf(agent)}.`)
+  if (agent && agent.harness !== 'codex') {
+    $.ui.toast(`Unknown ${name} model ${JSON.stringify(slug)} in [model: …]; keeping ${modelOf(agent)}.`)
     debug($, { ev: 'model.fallback', value: slug, fallback: modelOf(agent) })
   } else {
     $.ui.toast(`Unknown Codex model ${JSON.stringify(slug)} in [model: …]; using the default.`)
@@ -160,7 +191,8 @@ const fitEffort = (level: string, model: string) => {
 
 const effortOf = (r?: RoutingOverrides) => {
   const level = r?.effort ?? pinned.effort
-  if (r?.harness === 'copilot') return level === 'ultra' ? 'max' : level
+  if (r?.harness === 'antigravity') return geminiEffort(r)
+  if (r?.harness === 'copilot' || r?.harness === 'local') return level === 'ultra' ? 'max' : level
   return level ? fitEffort(level, modelOf(r)) : ''
 }
 
@@ -227,6 +259,8 @@ let writeMode: 'full-access' | 'workspace-write' | 'read-only' = 'workspace-writ
 
 const sandboxOf = (isReadOnly: boolean) =>
   isReadOnly || writeMode === 'read-only' ? 'read-only' : writeMode === 'full-access' ? 'full access' : 'workspace-write'
+
+const agentSandbox = (r: Routed) => r.fallback && !r.isReadOnly ? 'full access' : sandboxOf(r.isReadOnly)
 
 const WRITE_TOOLS = ['Bash', 'PowerShell', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit']
 const unquote = (s: string) => s.trim().replace(/^(['"])([\s\S]*)\1$/, '$2')
@@ -339,14 +373,14 @@ const readCodexModel = async ($: EngineInterface, codexHome: string | undefined)
 }
 
 const harnessLabel = (sandbox?: string, overrides?: RoutingOverrides) => {
-  if (!overrides?.account && overrides?.harness !== 'copilot' && accounts[0]?.name) {
+  if (!overrides?.account && isCodex(overrides) && accounts[0]?.name) {
     overrides = { ...overrides, account: accounts[0].name }
   }
-  const account = overrides?.harness !== 'copilot' && accounts.length > 1
+  const account = isCodex(overrides) && accounts.length > 1
     ? overrides?.account || accounts[0]?.name
     : undefined
   const name = account ? `Codex ${account}` : harnessName(overrides?.harness)
-  return [name, modelOf(overrides), effortOf(overrides) || (overrides?.harness === 'copilot' ? '' : codexDefaultsOf(overrides).effort), sandbox]
+  return [name, modelOf(overrides), effortOf(overrides) || (isCodex(overrides) ? codexDefaultsOf(overrides).effort : ''), sandbox]
     .filter(Boolean).join(' · ')
 }
 
@@ -366,7 +400,7 @@ function workflowLabel(toolUseId: string) {
   for (const id of ids) {
     const agent = routed.get(id)
     if (!agent) continue
-    const label = harnessLabel(accounts.length > 1 && agent.harness === 'codex' ? sandboxOf(agent.isReadOnly) : undefined, agent)
+    const label = harnessLabel(agent.fallback || accounts.length > 1 && agent.harness === 'codex' ? agentSandbox(agent) : undefined, agent)
     counts.set(label, (counts.get(label) ?? 0) + 1)
   }
   if (!counts.size) return `agents: default ${harnessLabel()}`
@@ -395,7 +429,7 @@ const saveReport = ($: EngineInterface, r: Routed, status: 'running' | 'complete
   if (!reportDir) return Promise.resolve()
   const line = (value: string) => value.replace(/[\r\n\u2028\u2029]+/g, ' ')
   const name = harnessName(r.harness)
-  const sessionField = r.harness === 'copilot' ? 'Copilot session' : 'Codex thread'
+  const sessionField = sessionFieldOf(r.harness)
   const lines = [
     `# ${name} subagent ${line(r.id)}`,
     '',
@@ -406,18 +440,23 @@ const saveReport = ($: EngineInterface, r: Routed, status: 'running' | 'complete
     `- Working directory: ${line(r.cwd)}`,
     `- Harness: ${line(r.harness)}`,
     `- ${sessionField}: ${line(r.threadId ?? 'not started yet')}`,
-    `- Model: ${line(modelOf(r) || 'Codex config')}${r.model ? '' : ' (default)'}`,
-    `- Effort: ${line(effortOf(r) || `${name} config`)}${r.effort ? '' : ' (default)'}`,
-    `- Sandbox: ${sandboxOf(r.isReadOnly)}`,
+    `- Model: ${line(modelOf(r) || 'Codex config')}${r.model || r.fallback ? '' : ' (default)'}`,
+    `- Effort: ${line(effortOf(r) || `${name} config`)}${r.effort || r.harness === 'antigravity' ? '' : ' (default)'}`,
+    `- Sandbox: ${agentSandbox(r)}`,
     `- Isolation: ${line(r.isolation ?? 'none')}`,
   ]
   if (r.harness === 'codex' && r.account) lines.push(`- Account: ${line(r.account)}`)
+  if (r.fallback) {
+    lines.push('- Fallback: Codex exhausted')
+    if (r.effort) lines.push(`- Requested effort: ${line(r.effort)}`)
+  }
   if (r.accountResets) lines.push(`- Usage resets: ${line(r.accountResets)}`)
+  if (status === 'failed' && r.fallbackFailure) lines.push(`- Failure: ${line(r.fallbackFailure)}`)
   if (files.length) lines.push(`- Files changed: ${line(files.join(', '))}`)
   if (status === 'running' || status === 'cut off') {
-    const resume = r.harness === 'copilot'
-      ? `copilot --resume ${r.threadId ?? '<session>'}`
-      : `codex exec resume ${r.threadId ?? '<thread>'}`
+    const resume = r.harness === 'codex' ? `codex exec resume ${r.threadId ?? '<thread>'}`
+      : r.harness === 'antigravity' ? `agy --conversation ${r.threadId ?? '<conversation>'}`
+        : `copilot --resume ${r.threadId ?? '<session>'}`
     const home = r.harness === 'codex' && r.account ? ` using the configured Codex home for ${line(r.account)}` : ''
     lines.push(
       '',
@@ -428,7 +467,7 @@ const saveReport = ($: EngineInterface, r: Routed, status: 'running' | 'complete
     )
   }
   lines.push('', '## Task', '', r.prompt)
-  const report = answer || (r.harness === 'codex' ? r.lastAnswer : '')
+  const report = answer || r.lastAnswer
   if (report) lines.push('', '## Report', '', report)
   return $.fs.write(`${reportDir}/${r.id}.md`, lines.join('\n') + '\n').catch(() => {})
 }
@@ -456,20 +495,23 @@ const restoreFromReport = async ($: EngineInterface, id: string): Promise<Routed
   const sandbox = field('Sandbox')
   if (sandbox && !['read-only', 'workspace-write', 'full access'].includes(sandbox)) throw new Error('Invalid report Sandbox field')
   const harness = field('Harness') ?? 'codex'
-  if (harness !== 'codex' && harness !== 'copilot') throw new Error('Invalid report Harness field')
-  const thread = field(harness === 'copilot' ? 'Copilot session' : 'Codex thread')
+  if (harness !== 'codex' && !isFallbackHarness(harness)) throw new Error('Invalid report Harness field')
+  const fallback = harness !== 'codex' && (field('Fallback') === 'Codex exhausted' || harness !== 'copilot')
+  const thread = field(sessionFieldOf(harness))
   const cwd = field('Working directory')
   const agentType = field('Agent type') ?? 'general-purpose'
   const model = field('Model')
-  const effort = field('Effort')
-  if (harness === 'copilot' && (!model || !COPILOT_MODEL_SLUG.test(model))) throw new Error('Invalid report Copilot model')
-  const knownModel = model && (harness === 'copilot' || isKnownModel(model)) ? model : undefined
+  const effort = fallback ? field('Requested effort') : field('Effort')
+  if (harness === 'copilot' && (!model || !(COPILOT_MODEL_SLUG.test(model) || fallback && MODEL_SLUG.test(model)))) {
+    throw new Error('Invalid report Copilot model')
+  }
+  const knownModel = harness === 'copilot' || harness === 'codex' && model && isKnownModel(model) ? model : undefined
   if (harness === 'codex' && model && MODEL_SLUG.test(model) && !knownModel) warnUnknownModel($, model)
   if (!cwd) throw new Error('Report has no working directory')
   const body = taskIndex < 0 ? '' : lines.slice(taskIndex + 1).join('\n').replace(/^\n/, '')
   const reportIndex = body.indexOf('\n\n## Report\n\n')
   const task = (reportIndex < 0 ? body : body.slice(0, reportIndex)).trimEnd()
-  const lastAnswer = harness === 'codex' && reportIndex >= 0 ? body.slice(reportIndex + '\n\n## Report\n\n'.length).trimEnd() : ''
+  const lastAnswer = reportIndex >= 0 ? body.slice(reportIndex + '\n\n## Report\n\n'.length).trimEnd() : ''
   const account = harness === 'codex' ? field('Account') : undefined
   debug($, { ev: 'restore', id, harness, thread, cwd, account })
   return {
@@ -488,6 +530,7 @@ const restoreFromReport = async ($: EngineInterface, id: string): Promise<Routed
     lastAnswer,
     account,
     accountResets: field('Usage resets'),
+    fallback,
     corrections: 0,
     noTool: new Set(),
   }
@@ -532,6 +575,28 @@ const resolveCopilot = async ($: EngineInterface): Promise<string> => {
   return 'copilot.exe'
 }
 
+async function resolveAntigravity($: EngineInterface) {
+  if (!isWindows) return 'agy'
+  try {
+    const where = await $.process.run(['where.exe', 'agy'], { timeoutMs: 10000 })
+    const exe = where.stdout.split(/\r?\n/).map(line => line.trim()).find(line => /\.exe$/i.test(line))
+    if (exe) return exe
+  } catch {}
+  return localAppData ? `${localAppData}/agy/bin/agy.exe` : 'agy.exe'
+}
+
+async function configureFallbacks($: EngineInterface) {
+  const order = await $.env.get('CODEX_SUBAGENTS_FALLBACK')
+  const choices = order === undefined ? FALLBACK_HARNESSES : order.toLowerCase().split(',').map(name => name.trim()).filter(Boolean)
+  const unknown = choices.filter(name => !isFallbackHarness(name))
+  if (unknown.length) $.ui.toast(`Unknown CODEX_SUBAGENTS_FALLBACK entries: ${unknown.join(', ')}.`)
+  fallbackOrder = [...new Set(choices.filter(isFallbackHarness))]
+  localAppData = await $.env.get('LOCALAPPDATA')
+  isWindows = (await $.env.get('OS')) === 'Windows_NT'
+  copilotFallbackModel = (await $.env.get('CODEX_SUBAGENTS_COPILOT_MODEL'))?.trim() || 'auto'
+  if (fallbackOrder.includes('antigravity')) antigravityBin = await resolveAntigravity($)
+}
+
 // The harness never sees a workflow agent's schema (the engine does not hand
 // it to mods), and the validator names a few errors at a time, so reaching the
 // right shape can take several rounds.
@@ -546,12 +611,14 @@ const schemaCorrection = (errors: string) => [
   'Keep your findings and change only their shape. Reply with the corrected JSON object only.',
 ].join('\n')
 
+const READ_ONLY_INSTRUCTION = 'This is a read-only task: investigate and report, do not modify any files.'
+
 const wrapPrompt = (r: Routed, task: string) => {
   const lines = [
     `You are running as a delegated subagent (role: ${r.agentType}) for an orchestrating agent.`,
     'Work autonomously in the current working directory. Do not ask questions; if you are blocked, say why in your final message.',
   ]
-  if (r.isReadOnly) lines.push('This is a read-only task: investigate and report, do not modify any files.')
+  if (r.isReadOnly) lines.push(READ_ONLY_INSTRUCTION)
   if (r.isWorkflow) {
     lines.push('Your final message is returned verbatim to a script as the return value: return exactly the data asked for, in the form the task asks for, with no preamble. When the task names fields or asks for JSON or structured data, reply with a single JSON object and nothing else.')
   } else {
@@ -571,6 +638,7 @@ type HarnessRun = {
   isComplete: boolean
   usageLimitEvent?: boolean
   usageLimitStderr?: boolean
+  quotaError?: string
 }
 
 const HEARTBEAT_MS = 60_000
@@ -744,7 +812,7 @@ async function appServerRequest(
 ) {
   const argv = [...codexBin, 'app-server']
   const env = accountEnv(account)
-  const initialize = { method: 'initialize', id: 1, params: { clientInfo: { name: 'subagents-on-codex', title: 'Subagents on Codex', version: '0.12.0' } } }
+  const initialize = { method: 'initialize', id: 1, params: { clientInfo: { name: 'subagents-on-codex', title: 'Subagents on Codex', version: '0.13.0' } } }
   const initialized = { method: 'initialized' }
   const call = { method, id: 2, params }
   const maySend = () => method !== RESET_METHOD ||
@@ -862,15 +930,18 @@ async function redeemReset($: EngineInterface, r: Routed, signal: AbortSignal) {
   }
 }
 
-class AccountsExhausted extends Error {}
+class AccountsExhausted extends Error {
+  constructor(message: string, readonly previousAnswer?: string) {
+    super(message)
+  }
+}
 
-function noCodexAccountAvailable(): never {
-  // A fallback to a different harness would start here.
+function codexExhaustion() {
   const availability = accounts.map(account => {
     const until = accountState.get(account.name)?.exhaustedUntil
     return (account.name || 'the default Codex account') + (until ? ' (until ' + new Date(until).toISOString() + ')' : '')
   })
-  throw new AccountsExhausted('Codex usage is exhausted on ' + new Intl.ListFormat('en').format(availability) + '; no reset available.')
+  return 'Codex usage is exhausted on ' + new Intl.ListFormat('en').format(availability) + '; no reset available.'
 }
 
 async function chooseAccount($: EngineInterface, r: Routed, preferred: CodexAccount | undefined, signal: AbortSignal) {
@@ -887,12 +958,12 @@ async function chooseAccount($: EngineInterface, r: Routed, preferred: CodexAcco
     try { await reset } finally { pendingReset = undefined }
   }
   signal.throwIfAborted()
-  return available() ?? noCodexAccountAvailable()
+  return available()
 }
 
-function continuationPrompt(r: Routed, previousAnswer: string, message: string) {
+function continuationPrompt(r: Routed, previousAnswer: string, message: string, source: Harness = 'codex') {
   return [
-    'This continues earlier work from another Codex session.',
+    'This continues earlier work from another ' + harnessName(source) + ' session.',
     'Original task:\n' + r.prompt,
     'Last answer so far:\n' + (previousAnswer || '(No answer yet.)'),
     'New message:\n' + message,
@@ -912,20 +983,171 @@ async function* runCodexWithAccounts(
   while (true) {
     signal.throwIfAborted()
     const account = await chooseAccount($, r, preferred, signal)
+    if (!account) return yield* runFallbacks($, r, task, signal, onThread, previousAnswer)
     const moving = !!originalThread && account !== preferred
-    if (moving && r.isolation === 'worktree' && !await isLinkedWorktree($, r.cwd)) {
-      throw new Error('The saved git worktree was not found. The mod will not continue this agent in the main checkout.')
-    }
+    if (moving) await requireWorktree($, r)
     r.account = account.name || undefined
     r.threadId = moving ? undefined : originalThread
     $.ui.invalidate('ui.render')
     await onThread()
     const run = yield* runCodex($, r, account, moving ? continuationPrompt(r, previousAnswer, task) : task, signal, onThread)
     if (signal.aborted || !(run.usageLimitEvent ?? run.usageLimitStderr)) return run
-    if (originalThread && run.answer) previousAnswer = run.answer
+    if (run.answer) previousAnswer = run.answer
     r.account = originalAccount
     r.threadId = originalThread
     await markExhausted($, account)
+  }
+}
+
+const GEMINI_LIMIT = /quota|rate limit|usage limit|exhausted|RESOURCE_EXHAUSTED|\b429\b/i
+const COPILOT_LIMIT = /quota|rate[\s_-]*limit|usage[\s_-]*limit|RESOURCE_EXHAUSTED|\b429\b|premium[\s_-]*requests?.{0,80}(?:limit|exhaust|exceed|allowance)|(?:limit|exhaust|exceed).{0,80}premium[\s_-]*requests?/i
+
+function quotaErrorOf(harness: FallbackHarness, run: HarnessRun) {
+  if (run.quotaError) return run.quotaError
+  const pattern = harness === 'antigravity' ? GEMINI_LIMIT : COPILOT_LIMIT
+  if (!run.isComplete && pattern.test(run.stderrTail)) return run.stderrTail
+}
+
+function rememberQuota(run: HarnessRun, event: unknown, pattern: RegExp, errorFields = event) {
+  const text = JSON.stringify(event)
+  if (pattern.test(JSON.stringify(errorFields))) run.quotaError = [run.quotaError, text].filter(Boolean).join('\n')
+}
+
+function resetTime(text: string, now: number) {
+  const label = /(?:resets?(?:[_\s-]*(?:at|in|time|timestamp))?|available[_\s-]*at|retry[_\s-]*(?:after|in)|try again in)["\s:=]+/ig
+  const times = [...text.matchAll(label)].flatMap(match => {
+    const value = text.slice(match.index! + match[0].length)
+    const iso = /^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)/i.exec(value)?.[0]
+    if (iso) return [Date.parse(iso)]
+    const number = /^(\d+)(?:\s*(ms|milliseconds?|s|seconds?|m|minutes?|h|hours?))?(?=$|[\s"',.}])/i.exec(value)
+    if (!number?.[1]) return []
+    const amount = Number(number[1])
+    if (amount >= 1e12) return [amount]
+    if (amount >= 1e9) return [amount * 1000]
+    const unit = number[2]?.toLowerCase() || 's'
+    const factor = unit === 'ms' || unit.startsWith('millisecond') ? 1 : unit.startsWith('m') ? 60_000 : unit.startsWith('h') ? 3_600_000 : 1000
+    return [now + amount * factor]
+  })
+  const future = times.filter(at => at > now && at <= 8.64e15)
+  return future.length ? Math.max(...future) : undefined
+}
+
+async function antigravityExhaustion($: EngineInterface) {
+  try {
+    const usage = await $.process.run([antigravityBin, 'usage'], { env: HIDDEN_ENV, timeoutMs: 10000 })
+    if (usage.exitCode !== 0 || usage.isStdoutTruncated) return undefined
+    const now = Date.now()
+    const resets = usage.stdout.split(/\r?\n/).flatMap(line => {
+      const [group, window, remaining, reset] = line.split('\t').map(part => part.trim())
+      if (group !== 'Gemini Models' || !window?.endsWith('Limit Remaining') || !/^0(?:\.0+)?%$/.test(remaining ?? '')) return []
+      const until = Date.parse(reset ?? '')
+      return Number.isNaN(until) ? [now + EXHAUSTION_FALLBACK_MS] : until > now ? [until] : []
+    })
+    return resets.length ? Math.max(...resets) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+// An equals sign cannot appear in a configured Codex account name.
+const fallbackKey = (harness: FallbackHarness) => 'fallback=' + harness
+const fallbackUntil = (harness: FallbackHarness) => accountState.get(fallbackKey(harness))?.exhaustedUntil ?? 0
+
+async function markFallbackExhausted($: EngineInterface, harness: FallbackHarness, until: number) {
+  const key = fallbackKey(harness)
+  const mark = (saved: Map<string, AccountState>) => {
+    saved.set(key, { exhaustedUntil: Math.max(until, saved.get(key)?.exhaustedUntil ?? 0) })
+    return true
+  }
+  if (!await updateAccounts($, mark)) mark(accountState)
+  debug($, { ev: 'fallback.exhausted', harness, until: new Date(fallbackUntil(harness)).toISOString() })
+}
+
+async function requireWorktree($: EngineInterface, r: Routed) {
+  if (r.isolation === 'worktree' && !await isLinkedWorktree($, r.cwd)) {
+    throw new Error('The saved git worktree was not found. The mod will not continue this agent in the main checkout.')
+  }
+}
+
+async function* runFallbacks(
+  $: EngineInterface, r: Routed, task: string, signal: AbortSignal, onThread: () => Promise<void>, previousAnswer = r.lastAnswer,
+): AsyncGenerator<string, HarnessRun, void> {
+  const original = { harness: r.harness, model: r.model, account: r.account, threadId: r.threadId, fallback: r.fallback }
+  const start = original.harness === 'codex' ? 0 : Math.max(0, fallbackOrder.indexOf(original.harness))
+  const order = [...fallbackOrder.slice(start), ...fallbackOrder.slice(0, start)]
+  const failures = new Map<FallbackHarness, string>()
+  let source = original.harness
+  let keepRoute = false
+  await refreshAccounts($)
+  try {
+    for (const harness of order) {
+      signal.throwIfAborted()
+      if (fallbackUntil(harness) > Date.now()) continue
+      if (harness === 'antigravity') {
+        const until = await antigravityExhaustion($)
+        signal.throwIfAborted()
+        if (until !== undefined) {
+          await markFallbackExhausted($, harness, until)
+          continue
+        }
+        // Another agent can mark the harness while this agent probes it.
+        if (fallbackUntil(harness) > Date.now()) continue
+      }
+      const sameHarness = original.fallback && original.harness === harness
+      if (!sameHarness || !original.threadId) await requireWorktree($, r)
+      r.harness = harness
+      r.fallback = true
+      r.account = undefined
+      r.threadId = sameHarness ? original.threadId : undefined
+      r.model = sameHarness ? original.model : harness === 'copilot' ? copilotFallbackModel : undefined
+      $.ui.invalidate('ui.render')
+      await onThread()
+
+      const moving = !!original.threadId || !!previousAnswer
+      const input = moving && !r.threadId ? continuationPrompt(r, previousAnswer, task, source) : task
+      try {
+        const run = harness === 'antigravity'
+          ? yield* runAntigravity($, r, input, signal, onThread)
+          : yield* runCopilotTurn($, r, input, signal, onThread)
+        const quotaError = quotaErrorOf(harness, run)
+        if (signal.aborted || !quotaError && run.isComplete && run.answer.trim()) {
+          keepRoute = true
+          return run
+        }
+        if (quotaError) {
+          const until = harness === 'antigravity' ? await antigravityExhaustion($) : undefined
+          const now = Date.now()
+          if (harness !== 'local') await markFallbackExhausted($, harness, until ?? resetTime(quotaError, now) ?? now + EXHAUSTION_FALLBACK_MS)
+        } else {
+          failures.set(harness, [...run.errors, run.stderrTail.trim()].filter(Boolean).join(' ') || `CLI exited with code ${run.exitCode}${run.answer ? ' before finishing' : ' without an answer'}`)
+        }
+        if (run.answer) {
+          previousAnswer = run.answer
+          source = harness
+        }
+      } catch (error) {
+        signal.throwIfAborted()
+        const why = error instanceof Error ? error.message : String(error)
+        failures.set(harness, why)
+      }
+    }
+
+    const availability = fallbackOrder.map(harness => {
+      const name = harnessName(harness)
+      const until = fallbackUntil(harness)
+      if (until > Date.now()) return `${name} (until ${new Date(until).toISOString()})`
+      const why = failures.get(harness)
+      if (why) return `${name} (unavailable, retry time unknown: ${clip(why.replace(/\s+/g, ' '))})`
+      return `${name} (unavailable, retry time unknown)`
+    })
+    const summary = availability.length ? ' Fallbacks: ' + availability.join(', ') + '.' : ''
+    throw new AccountsExhausted(codexExhaustion() + summary, previousAnswer)
+  } finally {
+    if (!keepRoute) {
+      const changed = r.harness !== original.harness
+      Object.assign(r, original)
+      if (changed) $.ui.invalidate('ui.render')
+    }
   }
 }
 
@@ -996,6 +1218,64 @@ async function* runCodex($: EngineInterface, r: Routed, account: CodexAccount, t
 
 const commandActivity = (command: string) => `running: ${clip(command.replace(/\s+/g, ' '), 120)}`
 
+async function* runAntigravity(
+  $: EngineInterface, r: Routed, task: string, signal: AbortSignal, onThread: () => void,
+): AsyncGenerator<string, HarnessRun, void> {
+  const model = modelOf(r)
+  const effort = geminiEffort(r)
+  const argv = [antigravityBin, '--input-format', 'stream-json', '--output-format', 'stream-json',
+    '--disable-slash-commands', '--model', model, '--effort', effort]
+  if (r.isReadOnly) {
+    argv.push('--sandbox', '--settings', JSON.stringify({
+      toolPermission: 'request-review',
+      permissions: { deny: ['write_file(*)', 'command(*)', 'unsandboxed(*)', 'mcp(*)', 'execute_url(*)'] },
+    }))
+  } else {
+    argv.push('--dangerously-skip-permissions', '--settings', JSON.stringify({ enableTerminalSandbox: false }))
+  }
+  if (r.threadId) argv.push('--conversation', r.threadId)
+  const text = r.threadId ? r.isReadOnly ? READ_ONLY_INSTRUCTION + '\n\n' + task : task : wrapPrompt(r, task)
+  const input = JSON.stringify({ event: 'user', message: { content: text } }) + '\n'
+  debug($, { ev: 'antigravity.start', resume: r.threadId, model, effort, input: clip(text) })
+
+  return yield* runProcess($, r.harness, { argv, cwd: r.cwd, input, env: HIDDEN_ENV }, signal, (ev, run) => {
+    const conversation = ev.event === 'init' ? ev.conversation_id : ev.event === 'result' ? ev.result?.conversation_id : undefined
+    let note: string | undefined
+    if (typeof conversation === 'string') {
+      run.threadId = conversation
+      if (r.threadId !== conversation) {
+        r.threadId = conversation
+        onThread()
+        note = `Gemini conversation ${conversation} started in ${r.cwd}`
+      }
+    }
+    if (ev.event === 'result') {
+      run.isComplete = ev.result?.status === 'SUCCESS'
+      if (typeof ev.result?.response === 'string' && (run.isComplete || ev.result.response)) run.answer = ev.result.response
+      if (!run.isComplete) {
+        run.errors.push(String(ev.result?.error ?? ev.result?.status ?? 'Missing Antigravity result'))
+        rememberQuota(run, ev, GEMINI_LIMIT, { status: ev.result?.status, error: ev.result?.error, code: ev.result?.code })
+      }
+    } else if (ev.event === 'error') {
+      run.errors.push(String(ev.error?.message ?? ev.error ?? ev.message ?? JSON.stringify(ev)))
+      rememberQuota(run, ev, GEMINI_LIMIT)
+    } else if (ev.event === 'step_update') {
+      const step = ev.step_update
+      if (step?.step_type === 'tool' && step.tool_name === 'run_command') {
+        if (step.state === 'DONE') run.commands++
+        const command = step.tool_info?.parameters?.CommandLine
+        return { activity: typeof command === 'string' ? commandActivity(command) : 'running a command' }
+      }
+      if (step?.step_type === 'agent_response' && typeof step.text_delta === 'string') {
+        const first = !run.answer
+        run.answer += step.text_delta
+        return { activity: 'writing its answer', note: first ? 'Gemini · writing its answer' : undefined }
+      }
+    }
+    return { note }
+  })
+}
+
 const COPILOT_PROMPT_LIMIT = 24_000
 const writeCopilotTask = async ($: EngineInterface, id: string, prompt: string) => {
   if (!tasksDir || !/^[\w-]+$/.test(id)) throw new Error('Cannot create a task file for this agent.')
@@ -1008,23 +1288,24 @@ const writeCopilotTask = async ($: EngineInterface, id: string, prompt: string) 
 }
 
 async function* runCopilot($: EngineInterface, r: Routed, text: string, signal: AbortSignal, onThread: () => void): AsyncGenerator<string, HarnessRun, void> {
-  if (!r.model) throw new Error('No Copilot BYOK model was selected.')
+  const model = r.harness === 'local' ? LOCAL_MODEL : r.model
+  if (!model) throw new Error('No Copilot model was selected.')
   const sessionId = r.threadId ?? crypto.randomUUID()
   const effort = effortOf(r)
   const argv = [copilotBin, '--output-format', 'json', '--no-ask-user', '--disable-builtin-mcps',
-    '--model', r.model, '-C', r.cwd, r.threadId ? '--resume' : '--session-id', sessionId]
+    '--no-custom-instructions', '--model', model, '-C', r.cwd, r.threadId ? '--resume' : '--session-id', sessionId]
   if (effort) argv.push('--reasoning-effort', effort)
   if (r.isReadOnly) argv.push('--deny-tool', 'write')
-  else if (writeMode === 'full-access') argv.push('--allow-all')
+  else if (r.fallback || writeMode === 'full-access') argv.push('--allow-all')
   else argv.push('--allow-all-tools', '--sandbox')
-  const input = r.threadId ? text : wrapPrompt(r, text)
+  const input = r.threadId ? r.fallback && r.isReadOnly ? READ_ONLY_INSTRUCTION + '\n\n' + text : text : wrapPrompt(r, text)
   if (input.length > COPILOT_PROMPT_LIMIT) {
     const { path, dir } = await writeCopilotTask($, r.id, input)
     argv.push('--add-dir', dir, '-p', `Your full task is in the file ${path}. Read the whole file before doing anything else, then do the task exactly as written there.`)
   } else {
     argv.push('-p', input)
   }
-  debug($, { ev: 'copilot.start', resume: r.threadId, sessionId, model: r.model, effort, input: clip(input) })
+  debug($, { ev: 'copilot.start', resume: r.threadId, sessionId, model, effort, input: clip(input) })
 
   return yield* runProcess($, r.harness, { argv, cwd: r.cwd, env: COPILOT_ENV }, signal, (ev, run) => {
     let note: string | undefined
@@ -1047,16 +1328,183 @@ async function* runCopilot($: EngineInterface, r: Routed, text: string, signal: 
       if (typeof command === 'string') activity = commandActivity(command)
     } else if (ev.type === 'tool.execution_complete' || ev.type === 'assistant.turn_end') {
       activity = 'thinking'
-    } else if (ev.type === 'session.error' && typeof ev.data?.message === 'string') {
-      run.errors.push(ev.data.message)
+    } else if (ev.type === 'session.error' || ev.type === 'error') {
+      run.errors.push(String(ev.data?.message ?? ev.error?.message ?? ev.message ?? JSON.stringify(ev)))
+      rememberQuota(run, ev, COPILOT_LIMIT)
     } else if (ev.type === 'result') {
       run.isComplete = ev.exitCode === 0
+      if (!run.isComplete) {
+        if (typeof ev.error === 'string') run.errors.push(ev.error)
+        else if (typeof ev.error?.message === 'string') run.errors.push(ev.error.message)
+        rememberQuota(run, ev, COPILOT_LIMIT)
+      }
       if (typeof ev.exitCode === 'number') run.exitCode = ev.exitCode
       const files = ev.usage?.codeChanges?.filesModified
       if (Array.isArray(files)) run.files = files.filter(path => typeof path === 'string')
     }
     return { activity, note }
   })
+}
+
+const STRATA_START_TIMEOUT = 300_000
+const STRATA_HEALTH = 'http://127.0.0.1:8081/health'
+
+// Keep the Windows mutex owned by the helper until its stdin closes or the
+// engine terminates it, so separate Claude sessions also share the GPU.
+const STRATA_MUTEX = `
+$mutex = [System.Threading.Mutex]::new($false, 'Local\\SubagentsOnCodexStrata8081')
+$locked = $false
+try {
+  while (-not $locked) {
+    try { $locked = $mutex.WaitOne(0) }
+    catch [System.Threading.AbandonedMutexException] { $locked = $true }
+    if (-not $locked) {
+      [Console]::WriteLine('waiting')
+      try { $locked = $mutex.WaitOne(60000) }
+      catch [System.Threading.AbandonedMutexException] { $locked = $true }
+    }
+  }
+  [Console]::WriteLine('ready')
+  [void][Console]::ReadLine()
+} finally {
+  if ($locked) { $mutex.ReleaseMutex() }
+  $mutex.Dispose()
+}
+`
+
+async function* acquireStrataMutex(
+  $: EngineInterface, signal: AbortSignal,
+): AsyncGenerator<string, Child, void> {
+  const { token } = await $.process.open({
+    argv: ['pwsh', '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command', STRATA_MUTEX],
+    env: HIDDEN_ENV,
+  })
+  const close = () => $.process.close({ token }).catch(() => {})
+  const abort = () => { void close() }
+  signal.addEventListener('abort', abort, { once: true })
+  let acquired = false
+  let buffer = ''
+  let stderr = ''
+  try {
+    while (!signal.aborted) {
+      const piece = await $.process.read({ token })
+      if ('exit' in piece) break
+      if (!('text' in piece)) continue
+      if (piece.stream === 'stderr') {
+        stderr = (stderr + piece.text).slice(-2000)
+        continue
+      }
+      buffer += piece.text
+      const lines = buffer.split('\n')
+      buffer = lines.pop() ?? ''
+      for (const line of lines) {
+        if (line.trim() === 'ready') {
+          acquired = true
+          return token
+        }
+        if (line.trim() === 'waiting') yield 'Local · waiting for Strata'
+      }
+    }
+    signal.throwIfAborted()
+    throw new Error('Could not acquire the Strata mutex.' + (stderr ? ' ' + stderr.trim() : ''))
+  } finally {
+    signal.removeEventListener('abort', abort)
+    if (!acquired) await close()
+  }
+}
+
+async function strataReady($: EngineInterface, timeoutMs = 3000) {
+  try {
+    const maxTime = String(Math.min(timeoutMs / 1000, 2))
+    const response = await $.process.run(['curl', '--fail', '--silent', '--noproxy', '*', '--max-time', maxTime, STRATA_HEALTH], {
+      env: HIDDEN_ENV, timeoutMs,
+    })
+    const health = parseJson(response.stdout) as { loaded?: boolean } | undefined
+    return response.exitCode === 0 && health?.loaded === true
+  } catch {
+    return false
+  }
+}
+
+async function* ensureStrata($: EngineInterface, signal: AbortSignal): AsyncGenerator<string, void, void> {
+  if (copilotModels.get(LOCAL_MODEL) !== LOCAL_MODEL) throw new Error('Configure strata/qwen4 in Copilot providers.json.')
+  if (await strataReady($)) return
+  signal.throwIfAborted()
+  const script = localAppData && `${localAppData}/Programs/llama.cpp/qwen4-server.ps1`
+  if (!script || !await $.fs.exists(script)) throw new Error('Strata is down and the Windows start script was not found.')
+  const deadline = await $.clock.now() + STRATA_START_TIMEOUT
+  yield 'Local · starting Strata'
+  signal.throwIfAborted()
+  const start = await $.process.run(['pwsh', '-NoProfile', '-WindowStyle', 'Hidden', '-File', script, 'start', 'strata', 'local-model'], {
+    env: HIDDEN_ENV, timeoutMs: Math.max(1, deadline - await $.clock.now()),
+  })
+  if (start.exitCode !== 0) throw new Error('Strata failed to start. ' + (start.stderr.trim() || start.stdout.trim()))
+  while (!signal.aborted) {
+    const remaining = deadline - await $.clock.now()
+    if (remaining <= 0) break
+    if (await strataReady($, Math.min(3000, remaining))) return
+    const delay = Math.min(2000, deadline - await $.clock.now())
+    if (delay > 0) await $.clock.sleep(delay, { signal })
+  }
+  signal.throwIfAborted()
+  throw new Error('Strata did not become ready within five minutes.')
+}
+
+async function waitForLocal($: EngineInterface, slot: Promise<void>, signal: AbortSignal) {
+  const wait = new AbortController()
+  const abort = () => wait.abort()
+  signal.addEventListener('abort', abort, { once: true })
+  if (signal.aborted) abort()
+  try {
+    return await Promise.race([slot.then(() => true), $.clock.sleep(HEARTBEAT_MS, { signal: wait.signal }).then(() => false)])
+  } finally {
+    signal.removeEventListener('abort', abort)
+    wait.abort()
+  }
+}
+
+async function* runCopilotTurn(
+  $: EngineInterface, r: Routed, task: string, signal: AbortSignal, onThread: () => void,
+): AsyncGenerator<string, HarnessRun, void> {
+  if (r.harness !== 'local' && r.model?.toLowerCase() !== LOCAL_MODEL) {
+    return yield* runCopilot($, r, task, signal, onThread)
+  }
+  const previous = localQueue
+  let release!: () => void
+  const slot = new Promise<void>(resolve => { release = resolve })
+  localQueue = slot
+  const finish = () => {
+    if (localQueue === slot) localQueue = undefined
+    release()
+  }
+  let acquired = !previous
+  let mutex: Child | undefined
+  try {
+    while (!acquired && previous) {
+      yield 'Local · waiting for Strata'
+      signal.throwIfAborted()
+      acquired = await waitForLocal($, previous, signal)
+    }
+    signal.throwIfAborted()
+    if (isWindows) mutex = yield* acquireStrataMutex($, signal)
+    signal.throwIfAborted()
+    if (r.harness === 'local') {
+      await refreshAccounts($)
+      if (fallbackUntil('local') > Date.now()) throw new Error('Local is exhausted.')
+      yield* ensureStrata($, signal)
+    }
+    const run = yield* runCopilot($, r, task, signal, onThread)
+    if (r.harness === 'local' && !signal.aborted) {
+      const quotaError = quotaErrorOf('local', run)
+      const now = Date.now()
+      if (quotaError) await markFallbackExhausted($, 'local', resetTime(quotaError, now) ?? now + EXHAUSTION_FALLBACK_MS)
+    }
+    return run
+  } finally {
+    if (mutex) await $.process.close({ token: mutex }).catch(() => {})
+    if (acquired || !previous) finish()
+    else void previous.then(finish)
+  }
 }
 
 async function* runProcess(
@@ -1073,7 +1521,7 @@ async function* runProcess(
     if (!line.trim()) return
     let ev: any
     try { ev = JSON.parse(line) } catch { return }
-    if (typeof ev?.type !== 'string') return
+    if (typeof ev?.type !== 'string' && typeof ev?.event !== 'string') return
     const progress = onEvent(ev, run)
     if (progress?.activity) activity = progress.activity
     if (progress?.note) notes.push(progress.note)
@@ -1145,8 +1593,8 @@ ${run.answer}`
     const hint = r.harness === 'codex' && /\b401\b|not logged in|login/i.test(why) ? '\nRun `codex login` to authenticate the Codex CLI.' : ''
     return `${name} subagent failed to produce an answer.\n${why}${hint}`
   }
-  if (r.isWorkflow) return run.answer
-  const session = r.harness === 'copilot' ? 'copilot session' : 'codex thread'
+  if (r.isWorkflow || r.harness === 'antigravity') return run.answer
+  const session = sessionFieldOf(r.harness).toLowerCase()
   const meta = [`${session} ${run.threadId ?? '?'}`, `${run.commands} commands`]
   if (run.files.length) meta.push(`files changed: ${run.files.join(', ')}`)
   return `${run.answer}\n\n[${meta.join('; ')}]`
@@ -1243,6 +1691,7 @@ export const register: Register = on => {
     }
     cleanCodex = (await $.env.get('CODEX_SUBAGENTS_CLEAN')) !== '0'
     await configureAccounts($, home)
+    await configureFallbacks($)
     const inheritedHome = (await $.env.get('CODEX_HOME')) ?? (home ? `${home}/.codex` : undefined)
     const fromConfig = await readCodexModel($, inheritedHome)
     codexModel = { model: pinned.model || fromConfig.model, effort: pinned.effort || fromConfig.effort }
@@ -1384,6 +1833,7 @@ export const register: Register = on => {
     let block = 0
     const execute = async function* (task: string): AsyncGenerator<TurnStepChunk, string, void> {
       if (r.initializationError) throw new Error(r.initializationError)
+      r.fallbackFailure = undefined
       // Check at the point of creating a thread, including late engine nudges
       // and retries of an agent whose previous attempt never started the CLI.
       if (!r.threadId && !r.isWorkflow) {
@@ -1398,9 +1848,9 @@ export const register: Register = on => {
       }
       saveReport($, r, 'running')
       const onThread = () => saveReport($, r, 'running')
-      const run = r.harness === 'copilot'
-        ? runCopilot($, r, task, next.signal, onThread)
-        : runCodexWithAccounts($, r, task, next.signal, onThread)
+      const run = r.harness === 'codex' ? runCodexWithAccounts($, r, task, next.signal, onThread)
+        : r.fallback ? runFallbacks($, r, task, next.signal, onThread)
+          : runCopilotTurn($, r, task, next.signal, onThread)
       try {
         while (true) {
           const step = await run.next()
@@ -1453,27 +1903,28 @@ export const register: Register = on => {
         }
         // A later message can change model and effort within the same harness.
         const started = turnText.get(e.turnId)
-        const woke = r.threadId || r.isWorkflow && started?.trim() ? started : undefined
+        const woke = r.threadId || r.fallback || r.isWorkflow && started?.trim() ? started : undefined
         const tagged = woke ? readRoutingTags(woke) : undefined
         if (tagged?.model) {
           const selected = selectTaggedModel($, tagged.model, r.threadId ? r : undefined)
           if (selected) {
-            if (r.threadId && selected.harness !== r.harness) {
+            if (r.fallback || r.threadId && selected.harness !== r.harness) {
               const model = modelOf(r) || 'Codex config'
-              $.ui.toast(`Cannot switch an agent between Codex and Copilot mid-session; keeping ${model}.`)
+              const warning = r.fallback ? 'Cannot replace the fallback model mid-session' : 'Cannot switch an agent between Codex and Copilot mid-session'
+              $.ui.toast(`${warning}; keeping ${model}.`)
               debug($, { ev: 'harness.switch.ignored', id, harness: r.harness, requested: selected.harness, model })
             } else {
               r.harness = selected.harness
               r.model = selected.model
             }
-          } else if (!r.threadId || r.harness === 'codex') {
+          } else if (!r.fallback && (!r.threadId || r.harness === 'codex')) {
             r.harness = 'codex'
             r.model = undefined
           }
         }
         if (tagged?.effort) r.effort = tagged.effort
         $.ui.invalidate('ui.render')
-        if (!r.threadId && r.isWorkflow && tagged) r.prompt = tagged.text
+        if (!r.threadId && !r.fallback && r.isWorkflow && tagged) r.prompt = tagged.text
         plan = deliver(yield* execute(tagged ? tagged.text : r.prompt))
       } else if (r.pending) {
         // The step after one of our delivery calls: how did it go?
@@ -1483,10 +1934,10 @@ export const register: Register = on => {
         outcomes.delete(p.id)
         debug($, { ev: 'tool.outcome', tool: p.tool, outcome: outcome && { ...outcome, text: clip(outcome.text, 800) } })
         if (outcome && !outcome.isError) {
-          plan = text(r.lastAnswer)
+          plan = text(r.fallbackFailure ?? r.lastAnswer)
         } else if (!outcome || /no such tool|not available|unknown tool/i.test(outcome.text)) {
           r.noTool.add(p.tool)
-          plan = text(r.lastAnswer)
+          plan = text(r.fallbackFailure ?? r.lastAnswer)
         } else if (p.tool === 'StructuredOutput' && r.corrections < MAX_SCHEMA_CORRECTIONS) {
           r.corrections++
           const fixed = yield* execute(schemaCorrection(outcome.text))
@@ -1511,7 +1962,7 @@ export const register: Register = on => {
           plan = json !== undefined ? call('StructuredOutput', json) : text(r.lastAnswer)
         } else if (/SubagentHandback/.test(nudge)) {
           r.noTool.delete('SubagentHandback')
-          plan = call('SubagentHandback', { message: r.lastAnswer })
+          plan = call('SubagentHandback', { message: r.fallbackFailure ?? r.lastAnswer })
         } else {
           plan = deliver(yield* execute(nudge))
         }
@@ -1519,13 +1970,20 @@ export const register: Register = on => {
     } catch (error) {
       if (next.signal.aborted) return
       const why = error instanceof Error ? error.message : String(error)
-      const answer = r.harness === 'copilot'
-        ? `Copilot subagent failed: ${why}\nInstall GitHub Copilot CLI or set CODEX_SUBAGENTS_COPILOT_BIN to its executable.`
-        : error instanceof AccountsExhausted || accountConfigError === why ? `Codex subagent failed: ${why}`
-          : `Codex subagent failed: ${why}\nInstall the Codex CLI and run \`codex login\`, or set CODEX_SUBAGENTS_BIN to its executable.`
+      const answer = error instanceof AccountsExhausted || accountConfigError === why ? `Codex subagent failed: ${why}`
+        : r.harness === 'copilot' ? `Copilot subagent failed: ${why}\nInstall GitHub Copilot CLI or set CODEX_SUBAGENTS_COPILOT_BIN to its executable.`
+          : r.harness === 'codex' ? `Codex subagent failed: ${why}\nInstall the Codex CLI and run \`codex login\`, or set CODEX_SUBAGENTS_BIN to its executable.`
+            : `${harnessName(r.harness)} subagent failed: ${why}`
       debug($, { ev: `${r.harness}.failure`, id, error: why })
-      saveReport($, r, 'failed', answer)
-      plan = deliver(answer)
+      if (error instanceof AccountsExhausted) {
+        r.lastAnswer = error.previousAnswer ?? r.lastAnswer
+        r.fallbackFailure = answer
+        await saveReport($, r, 'failed')
+        plan = r.isWorkflow || r.noTool.has('SubagentHandback') ? text(answer) : call('SubagentHandback', { message: answer })
+      } else {
+        saveReport($, r, 'failed', answer)
+        plan = deliver(answer)
+      }
     }
     if (next.signal.aborted) return
 
@@ -1592,7 +2050,7 @@ export const register: Register = on => {
     const tagged = !agent && tool === 'Agent' && typeof input.prompt === 'string' ? readRoutingTags(input.prompt) : undefined
     const label = tool === 'Workflow'
       ? workflowLabel(e.props.tool_use_id)
-      : harnessLabel(sandboxOf(agent?.isReadOnly ?? READ_ONLY_TYPES.has(input.subagent_type ?? '')), agent ?? {
+      : harnessLabel(agent ? agentSandbox(agent) : sandboxOf(READ_ONLY_TYPES.has(input.subagent_type ?? '')), agent ?? {
         ...findTaggedModel(tagged?.model),
         effort: tagged?.effort ?? input.effort,
       })

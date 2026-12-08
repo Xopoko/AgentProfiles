@@ -15,6 +15,8 @@ const providersJson = (...models: { id: string; provider: string }[]) => JSON.st
 const mainThread = '01234567-89ab-cdef-0123-456789abcdef'
 const secondThread = '22222222-2222-2222-2222-222222222222'
 const qwen = { id: 'qwen4', provider: 'strata', wireModel: 'local-model-35b' }
+const conversation = 'ab012345-6789-4abc-8012-3456789abcde'
+const geminiPrompt = (request: ProcessSpawnRequest) => JSON.parse(request.input ?? '').message.content as string
 
 function fixture($: Engine, on: On) {
   // The kit has no host filesystem beneath its hooks. Keep every file in a
@@ -43,7 +45,14 @@ function fixture($: Engine, on: On) {
   let closed = 0
   let fallthrough = 0
   let outputs = ['done']
-  let copilotEvents: object[] | undefined
+  let copilotEvents: object[] | ((request: ProcessSpawnRequest) => object[] | undefined) | undefined
+  let geminiEvents: object[] | undefined
+  let geminiUsage = ''
+  let strataHealth = () => true
+  const supportCalls: string[][] = []
+  let strataMutex: { waits: number } | undefined
+  let mutexWaits = 0
+  let mutexCloses = 0
   let beforeCopilotExit: (() => Promise<void>) | undefined
   let stderr = ''
   let featureList: string | null = ''
@@ -132,17 +141,42 @@ function fixture($: Engine, on: On) {
       featureCalls.push(e.argv[0] ?? '')
       return { value: { stdout: featureList ?? '', stderr: '', exitCode: featureList === null ? 1 : 0, isStdoutTruncated: false, isStderrTruncated: false } }
     }
+    const result = (stdout: string, exitCode = 0) => ({
+      value: { stdout, stderr: '', exitCode, isStdoutTruncated: false, isStderrTruncated: false },
+    })
+    if (e.argv[0] === 'where.exe' && e.argv[1] === 'agy') return result('', 1)
+    if (e.argv[1] === 'usage') {
+      supportCalls.push([...e.argv])
+      return result(geminiUsage)
+    }
+    if (e.argv[0] === 'curl') {
+      expect(e.argv.at(-1)).toBe('http://127.0.0.1:8081/health')
+      supportCalls.push([...e.argv])
+      return result(JSON.stringify({ loaded: strataHealth() }))
+    }
+    if (e.argv[0] === 'pwsh') {
+      supportCalls.push([...e.argv])
+      return result('')
+    }
     expect(e.argv).toEqual(['where.exe', 'copilot'])
     const shim = `${root}/VS Code/bin/copilot-shim/copilot`
     return { value: { stdout: `${shim}\r\n${shim}.exe\r\n`, stderr: '', exitCode: 0, isStdoutTruncated: false, isStderrTruncated: false } }
   })
   on('process.open', (_, e) => {
+    if (e.argv[0] === 'pwsh') {
+      expect(e.argv.slice(1, -1)).toEqual(['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-Command'])
+      expect(e.argv.at(-1)).toContain('Local\\SubagentsOnCodexStrata8081')
+      expect(strataMutex).toBeUndefined()
+      const token = crypto.randomUUID() as Child
+      strataMutex = { waits: mutexWaits }
+      return { value: { token, pid: undefined } }
+    }
     expect(e.argv.slice(1)).toEqual(['app-server'])
     expect(e.env?.CLAUDECODE).toBe('')
     const token = crypto.randomUUID() as Child
     expect(rpcChild).toBeUndefined()
     rpcChild = { home: e.env?.CODEX_HOME ?? '', ready: false, pieces: [] }
-    return { value: { token } }
+    return { value: { token, pid: undefined } }
   })
   on('process.send', (_, e) => {
     const child = rpcChild!
@@ -164,15 +198,36 @@ function fixture($: Engine, on: On) {
       { stream: 'stdout', text: jsonl.slice(0, 7) }, { stream: 'stdout', text: jsonl.slice(7) })
     return { value: undefined }
   })
-  on('process.read', () => ({ value: rpcChild!.pieces.shift() ?? { exit: { code: 1, signal: null } } }))
-  on('process.close', () => { rpcChild = undefined; return { value: undefined } })
+  on('process.read', (_, e) => {
+    if (e.subject.argv[0] !== 'pwsh') return { value: rpcChild!.pieces.shift() ?? { exit: { code: 1, signal: null } } }
+    return { value: { stream: 'stdout', text: strataMutex!.waits-- > 0 ? 'waiting\r\n' : 'ready\r\n' } }
+  })
+  on('process.close', (_, e) => {
+    if (e.subject.argv[0] === 'pwsh') {
+      strataMutex = undefined
+      mutexCloses++
+    } else rpcChild = undefined
+    return { value: undefined }
+  })
   on('process.spawn', async function* (_, e) {
     calls.push(e.cwd === undefined ? e : { ...e, cwd: canon(e.cwd) })
     if (spawnError) throw new Error(`ENOENT: missing ${e.argv.includes('--output-format') ? 'Copilot' : 'Codex'} CLI`)
     try {
-      if (e.argv.includes('--output-format')) {
+      if (option(e.argv, '--output-format') === 'stream-json') {
         const answer = outputs.length > 1 ? outputs.shift() as string : outputs[0] ?? ''
-        const events = copilotEvents ?? [
+        const events = geminiEvents ?? [
+          { event: 'init', conversation_id: conversation, init: { model: option(e.argv, '--model') } },
+          { event: 'step_update', step_update: { step_type: 'agent_response', text_delta: 'draft' } },
+          { event: 'result', result: { status: 'SUCCESS', conversation_id: conversation, response: answer } },
+        ]
+        const jsonl = events.map(event => JSON.stringify(event)).join('\r\n')
+        yield { stream: 'stdout', text: jsonl.slice(0, 17) }
+        yield { stream: 'stdout', text: jsonl.slice(17) }
+        return { value: { code: 0, signal: null } }
+      }
+      if (option(e.argv, '--output-format') === 'json') {
+        const answer = outputs.length > 1 ? outputs.shift() as string : outputs[0] ?? ''
+        const events = (typeof copilotEvents === 'function' ? copilotEvents(e) : copilotEvents) ?? [
           { type: 'session.start' },
           { type: 'assistant.message', data: { content: answer } },
           { type: 'result', exitCode: 0 },
@@ -230,14 +285,19 @@ function fixture($: Engine, on: On) {
   const input = (chunks: TurnStepChunk[]) => JSON.parse(chunks.filter(c => c.kind === 'input').map(c => c.json).join('')) as Record<string, unknown>
   return {
     root, files, dirs, calls, spawns, toasts, messages, agents, readErrors, clock, put, start, spawn, step, outcome, input,
-    featureCalls, rpcCalls,
+    featureCalls, rpcCalls, supportCalls,
     get appServerOpen() { return rpcChild !== undefined },
     set featureList(v: string | null) { featureList = v },
     set codexFailure(v: typeof codexFailure) { codexFailure = v },
     set rpcHandler(v: typeof rpcHandler) { rpcHandler = v },
     report: (id = 'agent-1') => files.get(`${root}/.claude/codex-subagents/reports/${id}.md`) ?? '',
     set outputs(v: string[]) { outputs = v },
-    set copilotEvents(v: object[]) { copilotEvents = v },
+    set copilotEvents(v: typeof copilotEvents) { copilotEvents = v },
+    set geminiEvents(v: typeof geminiEvents) { geminiEvents = v },
+    set geminiUsage(v: string) { geminiUsage = v },
+    set strataHealth(v: typeof strataHealth) { strataHealth = v },
+    set mutexWaits(v: number) { mutexWaits = v },
+    get mutexCloses() { return mutexCloses },
     set beforeCopilotExit(v: (() => Promise<void>) | undefined) { beforeCopilotExit = v },
     set stderr(v: string) { stderr = v },
     set spawnError(v: boolean) { spawnError = v },
@@ -269,7 +329,7 @@ async function rowLabel($: Engine, toolUseId: string, surface: 'terminal' | 'des
     plugin: 'subagents-on-codex', surface, component: 'ToolUse', requestId: toolUseId,
     props: { tool_use_id: toolUseId, tool: 'Agent', input: prompt ? { prompt } : {}, isRunning: false, isErrored: false, isInterrupted: false },
   })
-  try { return (await ui.find({ type: 'Text', text: /Codex|Copilot/ }))?.text }
+  try { return (await ui.find({ type: 'Text', text: /Codex|Gemini|Copilot|Local/ }))?.text }
   finally { await ui.unmount() }
 }
 
@@ -468,7 +528,7 @@ check('no credits produces an explicit failure and expired exhaustion makes Main
   f.codexFailure = request => request.env?.CODEX_HOME === main
     ? { stderr: "You've reached your usage limit." }
     : usageFailure
-  await f.start(vars)
+  await f.start({ ...vars, CODEX_SUBAGENTS_FALLBACK: '' })
   await f.spawn()
   const result = await f.step()
   const until = new Date(reset * 1000).toISOString()
@@ -492,17 +552,217 @@ check('a failed Second reset stays recorded and cannot be repeated during its co
   const until = Date.now() + 3_600_000
   f.put(statePath, JSON.stringify({ Main: { exhaustedUntil: until }, Second: { exhaustedUntil: until } }))
   f.rpcHandler = (_, method) => method === consumeReset ? { outcome: 'nothingToReset' } : limits(until / 1000, 1)
-  await f.start(vars)
+  await f.start({ ...vars, CODEX_SUBAGENTS_FALLBACK: '' })
   await f.spawn()
   expect(f.input((await f.step()).chunks).message).toContain('no reset available')
   expect(f.report()).toContain('- Usage resets: Second (nothingToReset)')
   expect(JSON.parse(f.files.get(statePath)!).Second.lastResetAttempt.outcome).toBe('nothingToReset')
-  await f.start(vars)
+  await f.start({ ...vars, CODEX_SUBAGENTS_FALLBACK: '' })
   await f.spawn({}, 'cooldown')
   expect(f.input((await f.step(0, 'cooldown')).chunks).message).toContain('no reset available')
   expect(f.calls).toEqual([])
   expect(f.rpcCalls.map(call => [call.home, call.method])).toEqual([[second, readLimits], [second, consumeReset]])
 })
+
+
+async function startExhausted(f: Fixture, vars: Record<string, string> = {}, fallbacks: Record<string, { exhaustedUntil: number }> = {}) {
+  const { vars: accounts, statePath } = testAccounts(f)
+  const until = Date.now() + 3_600_000
+  f.put(statePath, JSON.stringify({ Main: { exhaustedUntil: until }, Second: { exhaustedUntil: until }, ...fallbacks }))
+  const local = f.root + '/Local'
+  await f.start({ ...accounts, OS: 'Windows_NT', LOCALAPPDATA: local, ...vars })
+  return { statePath, until, local }
+}
+
+check('Codex exhaustion uses Antigravity stdin, the Neon effort mapping and full access', async ($, f) => {
+  const { vars } = testAccounts(f)
+  const local = f.root + '/Local'
+  f.codexFailure = () => usageFailure
+  f.rpcHandler = () => limits(Math.floor(Date.now() / 1000) + 3600, 0)
+  await f.start({ ...vars, OS: 'Windows_NT', LOCALAPPDATA: local })
+  const task = 'a'.repeat(35_000)
+  await f.spawn({ prompt: '[effort: max]\n' + task })
+  const first = await f.step()
+  const run = f.calls[2]!
+  expect(run.argv[0]).toBe(local + '/agy/bin/agy.exe')
+  expect(option(run.argv, '--model')).toBe('gemini-4-neon-xhigh')
+  expect(option(run.argv, '--effort')).toBe('xhigh')
+  expect(option(run.argv, '--input-format')).toBe('stream-json')
+  expect(run.argv).toContain('--dangerously-skip-permissions')
+  expect(geminiPrompt(run)).toContain(task)
+  expect(f.input(first.chunks).message).toBe('done')
+  expect(first.chunks.some(chunk => chunk.kind === 'thinking' && chunk.text.includes('Gemini · writing its answer'))).toBe(true)
+  expect(f.report()).toContain('- Harness: antigravity\n- Gemini conversation: ' + conversation)
+  expect(f.report()).toContain('- Fallback: Codex exhausted')
+  expect(f.report()).toContain('- Model: gemini-4-neon-xhigh\n- Effort: xhigh')
+  expect(await rowLabel($, 'call-1', 'desktop')).toBe('Gemini · gemini-4-neon-xhigh · xhigh · full access')
+  expect(f.rpcCalls.map(call => call.method)).not.toContain(consumeReset)
+})
+
+check('a read-only Gemini fallback uses the sandbox, denies writes and keeps the read-only instruction', async (_, f) => {
+  await startExhausted(f)
+  await f.spawn({ subagentType: 'Explore', prompt: '[effort: none] inspect' })
+  await f.step()
+  const { argv } = f.calls[0]!
+  expect(option(argv, '--model')).toBe('gemini-4-neon-high')
+  expect(argv).toContain('--sandbox')
+  expect(argv).not.toContain('--dangerously-skip-permissions')
+  expect(JSON.parse(option(argv, '--settings') ?? '').permissions.deny).toContain('write_file(*)')
+  expect(geminiPrompt(f.calls[0]!)).toContain('This is a read-only task')
+  expect(f.report()).toContain('- Sandbox: read-only')
+})
+
+check('a zero-percent Gemini window persists its reset and skips to subscription Copilot auto', async ($, f) => {
+  const { statePath, until } = await startExhausted(f)
+  f.geminiUsage = 'Claude and GPT models\tWeekly Limit Remaining\t0%\t2099-01-01T00:00:00Z\n' +
+    'Gemini Models\tWeekly Limit Remaining\t100%\t2099-01-01T00:00:00Z\n' +
+    'Gemini Models\tFive Hour Limit Remaining\t0%\t' + new Date(until).toISOString()
+  await f.spawn()
+  await f.step()
+  expect(f.calls.map(call => option(call.argv, '--model'))).toEqual(['auto'])
+  expect(f.calls[0]!.argv).toContain('--allow-all')
+  expect(f.calls[0]!.argv).toContain('--no-custom-instructions')
+  expect(f.calls[0]!.argv).toContain('--disable-builtin-mcps')
+  expect(JSON.parse(f.files.get(statePath)!)['fallback=antigravity'].exhaustedUntil).toBe(until)
+  expect(await rowLabel($, 'call-1', 'desktop')).toBe('Copilot · auto · full access')
+})
+
+check('the configured Copilot model falls back to Strata after a premium request limit', async ($, f) => {
+  const geminiReset = Date.now() + 90_000
+  const copilotReset = Date.now() + 120_000
+  f.put(f.root + '/.copilot/providers.json', providersJson(qwen))
+  const { statePath } = await startExhausted(f, { CODEX_SUBAGENTS_COPILOT_MODEL: 'gpt-custom' })
+  f.geminiEvents = [
+    { event: 'result', result: { status: 'ERROR', error: 'RESOURCE_EXHAUSTED', reset_at: new Date(geminiReset).toISOString() } },
+  ]
+  f.copilotEvents = request => option(request.argv, '--model') === 'gpt-custom' ? [
+    { type: 'session.error', data: { message: 'Your premium request limit was exceeded.', resetAt: copilotReset } },
+    { type: 'result', exitCode: 1 },
+  ] : undefined
+  await f.spawn({ permissionMode: 'plan' })
+  await f.step()
+  expect(f.calls.map(call => option(call.argv, '--model'))).toEqual(['gemini-4-neon-high', 'gpt-custom', 'strata/qwen4'])
+  expect(f.calls.slice(1).map(call => option(call.argv, '--deny-tool'))).toEqual(['write', 'write'])
+  expect(option(f.calls[2]!.argv, '-p')).toContain('This is a read-only task')
+  const state = JSON.parse(f.files.get(statePath)!)
+  expect(state['fallback=antigravity'].exhaustedUntil).toBe(geminiReset)
+  expect(state['fallback=copilot'].exhaustedUntil).toBe(copilotReset)
+  expect(f.report()).toContain('- Harness: local\n- Copilot session: ')
+  expect(await rowLabel($, 'call-1', 'desktop')).toBe('Local · strata/qwen4 · read-only')
+})
+
+check('Strata starts when down and a second local agent queues behind the first', async ($, f) => {
+  f.put(f.root + '/.copilot/providers.json', providersJson(qwen))
+  const { local } = await startExhausted(f, { CODEX_SUBAGENTS_FALLBACK: 'local' })
+  const script = local + '/Programs/llama.cpp/qwen4-server.ps1'
+  f.put(script, '')
+  let probes = 0
+  f.mutexWaits = 1
+  f.strataHealth = () => ++probes >= 3
+  let enter!: () => void
+  let release!: () => void
+  const entered = new Promise<void>(resolve => { enter = resolve })
+  const held = new Promise<void>(resolve => { release = resolve })
+  f.beforeCopilotExit = () => {
+    if (f.calls.length !== 1) return Promise.resolve()
+    enter()
+    return held
+  }
+  await f.spawn()
+  await f.spawn({ tool_use_id: 'call-2' }, 'agent-2')
+  const first = f.step()
+  try {
+    await f.clock.settle()
+    expect(probes).toBe(2)
+    expect(f.calls).toHaveLength(0)
+    await f.clock.advance(2000)
+    await entered
+    const second = $.turn.step({ turnId: 'turn-2', index: 0, model: 'claude', messageCount: 1, agentId: 'agent-2' })
+    expect((await second.next()).value).toMatchObject({ kind: 'thinking', text: 'Local · waiting for Strata\n' })
+    expect(f.calls).toHaveLength(1)
+    expect(f.mutexCloses).toBe(0)
+    release()
+    while (!(await second.next()).done) {}
+    expect(f.calls.map(call => option(call.argv, '--model'))).toEqual(['strata/qwen4', 'strata/qwen4'])
+    expect(f.mutexCloses).toBe(2)
+    expect((await first).chunks.some(chunk => chunk.kind === 'thinking' && chunk.text.includes('Local · waiting for Strata'))).toBe(true)
+    expect(f.supportCalls.map(argv => argv[0])).toEqual(['curl', 'pwsh', 'curl', 'curl', 'curl'])
+    expect(f.supportCalls[1]).toEqual(['pwsh', '-NoProfile', '-WindowStyle', 'Hidden', '-File', script, 'start', 'strata', 'local-model'])
+  } finally {
+    release()
+    await first
+  }
+})
+
+check('a restored Gemini agent moves to a new Copilot session with its original task, last answer and new message', async ($, f) => {
+  const { statePath } = await startExhausted(f)
+  f.outputs = ['First answer']
+  await f.spawn({ prompt: 'Original task detail' })
+  await f.step()
+  const restored = 'restored-gemini'
+  f.put(f.root + '/.claude/codex-subagents/reports/' + restored + '.md', f.report())
+  const state = JSON.parse(f.files.get(statePath)!)
+  state['fallback=antigravity'] = { exhaustedUntil: Date.now() + 120_000 }
+  f.put(statePath, JSON.stringify(state))
+  await $.turn.start({ agentId: restored, turnId: 'follow-up', text: 'New message detail' })
+  await f.step(0, restored, 'follow-up')
+  const { argv } = f.calls[1]!
+  expect(argv).not.toContain('--resume')
+  expect(option(argv, '-p')).toContain('This continues earlier work from another Gemini session.\n\nOriginal task:\nOriginal task detail')
+  expect(option(argv, '-p')).toContain('Last answer so far:\nFirst answer')
+  expect(option(argv, '-p')).toContain('New message:\nNew message detail')
+  expect(f.report(restored)).toContain('- Harness: copilot')
+})
+
+check('Gemini workflow schema corrections and engine nudges resume the same conversation', async ($, f) => {
+  await startExhausted(f)
+  f.outputs = ['{"value":"original"}', '{"value":"corrected"}', '{"value":"nudged"}']
+  const ui = await mountWorkflowRow($)
+  try {
+    await f.spawn({ tool_use_id: 'workflow-call', workflow: { runId: 'workflow-test', agentIndex: 1 } })
+    const first = await f.step()
+    await f.outcome(first.chunks, 'wrong field')
+    const correction = await f.step(1)
+    expect(f.input(correction.chunks)).toEqual({ value: 'corrected' })
+    await f.outcome(correction.chunks)
+    await f.step(2)
+    f.messages.set('agent-1', [message('user', 'revise the workflow result')])
+    expect(f.input((await f.step(3)).chunks)).toEqual({ value: 'nudged' })
+    expect(f.calls.map(call => option(call.argv, '--conversation'))).toEqual([undefined, conversation, conversation])
+    expect(geminiPrompt(f.calls[1]!)).toContain('wrong field')
+    expect(geminiPrompt(f.calls[2]!)).toBe('revise the workflow result')
+    expect(await ui.label()).toBe('agents: Gemini · gemini-4-neon-high · high · full access ×1')
+  } finally { await ui.unmount() }
+})
+
+check('all exhausted harnesses are reported with their availability', async (_, f) => {
+  const until = Date.now() + 60_000
+  await startExhausted(f, {}, {
+    'fallback=antigravity': { exhaustedUntil: until },
+    'fallback=copilot': { exhaustedUntil: until + 1000 },
+    'fallback=local': { exhaustedUntil: until + 2000 },
+  })
+  await f.spawn()
+  const result = f.input((await f.step()).chunks).message
+  expect(result).toContain('Main (until ')
+  expect(result).toContain('Second (until ')
+  for (const [i, name] of ['Gemini', 'Copilot', 'Local'].entries()) {
+    expect(result).toContain(name + ' (until ' + new Date(until + i * 1000).toISOString() + ')')
+  }
+  expect(f.calls).toEqual([])
+  expect(f.supportCalls).toEqual([])
+})
+
+check('an empty fallback order leaves Codex exhaustion as the final failure', async (_, f) => {
+  await startExhausted(f, { CODEX_SUBAGENTS_FALLBACK: '' })
+  await f.spawn()
+  const result = f.input((await f.step()).chunks).message
+  expect(result).toContain('Codex usage is exhausted')
+  expect(result).not.toContain('Fallbacks:')
+  expect(f.calls).toEqual([])
+  expect(f.supportCalls).toEqual([])
+})
+
 
 check('other 429 errors do not exhaust the account or switch homes', async (_, f) => {
   const { main, vars, statePath } = testAccounts(f)
@@ -833,6 +1093,7 @@ check('Copilot tags resolve canonically and SendMessage resumes the same session
   const sessionId = option(first.argv, '--session-id')
   expect(sessionId).toMatch(/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/)
   expect(first.argv.slice(0, 5)).toEqual(['fake-copilot', '--output-format', 'json', '--no-ask-user', '--disable-builtin-mcps'])
+  expect(first.argv).toContain('--no-custom-instructions')
   expect(option(first.argv, '--model')).toBe('strata/qwen4')
   expect(normalize(option(first.argv, '-C') ?? '')).toContain(`${f.root}/project`)
   expect(option(first.argv, '-p')).toContain('first task')
@@ -1339,7 +1600,11 @@ check('lost state: a report restores, an unreadable one fails, none passes throu
   // Written at spawn, before any step, so a reload can always restore the agent.
   expect(f.report('spawned')).toContain('- Status: running')
   // A loop with no report was never routed here (a skill with context: fork).
-  f.agents.push({ id: 'forked-skill', description: 'skill', type: 'general-purpose', status: 'running' })
+  f.agents.push({
+    id: 'forked-skill', description: 'skill', type: 'general-purpose', status: 'running',
+    kind: 'local_agent', taskStatus: 'running', label: 'skill', startTime: 0,
+    cwd: `${f.root}/project`, tokenCount: 0, tokenSamples: [], hasRow: false,
+  })
   expect((await f.step(0, 'forked-skill')).result.answer).toBe('CLAUDE')
   expect((await f.step(0, 'engine-fork')).result.answer).toBe('CLAUDE')
   const path = `${f.root}/.claude/codex-subagents/reports/unreadable.md`

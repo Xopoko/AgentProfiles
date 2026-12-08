@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.13.0 — 2026-12-08
+
+- Fall back to Antigravity Gemini Neon, GitHub Copilot CLI and local Strata BYOK when Codex accounts are exhausted and no reset succeeds. Configure the order with `CODEX_SUBAGENTS_FALLBACK` and the subscription model with `CODEX_SUBAGENTS_COPILOT_MODEL`.
+- Persist harness exhaustion and carry the original task and last answer into new sessions when follow-ups have to move. Keep workflow schema corrections and nudges working across harnesses, and show active routing in reports and rows.
+- Start Windows Strata on demand and queue local agents. Disable custom instructions and built-in MCP servers on all Copilot runs.
+
 ## 0.12.0 — 2026-12-07
 
 - Start and resume Codex agents with a smaller context. Disable supported optional features, skill instructions and MCP servers by default. Set `CODEX_SUBAGENTS_CLEAN=0` to opt out.

@@ -1,6 +1,6 @@
 # subagents-on-codex
 
-A Claude Code mod that routes Agent-tool subagents, teammates and Dynamic Workflow `agent()` calls to the Codex CLI by default. A model tag can select a configured BYOK model through GitHub Copilot CLI. The main Claude session plans and coordinates.
+A Claude Code mod that routes Agent-tool subagents, teammates and Dynamic Workflow `agent()` calls to the Codex CLI by default. When its accounts run out of usage, the mod tries Antigravity, GitHub Copilot CLI and the local Strata model. A model tag can also select a configured Copilot BYOK model directly. The main Claude session plans and coordinates.
 
 See the [project README](../../README.md) for installation, migration from `codex-subagents`, privacy and tested versions. Version 0.9.0 keeps the `CODEX_SUBAGENTS_*` environment variables and existing report and debug log paths.
 
@@ -8,7 +8,7 @@ See the [project README](../../README.md) for installation, migration from `code
 
 `agent.spawn` records each real subagent. The engine's own forks, such as compaction and memory, stay unchanged. Skills with `context: fork` do not emit `agent.spawn` and stay on Claude.
 
-For a routed agent, `turn.step` starts the selected CLI in the agent's working directory. SendMessage continues the same Codex thread (`codex exec resume <thread> -`) or Copilot session (`copilot --resume <session>`). A message to a running agent waits for the current run to end. After a session restart or mod reload, the plugin can restore the agent from its report.
+For a routed agent, `turn.step` starts the selected CLI in the agent's working directory. SendMessage resumes the active Codex thread, Antigravity conversation or Copilot session. If its harness is exhausted, the mod can start a fresh session on another harness. A message to a running agent waits for the current run to end. After a session restart or mod reload, the plugin can restore the agent from its report.
 
 The plugin delivers the answer through the engine's tool for the agent, `SubagentHandback({message})` for Agent-tool subagents or `StructuredOutput(<json>)` for workflow agents with a schema. A schema error goes back to the same thread or session for correction. The engine does not pass the schema to mods, so the harness sees only the validator's errors. There are at most six correction requests per agent turn in total, including engine nudges. A workflow script can spell out the fields and allowed values in the agent's prompt to get the shape right the first time. After that, further nudges receive the last JSON if available, or a text result.
 
@@ -20,7 +20,7 @@ Codex receives the task prompt, not the agent definition's system prompt, tool s
 
 For an Agent-tool subagent, the first task is the spawn prompt. For a workflow agent, the first task uses the first turn's `turn.start` text when non-empty, falling back to the spawn prompt. This also handles workflow scripts whose SDK events contain only a placeholder prompt. The plugin strips model and effort tags from the selected text before sending it to the CLI.
 
-Incoming engine messages can resume either CLI. Claude's teammate messaging tools are unavailable within the CLI.
+Incoming engine messages can resume the active CLI session. Claude's teammate messaging tools are unavailable within the CLI.
 
 ## Clean Codex profile
 
@@ -36,20 +36,32 @@ Set `CODEX_SUBAGENTS_ACCOUNTS` to an ordered list of signed-in Codex homes, form
 
 New tasks start on the first available account. When Codex reports an exhausted usage limit, the plugin reads that account's reset time through app-server and records it in `~/.claude/codex-subagents/accounts.json`. When the time is unavailable it waits 30 minutes. Ordinary transient rate errors stay on their original account. A fresh task retries the same prompt on the next available account. A follow-up normally resumes on its original account. If it has to move, the plugin starts a new thread with the original task, previous answer and new message, and uses that thread and account for later messages. The same applies to workflow schema corrections and nudges.
 
-When all configured accounts are exhausted, the plugin checks earned reset credits on the accounts in `CODEX_SUBAGENTS_RESET_ACCOUNTS`, a comma-separated list that defaults to `Second`. An empty list turns off automatic redemptions. `Main` always requires a manual reset, even if it is in the list. An eligible account must have an available credit and no reset attempt in the last ten minutes. The plugin records the attempt and outcome in the state file and the triggering agent's report. If no account becomes available, the agent returns a failure with each account's next reset time.
+When all configured accounts are exhausted, the plugin checks earned reset credits on the accounts in `CODEX_SUBAGENTS_RESET_ACCOUNTS`, a comma-separated list that defaults to `Second`. An empty list turns off automatic redemptions. `Main` always requires a manual reset, even if it is in the list. An eligible account must have an available credit and no reset attempt in the last ten minutes. The plugin records the attempt and outcome in the state file and the triggering agent's report. If no account becomes available, the mod tries the configured fallback harnesses.
+
+## Fallback harnesses
+
+The default order is `antigravity,copilot,local`. Set `CODEX_SUBAGENTS_FALLBACK` to a comma-separated list to reorder or omit entries, or set it to an empty string to disable fallback. The mod stores harness exhaustion and reset times alongside Codex account state in `~/.claude/codex-subagents/accounts.json`. If every configured option is unavailable, the agent reports reset times and lists failures whose retry time is unknown.
+
+1. **Antigravity CLI (Gemini).** Sign in to `agy` and make it available on PATH or install it under `%LOCALAPPDATA%\agy\bin\agy.exe` on Windows. The mod uses `gemini-4-neon-{low,medium,high,xhigh}` and passes the prompt as NDJSON on stdin. The agent's explicit effort or `CODEX_SUBAGENTS_EFFORT` selects the tier. `minimal` maps to `low`, `max` and `ultra` map to `xhigh`, and `none` or an unset effort maps to `high`. A Gemini usage window at 0% or a quota failure makes this harness unavailable until the CLI's reset time, or for 30 minutes if the CLI gives no reset time. Slash commands and skill expansion are disabled in headless mode. Browser tools, MCP servers and plugins use the installed CLI's normal discovery configuration.
+2. **GitHub Copilot CLI (subscription).** Install the CLI and sign in to a GitHub account with Copilot CLI access. The default model is `auto`. Override it with `CODEX_SUBAGENTS_COPILOT_MODEL`. Rate limits and premium request limits suspend this fallback until the reported reset time, or for 30 minutes when the CLI gives no time.
+3. **Local Strata through Copilot BYOK.** Configure provider `strata` with `baseUrl` `http://127.0.0.1:8081/v1` and map model ID `qwen4` to `local-model-35b` in Copilot's `providers.json`. The plugin checks `http://127.0.0.1:8081/health` for `loaded: true`. If Strata is down, the mod uses `%LOCALAPPDATA%\Programs\llama.cpp\qwen4-server.ps1` on Windows, starts it hidden with `start strata local-model` and waits up to five minutes for readiness. Strata uses most of the GPU memory. Local agents run one at a time, including agents explicitly tagged with `strata/qwen4`. On Windows, separate Claude sessions share the same lock.
+
+A follow-up, schema correction or engine nudge resumes the existing session while it is available. If it has to move, the mod starts a fresh session with the original task, the last answer and the new message. It tries the entries after the exhausted harness first, then checks earlier entries if needed.
+
+[Microsoft FreeHand](https://github.com/microsoft/FreeHand#install) supports macOS and Linux, including the CLI under WSL2. On this Windows setup the WSL installation uses NAT, where Windows Strata's loopback endpoint is unreachable from WSL. FreeHand is planned for models on a Mac or NUC. The current chain uses Copilot BYOK for Strata.
 
 ## Sandbox modes
 
 Set `CODEX_SUBAGENTS_SANDBOX` before starting the Claude session:
 
-| Value | Codex writers | Copilot writers |
+| Value | Codex writers | Writers routed by Copilot BYOK tags |
 | --- | --- | --- |
 | Unset or `workspace-write` | Codex `workspace-write` sandbox | `--allow-all-tools --sandbox` |
 | `full-access`, `bypass`, `danger-full-access` | Full access, without sandbox or approvals | `--allow-all` (tools, paths and URLs) |
 | `read-only` | Codex `read-only` sandbox | `--deny-tool write` with Copilot's non-interactive approval rules |
 | Any other value | Fall back to `workspace-write` | Fall back to `workspace-write` |
 
-An invalid value produces one toast per session naming the value and fallback, and a debug log entry when logging is enabled.
+An invalid value produces one toast per session naming the value and fallback, and a debug log entry when logging is enabled. Writers in the fallback chain use `--dangerously-skip-permissions` with the terminal sandbox disabled on Antigravity and `--allow-all` on Copilot and Local. Antigravity read-only agents use `--sandbox` with session deny rules for writes, shell commands, MCP calls and browser actuation. All read-only agents receive a read-only task instruction.
 
 Read-only agents use their CLI's read-only flags regardless of the mode set for writers. Copilot's `--deny-tool write` blocks write tools. Its non-interactive rules allow shell commands the CLI classifies as read-only and deny requests with no matching approval. For writers, `--sandbox` applies Copilot's OS-level sandbox to shell commands.
 
@@ -104,7 +116,7 @@ Put tags at the start of a line in an Agent prompt, workflow prompt or SendMessa
 Review the parser for malformed input.
 ```
 
-Tags in later messages update the model or effort within the same CLI. The first run locks the CLI for that agent. A later tag selecting the other CLI triggers a toast and keeps the current model. Reports preserve the selected CLI, model and effort.
+Tags in later messages update the model or effort within the same CLI. Model tags that would change the harness or replace a fallback model trigger a toast and keep the active model. Reports preserve the harness, model and effort.
 
 The plugin checks model slugs case-insensitively against `$CODEX_HOME/models_cache.json` (default location `~/.codex/models_cache.json`). When the cache lists models, an unknown slug triggers a warning once per session and slug, and the agent uses the default model. With a missing, unreadable or empty cache, the plugin passes the slug through. Codex receives the slug with its original casing.
 
@@ -129,7 +141,7 @@ For example, configure an OpenAI-compatible Ollama endpoint with a local model a
 
 Use `[model: qwen-local]` or `[model: local/qwen-local]`. Both tags match case-insensitively and pass `--model local/qwen-local` to the CLI. Use the qualified tag when multiple providers declare the same ID. Copilot maps `[effort: ultra]` to `max`.
 
-Copilot runs non-interactively with its custom instructions enabled and its built-in MCP servers disabled. BYOK models can run without a GitHub login. The mod blanks the legacy `COPILOT_PROVIDER_*` overrides and `COPILOT_MODEL` so the registry and model tag control the run. It also clears `COPILOT_ALLOW_ALL` and `COPILOT_ASSISTED_APPROVAL` so permissions follow the configured sandbox mode.
+Every Copilot run is non-interactive and disables custom instructions and built-in MCP servers. BYOK models can run without a GitHub login. The mod blanks the legacy `COPILOT_PROVIDER_*` overrides and `COPILOT_MODEL` so the registry and model tag control the run. It also clears `COPILOT_ALLOW_ALL` and `COPILOT_ASSISTED_APPROVAL` so permissions follow the configured sandbox mode.
 
 The CLI takes prompts from the command line. To stay within Windows command-line limits, prompts longer than 24,000 characters are written to `~/.claude/codex-subagents/tasks/<agent id>-<n>.md`. The CLI gets a short instruction to read the file and `--add-dir` for the task directory. These files contain the full prompt and can be deleted when you no longer need them.
 
@@ -145,7 +157,7 @@ If Codex exits without an answer and its errors or stderr mention authentication
 
 ## Reports and privacy
 
-Reports are stored in `~/.claude/codex-subagents/reports/<agent id>.md`. The agent id matches the task id in engine notifications. Reports record the full task and final answer, status (`running`, `completed`, `cut off`, `failed`), working directory, harness, Codex thread or Copilot session ID, model and effort. Older reports without a Harness field restore through Codex. A model marked `(default)` in the header follows the current session default when restored. The header also includes the effective sandbox mode and the Codex account name when assigned.
+Reports are stored in `~/.claude/codex-subagents/reports/<agent id>.md`. The agent id matches the task id in engine notifications. Reports record the full task and final answer, status (`running`, `completed`, `cut off`, `failed`), working directory, harness, thread, conversation or session ID, model and effort. Fallback reports include `Fallback: Codex exhausted`. Older reports without a Harness field restore through Codex. A model marked `(default)` in the header follows the current session default when restored. The header also includes the effective sandbox mode and the Codex account name when assigned.
 
 ```text
 - Sandbox: workspace-write
@@ -155,7 +167,7 @@ Possible values are `read-only`, `workspace-write` and `full access`. Header fie
 
 Reports are written at spawn, as a run starts, once its thread is known and when it ends. A cut-off report includes a command to continue the thread. They survive session restarts and rewinds. Older reports without a Sandbox field restore as read-only.
 
-Subagent tasks and files read by Codex go to OpenAI through your Codex account. Copilot sends its prompts and tool results to the model provider configured for that agent. The main Claude session continues to go to Anthropic, including results delivered back to it.
+Subagent tasks and files read by Codex go to OpenAI through your Codex account. Gemini receives Antigravity prompts and tool results. Copilot sends its prompts and tool results to the selected subscription model or the configured BYOK provider. The Strata model runs on the local endpoint. The main Claude session continues to go to Anthropic, including results delivered back to it.
 
 The Codex process inherits Claude Code's environment, with Claude Code's own session variables and Anthropic credentials set to empty: `CLAUDECODE`, `CLAUDE_PID`, the `CLAUDE_CODE_*` messaging token and socket, OAuth token and scopes, account email, account, organization and session ids, entrypoint and IDE port, and `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`. Codex has no use for them, and a command that prints its environment would pass them to another provider. Every other variable in your environment reaches Codex, as it would reach any tool you start from a terminal.
 
@@ -165,7 +177,7 @@ With `CODEX_SUBAGENTS_DEBUG=1`, the plugin writes `~/.claude/codex-subagents-deb
 
 ## Interface
 
-Agent-tool tasks show their harness, such as `Copilot · <description>`. Agent rows show a dim line such as `Codex · <model> · <effort> · workspace-write` or `Copilot · local/qwen-local · high · workspace-write`. With multiple Codex accounts, Agent rows show the account, such as `Codex Second · gpt-6.2-sol · high · full access`. Workflow rows group these Codex agents by the same label. Other Workflow agents are grouped by their current harness, model and effort, with counts such as `agents: Codex · gpt-6.2-sol · high ×5`. The three most common combinations are shown first, followed by `+N more` when needed. Until agents are linked, the row shows the session settings prefixed with `agents: default`.
+Agent-tool tasks show their harness, such as `Copilot · <description>`. Agent rows show a dim line such as `Codex · <model> · <effort> · workspace-write` or `Copilot · local/qwen-local · high · workspace-write`. With multiple Codex accounts, Agent rows show the account, such as `Codex Second · gpt-6.2-sol · high · full access`. Fallback rows use `Gemini · gemini-4-neon-high · …`, `Copilot · auto · …` or `Local · strata/qwen4 · …`. Workflow rows group agents by the same routing details, with counts such as `agents: Gemini · gemini-4-neon-high · high · full access ×5`. The three most common combinations are shown first, followed by `+N more` when needed. Until agents are linked, the row shows the session settings prefixed with `agents: default`.
 
 Before an Agent call spawns an agent, its row estimates model, effort and sandbox from the call. After spawn, the row shows the agent's current model, effort and sandbox. The interface reads model and effort defaults from Codex's config when the environment leaves them unset.
 
@@ -181,6 +193,8 @@ Before an Agent call spawns an agent, its row estimates model, effort and sandbo
 | `CODEX_SUBAGENTS_EFFORT` | Default effort for agents without their own level. Unset or `config`: use Codex's configuration without an effort override. |
 | `CODEX_SUBAGENTS_SANDBOX` | Unset or `workspace-write`: sandbox writing agents. `full-access`, `bypass`, `danger-full-access`: full access for writing agents. `read-only`: all agents read-only. Other values: warn once and fall back to `workspace-write`. |
 | `CODEX_SUBAGENTS_BIN` | Path to the Codex executable. On Windows, the plugin can find the native `codex.exe` shipped by npm. |
+| `CODEX_SUBAGENTS_FALLBACK` | Ordered fallback list. Defaults to `antigravity,copilot,local`. An empty value disables fallback. |
+| `CODEX_SUBAGENTS_COPILOT_MODEL` | Subscription model for the Copilot fallback. Defaults to `auto`. |
 | `CODEX_SUBAGENTS_COPILOT_BIN` | Path to the GitHub Copilot CLI executable. On Windows, the plugin selects the native `copilot.exe` from `where.exe copilot`. |
 | `COPILOT_PROVIDERS_CONFIG` | Path to the Copilot BYOK registry. |
 | `COPILOT_HOME` | Copilot CLI home directory. The plugin looks for `providers.json` here when no file path is set explicitly. |
