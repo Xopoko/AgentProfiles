@@ -21,6 +21,11 @@ type Harness = 'codex' | FallbackHarness
 const isFallbackHarness = (name: string): name is FallbackHarness =>
   FALLBACK_HARNESSES.some(harness => harness === name)
 const LOCAL_MODEL = 'strata/qwen4'
+const CLAUDE_MODEL_TAG = /^(?:sonnet|opus|haiku|fable|claude-[a-z0-9.-]+)$/i
+const LOCAL_MODEL_TAGS = new Set(['local', 'qwen4'])
+// What the limit gateway (orchestrators/claude/limit-gateway) serves locally.
+const GATEWAY_LOCAL_MODEL = 'local'
+const DEFAULT_CLAUDE_MODEL = 'claude-sonnet-5-5'
 
 type RoutingOverrides = {
   harness?: Harness
@@ -73,6 +78,14 @@ let copilotBin = 'copilot'
 let antigravityBin = 'agy'
 let copilotFallbackModel = 'auto'
 let fallbackOrder: FallbackHarness[] = []
+// After the CLI fallbacks: code-writing agents on a Claude model, the rest on the
+// local model when the gateway serves one, both in the Claude Code loop.
+let nativeFallback = true
+let claudeFallbackModel = DEFAULT_CLAUDE_MODEL
+let gatewayUrl: string | undefined
+type NativeRoute = { model: string; effort?: string }
+// Agents the Claude Code loop runs, with the model each of their steps goes to.
+const native = new Map<string, NativeRoute>()
 let localAppData: string | undefined
 let isWindows = false
 let localQueue: Promise<void> | undefined
@@ -190,9 +203,19 @@ const isCodex = (r?: RoutingOverrides) => !r?.harness || r.harness === 'codex'
 const isKnownModel = (slug: string) =>
   MODEL_SLUG.test(slug) && (modelLevels.size === 0 || modelLevels.has(slug.toLowerCase()))
 
+// A model the Claude Code loop answers itself: a Claude model, or the local
+// model behind the limit gateway. Without the gateway `local` means Copilot's qwen4.
+const findNativeModel = (slug?: string) => {
+  if (!slug) return undefined
+  if (CLAUDE_MODEL_TAG.test(slug)) return slug.toLowerCase()
+  if (gatewayUrl && LOCAL_MODEL_TAGS.has(slug.toLowerCase())) return GATEWAY_LOCAL_MODEL
+  return undefined
+}
+const nativeName = (model: string) => model === GATEWAY_LOCAL_MODEL ? 'Local' : 'Claude'
+
 const findTaggedModel = (slug?: string): { harness: Harness; model: string } | undefined => {
   if (!slug) return undefined
-  const copilot = copilotModels.get(slug.toLowerCase())
+  const copilot = copilotModels.get(slug.toLowerCase() === GATEWAY_LOCAL_MODEL ? 'qwen4' : slug.toLowerCase())
   if (copilot) return { harness: 'copilot', model: copilot }
   if (isKnownModel(slug)) return { harness: 'codex', model: slug }
   return undefined
@@ -516,6 +539,50 @@ const saveReport = ($: EngineInterface, r: Routed, status: 'running' | 'complete
   return $.fs.write(`${reportDir}/${r.id}.md`, lines.join('\n') + '\n').catch(() => {})
 }
 
+const NATIVE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
+const nativeStep = <T extends { model: string; effort?: unknown }>(e: T, route: NativeRoute): T => {
+  const effort = route.effort === 'ultra' ? 'max' : route.effort
+  return route.model !== GATEWAY_LOCAL_MODEL && effort && NATIVE_EFFORTS.includes(effort)
+    ? { ...e, model: route.model, effort } : { ...e, model: route.model }
+}
+
+// A native agent's report: enough to send its steps to the same model after a reload.
+const saveNativeReport = (
+  $: EngineInterface, id: string, route: NativeRoute, description: string, agentType: string, cwd: string,
+  prompt: string, reason?: string,
+): Promise<void> => {
+  if (!reportDir) return Promise.resolve()
+  const line = (value: string) => value.replace(/[\r\n\u2028\u2029]+/g, ' ')
+  const lines = [
+    `# ${nativeName(route.model)} subagent ${line(id)}`,
+    '',
+    `- Task: ${line(description)}`,
+    `- Agent type: ${line(agentType)}`,
+    '- Status: native',
+    `- Updated: ${new Date().toISOString()}`,
+    `- Working directory: ${line(cwd)}`,
+    '- Harness: native',
+    `- Model: ${line(route.model)}`,
+  ]
+  if (route.effort) lines.push(`- Effort: ${line(route.effort)}`)
+  if (reason) lines.push(`- Fallback: ${line(reason)}`)
+  lines.push('', 'The Claude Code loop runs this agent; the session that spawned it tracks its progress and result.',
+    '', '## Task', '', prompt)
+  return $.fs.write(`${reportDir}/${id}.md`, lines.join('\n') + '\n').catch(() => {})
+}
+
+async function restoreNative($: EngineInterface, id: string) {
+  if (!reportDir || !/^[\w-]+$/.test(id)) return false
+  const text = await $.fs.read(`${reportDir}/${id}.md`).catch(() => '')
+  const head = text.split(/\r?\n## Task\r?\n/, 1)[0] ?? ''
+  if (!/^- Harness: native$/m.test(head)) return false
+  const model = /^- Model: (\S+)$/m.exec(head)?.[1]
+  if (!model) return false
+  const effort = /^- Effort: (\S+)$/m.exec(head)?.[1]
+  native.set(id, effort ? { model, effort } : { model })
+  return true
+}
+
 // The routing state saveReport wrote for an agent, read back.
 const restoreFromReport = async ($: EngineInterface, id: string): Promise<Routed | undefined> => {
   if (!reportDir || !/^[\w-]+$/.test(id)) return undefined
@@ -635,12 +702,34 @@ async function resolveAntigravity($: EngineInterface) {
   return localAppData ? `${localAppData}/agy/bin/agy.exe` : 'agy.exe'
 }
 
+// The limit gateway answers on ANTHROPIC_BASE_URL; its local model then serves
+// `[model: local]` agents and the read-only ones past the CLI fallbacks.
+async function detectGateway($: EngineInterface) {
+  const base = (await $.env.get('ANTHROPIC_BASE_URL'))?.trim().replace(/\/+$/, '')
+  if (!base || !/^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(base)) return undefined
+  try {
+    const health = await $.http.fetch(base + '/gateway/health')
+    return health.ok && /"ok"\s*:\s*true/.test(health.text) ? base : undefined
+  } catch {
+    return undefined
+  }
+}
+
+// Where an agent goes once Codex and the CLI fallbacks are out: code writing to
+// Claude, the rest to the local model when the gateway serves one.
+const nativeFallbackRoute = (r: Routed): NativeRoute =>
+  r.isReadOnly && gatewayUrl ? { model: GATEWAY_LOCAL_MODEL } : { model: claudeFallbackModel }
+
 async function configureFallbacks($: EngineInterface) {
   const order = await $.env.get('CODEX_SUBAGENTS_FALLBACK')
-  const choices = order === undefined ? FALLBACK_HARNESSES : order.toLowerCase().split(',').map(name => name.trim()).filter(Boolean)
-  const unknown = choices.filter(name => !isFallbackHarness(name))
+  const choices: readonly string[] = order === undefined ? [...FALLBACK_HARNESSES, 'claude']
+    : order.toLowerCase().split(',').map(name => name.trim()).filter(Boolean)
+  const unknown = choices.filter(name => !isFallbackHarness(name) && name !== 'claude')
   if (unknown.length) $.ui.toast(`Unknown CODEX_SUBAGENTS_FALLBACK entries: ${unknown.join(', ')}.`)
   fallbackOrder = [...new Set(choices.filter(isFallbackHarness))]
+  nativeFallback = choices.includes('claude')
+  claudeFallbackModel = (await $.env.get('CODEX_SUBAGENTS_CLAUDE_MODEL'))?.trim() || DEFAULT_CLAUDE_MODEL
+  gatewayUrl = await detectGateway($)
   localAppData = await $.env.get('LOCALAPPDATA')
   isWindows = (await $.env.get('OS')) === 'Windows_NT'
   copilotFallbackModel = (await $.env.get('CODEX_SUBAGENTS_COPILOT_MODEL'))?.trim() || 'auto'
@@ -970,6 +1059,73 @@ async function markExhausted($: EngineInterface, account: CodexAccount) {
   debug($, { ev: 'account.exhausted', account: account.name, until: new Date(until).toISOString() })
 }
 
+// Codex keeps a run going on paid credits once an account's usage is spent, with
+// no usage-limit error. A full window counts as spent, so the next account, a
+// reset or a fallback takes over instead of the credits.
+async function isUsedUp($: EngineInterface, account: CodexAccount) {
+  const limits = await readRateLimits($, account)
+  return [limits?.rateLimits?.primary, limits?.rateLimits?.secondary].some(window => (window?.usedPercent ?? 0) >= 100)
+}
+
+// The first candidate with usage left, probing one at a time (each probe
+// starts a Codex app-server); spent ones are marked on the way.
+async function firstUsable($: EngineInterface, candidates: readonly CodexAccount[]) {
+  for (const account of candidates) {
+    if (isExhausted(account)) continue
+    // A lapsed exhaustion means a new window: read it afresh.
+    if ((accountState.get(account.name)?.exhaustedUntil ?? Infinity) <= Date.now()) rateLimitProbes.delete(account.name)
+    if (!await isUsedUp($, account)) return account
+    await markExhausted($, account)
+  }
+  return undefined
+}
+
+// One reset attempt at a time in this process; the saved attempt guards other sessions.
+async function resetOnce($: EngineInterface, r: Routed, signal: AbortSignal) {
+  if (pendingReset) return pendingReset
+  const reset = redeemReset($, r, signal)
+  pendingReset = reset
+  try { await reset } finally { pendingReset = undefined }
+}
+
+const USAGE_POLL_MS = 300_000
+
+// Checks a running Codex account every few minutes. When its usage is spent, a
+// reset (once every account is out) keeps the run going; otherwise the run stops
+// and moves on like one that hit the usage limit.
+function watchUsage($: EngineInterface, r: Routed, account: CodexAccount, signal: AbortSignal) {
+  const watch = new AbortController()
+  const stop = () => watch.abort()
+  signal.addEventListener('abort', stop, { once: true })
+  let isSpent = false
+  let isStopped = false
+  let timer: { cancel: () => void } | undefined
+  const arm = () => {
+    if (isStopped) return
+    timer = $.clock.after(USAGE_POLL_MS, async () => {
+      if (watch.signal.aborted || isStopped) return
+      rateLimitProbes.delete(account.name)
+      if (await isUsedUp($, account)) {
+        await markExhausted($, account)
+        if (accounts.every(candidate => isExhausted(candidate))) await resetOnce($, r, watch.signal)
+        if (isExhausted(account) && !watch.signal.aborted) {
+          isSpent = true
+          debug($, { ev: 'account.spent', account: account.name })
+          watch.abort()
+          return
+        }
+      }
+      arm()
+    })
+  }
+  arm()
+  return {
+    signal: watch.signal,
+    isSpent: () => isSpent,
+    stop: () => { isStopped = true; timer?.cancel(); signal.removeEventListener('abort', stop) },
+  }
+}
+
 const canAttemptReset = (account: CodexAccount, saved = accountState) => {
   const attempt = saved.get(account.name)?.lastResetAttempt
   return accounts.every(candidate => isExhausted(candidate, saved)) &&
@@ -1025,15 +1181,9 @@ async function chooseAccount($: EngineInterface, r: Routed, preferred: CodexAcco
   if (accountConfigError) throw new Error(accountConfigError)
   const candidates = preferred ? [preferred, ...accounts.filter(account => account !== preferred)] : accounts
   const available = () => candidates.find(account => !isExhausted(account))
-  const account = available()
+  const account = await firstUsable($, candidates)
   if (account) return account
-  if (pendingReset) {
-    await pendingReset
-  } else {
-    const reset = redeemReset($, r, signal)
-    pendingReset = reset
-    try { await reset } finally { pendingReset = undefined }
-  }
+  await resetOnce($, r, signal)
   signal.throwIfAborted()
   return available()
 }
@@ -1077,6 +1227,7 @@ async function* runCodexWithAccounts(
     r.account = originalAccount
     r.threadId = originalThread
     r.profileMissingFor = originalProfileMissingFor
+    rateLimitProbes.delete(account.name)
     await markExhausted($, account)
   }
 }
@@ -1156,7 +1307,9 @@ async function* runFallbacks(
 ): AsyncGenerator<string, HarnessRun, void> {
   const original = { harness: r.harness, model: r.model, account: r.account, threadId: r.threadId, fallback: r.fallback }
   const start = original.harness === 'codex' ? 0 : Math.max(0, fallbackOrder.indexOf(original.harness))
+  // The gateway's local model replaces Copilot's for everyone; writers go to Claude instead.
   const order = [...fallbackOrder.slice(start), ...fallbackOrder.slice(0, start)]
+    .filter(harness => harness !== 'local' || !gatewayUrl && !(nativeFallback && !r.isReadOnly))
   const failures = new Map<FallbackHarness, string>()
   let source = original.harness
   let keepRoute = false
@@ -1268,7 +1421,7 @@ async function* runCodex($: EngineInterface, r: Routed, account: CodexAccount, t
   const input = r.threadId ? text : wrapPrompt(r, text)
   debug($, { ev: 'codex.start', resume: r.threadId, account: r.account, model: modelOf(r), effort, input: clip(input) })
 
-  return yield* runProcess($, r.harness, { argv, cwd: r.cwd, input, env: accountEnv(account) }, signal, (ev, run) => {
+  const onEvent = (ev: any, run: HarnessRun): Progress | void => {
     if (ev.type === 'thread.started' && typeof ev.thread_id === 'string') {
       run.threadId = ev.thread_id
       r.threadId = ev.thread_id
@@ -1298,7 +1451,15 @@ async function* runCodex($: EngineInterface, r: Routed, account: CodexAccount, t
       run.usageLimitEvent = !!run.usageLimitEvent || USAGE_LIMIT.test(JSON.stringify(ev))
       if (ev.error?.message || ev.message) run.errors.push(String(ev.error?.message ?? ev.message))
     }
-  })
+  }
+  const watch = watchUsage($, r, account, signal)
+  try {
+    const run = yield* runProcess($, r.harness, { argv, cwd: r.cwd, input, env: accountEnv(account) }, watch.signal, onEvent)
+    if (watch.isSpent() && !signal.aborted) run.usageLimitEvent = true
+    return run
+  } finally {
+    watch.stop()
+  }
 }
 
 const commandActivity = (command: string) => `running: ${clip(command.replace(/\s+/g, ' '), 120)}`
@@ -1775,6 +1936,19 @@ async function worktreeOf($: EngineInterface, agentId: string): Promise<string |
   return undefined
 }
 
+const nativeGuide = () => [
+  '# Subagents in this session',
+  'Besides the Codex models, `[model: sonnet]` (or another Claude model) runs a subagent in this Claude Code session' +
+    (gatewayUrl ? ', and `[model: local]` runs it on the local model on this PC: free, fast, and more error-prone.' : '.'),
+  `When Codex, Gemini and Copilot are out of usage, code-writing subagents run on ${claudeFallbackModel}` +
+    (gatewayUrl ? ' and read-only ones on the local model.' : '.') + ' Keep code writing on Codex or Claude.',
+  ...(gatewayUrl ? [
+    'Give local subagents small, checkable tasks with complete instructions: the exact files, commands and expected result, ' +
+      'what to leave alone, and every decision already made. They follow a prompt closely but do not fill gaps or guess intent. ' +
+      'Check their work yourself (read the diff, rerun the checks) before you rely on it.',
+  ] : []),
+].join('\n\n')
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
@@ -1840,11 +2014,22 @@ export const register: Register = on => {
         $.ui.invalidate('ui.render')
       }
       const tagged = readRoutingTags(e.prompt)
-      const selected = findTaggedModel(tagged.model)
-      const name = harnessName(selected?.harness)
+      const nativeModel = e.resume ? undefined : findNativeModel(tagged.model)
+      const selected = nativeModel ? undefined : findTaggedModel(tagged.model)
+      const name = nativeModel ? nativeName(nativeModel) : harnessName(selected?.harness)
       const isLabelled = !e.workflow && !e.resume && !e.isTeammate && !e.description.startsWith(`${name} · `)
-      const result = await next(isLabelled ? { ...e, description: `${name} · ${e.description}` } : e)
+      // The Claude Code loop runs a native agent on its prompt without the tags.
+      const spawning = nativeModel ? { ...e, prompt: tagged.text.trimStart() } : e
+      const result = await next(isLabelled ? { ...spawning, description: `${name} · ${e.description}` } : spawning)
       const id = result.agentId ?? e.resume?.agentId
+      if (id && !result.deny && nativeModel) {
+        const route: NativeRoute = { model: nativeModel, effort: tagged.effort }
+        native.set(id, route)
+        await saveNativeReport($, id, route, e.description, e.subagentType, e.cwd ?? await $.session.cwd(), tagged.text.trimStart())
+        debug($, { ev: 'agent.spawn.native', id, model: nativeModel, effort: tagged.effort })
+        return result
+      }
+      if (id && e.resume && (native.has(id) || await restoreNative($, id))) return result
       debug($, {
         ev: 'agent.spawn', id, tool_use_id: e.tool_use_id ?? null, callEffort: agentCallEffort.get(e.tool_use_id), type: e.subagentType,
         workflow: e.workflow, resume: e.resume,
@@ -1904,6 +2089,13 @@ export const register: Register = on => {
     }
   }).catch(($, e, next) => next(e))
 
+  // The orchestrator learns the Claude Code routes and how to brief local agents.
+  on('prompt.compose', async ($, e, next) => {
+    const composed = await next(e)
+    if (!isEnabled || !nativeFallback && !gatewayUrl || !e.tools.includes('Agent')) return composed
+    return { sections: [...composed.sections, { id: 'subagents-on-codex:native-agents', text: nativeGuide(), scope: 'session' as const }] }
+  })
+
   on('turn.start', ($, e, next) => {
     if (e.agentId) {
       turnText.set(e.turnId, e.text)
@@ -1917,6 +2109,8 @@ export const register: Register = on => {
     if (!id && e.effort !== undefined) sessionEffort = String(e.effort)
     if (!id || !isEnabled) return yield* next(e)
     if (!routed.has(id) && inFlight.size) await Promise.all([...inFlight])
+    const nativeRoute = native.get(id) ?? (!routed.has(id) && !notCodex.has(id) && await restoreNative($, id) ? native.get(id) : undefined)
+    if (nativeRoute) return yield* next(nativeStep(e, nativeRoute))
     if (!routed.has(id) && !notCodex.has(id)) {
       // An agent whose state this copy of the mod lost (a reload) has its
       // report, written at spawn. A loop with none was never routed here: the
@@ -2093,6 +2287,15 @@ export const register: Register = on => {
       }
     } catch (error) {
       if (next.signal.aborted) return
+      if (error instanceof AccountsExhausted && nativeFallback && e.index === 0 && !r.isWorkflow) {
+        const route = nativeFallbackRoute(r)
+        routed.delete(id)
+        native.set(id, route)
+        await saveNativeReport($, id, route, r.description, r.agentType, r.cwd, r.prompt, error.message)
+        debug($, { ev: 'native.fallback', id, model: route.model, why: clip(error.message) })
+        $.ui.invalidate('ui.render')
+        return yield* next(nativeStep(e, route))
+      }
       const why = error instanceof Error ? error.message : String(error)
       const answer = error instanceof AccountsExhausted || accountConfigError === why ? `Codex subagent failed: ${why}`
         : r.harness === 'copilot' ? `Copilot subagent failed: ${why}\nInstall GitHub Copilot CLI or set CODEX_SUBAGENTS_COPILOT_BIN to its executable.`

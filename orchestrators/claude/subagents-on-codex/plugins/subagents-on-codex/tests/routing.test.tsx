@@ -44,6 +44,8 @@ function fixture($: Engine, on: On) {
   let agentId = 'agent-1'
   let closed = 0
   let fallthrough = 0
+  const engineSteps: { model: string; effort?: unknown }[] = []
+  let gatewayUp = false
   let outputs = ['done']
   let copilotEvents: object[] | ((request: ProcessSpawnRequest) => object[] | undefined) | undefined
   let geminiEvents: object[] | undefined
@@ -134,8 +136,13 @@ function fixture($: Engine, on: On) {
   })
   on('turn.step', async function* (_, e) {
     fallthrough++
+    engineSteps.push({ model: e.model, effort: e.effort })
     return { turnId: e.turnId, index: e.index, answer: 'CLAUDE', toolUses: [], stopReason: 'end_turn', usage: null }
   })
+  on('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'engine prompt', scope: 'shared' as const }] }))
+  on('http.fetch', (_, e, next) => e.url === 'http://127.0.0.1:8796/gateway/health'
+    ? { value: { status: gatewayUp ? 200 : 502, ok: gatewayUp, headers: {}, text: gatewayUp ? '{"ok": true}' : '' } }
+    : next(e))
   on('process.run', (_, e) => {
     if (e.argv.slice(1).join(' ') === 'features list') {
       featureCalls.push(e.argv[0] ?? '')
@@ -307,6 +314,8 @@ function fixture($: Engine, on: On) {
     set beforeRead(v: ((path: string) => Promise<void>) | undefined) { beforeRead = v },
     get closed() { return closed },
     get fallthrough() { return fallthrough },
+    engineSteps,
+    set gatewayUp(v: boolean) { gatewayUp = v },
     cleanup() { files.clear(); dirs.clear(); messages.clear() },
   }
 }
@@ -519,12 +528,32 @@ const testAccounts = (f: Fixture) => {
   }
 }
 const readLimits = 'account/rateLimits/read'
+const composeFor = (tools: string[]) => ({ model: 'claude', promptModel: 'claude', surfaces: [], tools, outputStyle: null, traits: [] })
 const consumeReset = 'account/rateLimitResetCredit/consume'
 const usageFailure = { event: { type: 'turn.failed', error: { code: 'usage_limit_reached' } } }
 const limits = (at: number, availableCount: number) => ({
   rateLimits: { primary: { usedPercent: 100, resetsAt: at } },
   rateLimitResetCredits: { availableCount },
 })
+// Usage as the app-server reports it: spent for a home once its run hit the
+// limit, fresh again after a reset of that home.
+const usage = (at: number, availableCount: number) => {
+  const spent = new Set<string>()
+  return {
+    spent,
+    handler: (home: string, method: string) => {
+      if (method === consumeReset) {
+        spent.delete(home)
+        return { outcome: 'reset' }
+      }
+      return spent.has(home) ? limits(at, availableCount) : { rateLimitResetCredits: { availableCount } }
+    },
+    fail: (request: ProcessSpawnRequest, failure: { event?: object; stderr?: string } | undefined) => {
+      if (failure && request.env?.CODEX_HOME) spent.add(request.env.CODEX_HOME)
+      return failure
+    },
+  }
+}
 
 check('failover checks the new account for the selected profile and restores a standard thread there', async ($, f) => {
   const { main, second, vars, statePath } = testAccounts(f)
@@ -563,8 +592,9 @@ check('a new agent retries the same task on Second after default ProfileStore Ma
   f.put(main + '/config.toml', 'model = "gpt-6.2-sol"\nmodel_reasoning_effort = "high"')
   f.put(second + '/config.toml', 'model = "gpt-6.2-sol"\nmodel_reasoning_effort = "high"')
   const resetsAt = Math.floor(Date.now() / 1000) + 3600
-  f.rpcHandler = () => limits(resetsAt, 0)
-  f.codexFailure = request => request.env?.CODEX_HOME === main ? usageFailure : undefined
+  const reported = usage(resetsAt, 0)
+  f.rpcHandler = reported.handler
+  f.codexFailure = request => reported.fail(request, request.env?.CODEX_HOME === main ? usageFailure : undefined)
   await f.start({ LOCALAPPDATA: local, CODEX_SUBAGENTS_SANDBOX: 'full-access', CODEX_SUBAGENTS_DEBUG: '1' })
   await f.spawn({ prompt: 'first task' })
   const result = await f.step()
@@ -574,7 +604,7 @@ check('a new agent retries the same task on Second after default ProfileStore Ma
   expect(f.report()).toContain('- Account: Second')
   expect(f.report()).toContain('- Codex thread: ' + secondThread)
   expect(await rowLabel($, 'call-1', 'desktop')).toBe('Codex Second · gpt-6.2-sol · high · full access')
-  expect(f.rpcCalls).toEqual([{ home: main, method: readLimits, params: null }])
+  expect(f.rpcCalls.map(call => call.home)).toEqual([main, main, second])
   expect(f.appServerOpen).toBe(false)
   const { statePath } = testAccounts(f)
   expect(JSON.parse(f.files.get(statePath)!).Main.exhaustedUntil).toBe(resetsAt * 1000)
@@ -642,17 +672,20 @@ check('a workflow correction moves on a usage failure and a later nudge resumes 
 check('reset redemption is guarded at Main even with credits and an explicit allowlist entry', async (_, f) => {
   const { main, second, vars, statePath } = testAccounts(f)
   const resetsAt = Math.floor(Date.now() / 1000) + 3600
-  f.rpcHandler = (_, method) => method === consumeReset ? { outcome: 'reset' } : limits(resetsAt, 2)
-  f.codexFailure = request => request.env?.CODEX_HOME === main || !f.rpcCalls.some(call => call.method === consumeReset)
-    ? usageFailure : undefined
+  const reported = usage(resetsAt, 2)
+  f.rpcHandler = reported.handler
+  f.codexFailure = request => reported.fail(request,
+    request.env?.CODEX_HOME === main || !f.rpcCalls.some(call => call.method === consumeReset) ? usageFailure : undefined)
   await f.start({ ...vars, CODEX_SUBAGENTS_RESET_ACCOUNTS: 'Main, Second', CODEX_SUBAGENTS_DEBUG: '1' })
   await f.spawn()
   const result = await f.step()
   expect(f.input(result.chunks).message).toContain('done')
   expect(f.calls.map(call => call.env?.CODEX_HOME)).toEqual([main, second, second])
   expect(f.calls.map(call => call.input)).toEqual([f.calls[0]!.input, f.calls[0]!.input, f.calls[0]!.input])
-  expect(f.rpcCalls.map(call => [call.home, call.method])).toEqual([[main, readLimits], [second, readLimits], [second, consumeReset]])
-  const params = f.rpcCalls[2]!.params as { idempotencyKey: string }
+  expect(f.rpcCalls.map(call => [call.home, call.method])).toEqual([
+    [main, readLimits], [main, readLimits], [second, readLimits], [second, readLimits], [second, consumeReset],
+  ])
+  const params = f.rpcCalls[4]!.params as { idempotencyKey: string }
   expect(Object.keys(params)).toEqual(['idempotencyKey'])
   expect(params.idempotencyKey).toMatch(/^[0-9a-f-]{36}$/)
   expect(f.report()).toContain('- Usage resets: Second (reset)')
@@ -668,20 +701,22 @@ check('reset redemption is guarded at Main even with credits and an explicit all
 check('no credits produces an explicit failure and expired exhaustion makes Main available', async (_, f) => {
   const { main, second, vars, statePath } = testAccounts(f)
   const reset = Math.floor(Date.now() / 1000) + 3600
-  f.rpcHandler = () => limits(reset, 0)
-  f.codexFailure = request => request.env?.CODEX_HOME === main
+  const reported = usage(reset, 0)
+  f.rpcHandler = reported.handler
+  f.codexFailure = request => reported.fail(request, request.env?.CODEX_HOME === main
     ? { stderr: "You've reached your usage limit." }
-    : usageFailure
+    : usageFailure)
   await f.start({ ...vars, CODEX_SUBAGENTS_FALLBACK: '' })
   await f.spawn()
   const result = await f.step()
   const until = new Date(reset * 1000).toISOString()
   expect(f.input(result.chunks).message).toBe('Codex subagent failed: Codex usage is exhausted on Main (until ' +
     until + ') and Second (until ' + until + '); no reset available.')
-  expect(f.rpcCalls.map(call => [call.home, call.method])).toEqual([[main, readLimits], [second, readLimits]])
+  expect(f.rpcCalls.map(call => call.home)).toEqual([main, main, second, second])
   expect(f.fallthrough).toBe(0)
 
   const saved = JSON.parse(f.files.get(statePath)!)
+  reported.spent.delete(main)
   saved.Main.exhaustedUntil = Date.now() - 1
   f.put(statePath, JSON.stringify(saved))
   f.codexFailure = undefined
@@ -722,8 +757,9 @@ check('Codex exhaustion uses Antigravity stdin, the Neon effort mapping and full
   const { main, second, vars } = testAccounts(f)
   for (const home of [main, second]) f.put(home + '/research.config.toml', '')
   const local = f.root + '/Local'
-  f.codexFailure = () => usageFailure
-  f.rpcHandler = () => limits(Math.floor(Date.now() / 1000) + 3600, 0)
+  const reported = usage(Math.floor(Date.now() / 1000) + 3600, 0)
+  f.codexFailure = request => reported.fail(request, usageFailure)
+  f.rpcHandler = reported.handler
   await f.start({ ...vars, OS: 'Windows_NT', LOCALAPPDATA: local })
   const task = 'a'.repeat(35_000)
   await f.spawn({ prompt: '[effort: max] [profile: research]\n' + task })
@@ -882,9 +918,75 @@ check('Gemini workflow schema corrections and engine nudges resume the same conv
   } finally { await ui.unmount() }
 })
 
+check('Claude and local model tags run the agent in the Claude Code loop, also after a reload', async ($, f) => {
+  f.gatewayUp = true
+  await f.start({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:8796' })
+  await f.spawn({ prompt: '[model: sonnet] [effort: high]\nwrite the parser' })
+  expect(f.spawns.at(-1)!.prompt).toBe('write the parser')
+  expect(f.spawns.at(-1)!.description).toBe('Claude · test task')
+  await f.step()
+  await f.spawn({ prompt: '[model: local]\nlist the files' }, 'agent-2')
+  expect(f.spawns.at(-1)!.description).toBe('Local · test task')
+  await f.step(0, 'agent-2')
+  expect(f.engineSteps).toEqual([{ model: 'sonnet', effort: 'high' }, { model: 'local', effort: undefined }])
+  expect(f.calls).toEqual([])
+  expect(f.report('agent-2')).toContain('- Harness: native\n- Model: local\n')
+
+  await f.start({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:8796' })
+  await f.step(1, 'agent-1')
+  expect(f.engineSteps.at(-1)).toEqual({ model: 'sonnet', effort: 'high' })
+})
+
+check('without the gateway a local tag stays on Copilot and no local guide is composed', async ($, f) => {
+  f.put(f.root + '/.copilot/providers.json', providersJson(qwen))
+  await f.start({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:8796' })
+  await f.spawn({ prompt: '[model: local]\nlist the files' })
+  expect(f.spawns.at(-1)!.description).toBe('Copilot · test task')
+  const guide = (await $.prompt.compose(composeFor(['Agent', 'Bash']))).sections.find(s => s.id === 'subagents-on-codex:native-agents')
+  expect(guide?.text).toContain('[model: sonnet]')
+  expect(guide?.text).not.toContain('[model: local]')
+  f.gatewayUp = true
+  await f.start({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:8796' })
+  const local = (await $.prompt.compose(composeFor(['Agent']))).sections.find(s => s.id === 'subagents-on-codex:native-agents')
+  expect(local?.text).toContain('Check their work yourself')
+  const sub = (await $.prompt.compose(composeFor(['Bash']))).sections.map(s => s.id)
+  expect(sub).not.toContain('subagents-on-codex:native-agents')
+})
+
+check('past every fallback, writers run on Sonnet and readers on the local model in the Claude Code loop', async ($, f) => {
+  f.gatewayUp = true
+  const { statePath } = await startExhausted(f, { ANTHROPIC_BASE_URL: 'http://127.0.0.1:8796' }, {
+    'fallback=antigravity': { exhaustedUntil: Date.now() + 60_000 },
+    'fallback=copilot': { exhaustedUntil: Date.now() + 60_000 },
+  })
+  await f.spawn({ prompt: 'fix the bug' })
+  await f.step()
+  await f.spawn({ prompt: 'find the callers', subagentType: 'Explore' }, 'reader')
+  await f.step(0, 'reader')
+  expect(f.engineSteps.map(s => s.model)).toEqual(['claude-sonnet-5-5', 'local'])
+  expect(f.calls).toEqual([])
+  expect(f.report()).toContain('- Harness: native\n- Model: claude-sonnet-5-5\n')
+  expect(f.report()).toContain('- Fallback: Codex usage is exhausted on Main')
+  await f.step(1)
+  expect(f.engineSteps.at(-1)!.model).toBe('claude-sonnet-5-5')
+  expect(JSON.parse(f.files.get(statePath)!)['fallback=local']).toBeUndefined()
+})
+
+check('an account whose usage is spent is skipped before Codex runs on it', async (_, f) => {
+  const { main, second, vars, statePath } = testAccounts(f)
+  const resetsAt = Math.floor(Date.now() / 1000) + 3600
+  f.rpcHandler = home => home === main ? limits(resetsAt, 0) : {}
+  await f.start(vars)
+  await f.spawn()
+  await f.step()
+  expect(f.calls.map(call => call.env?.CODEX_HOME)).toEqual([second])
+  expect(f.rpcCalls.map(call => call.home)).toEqual([main, second])
+  expect(JSON.parse(f.files.get(statePath)!).Main.exhaustedUntil).toBe(resetsAt * 1000)
+})
+
 check('all exhausted harnesses are reported with their availability', async (_, f) => {
   const until = Date.now() + 60_000
-  await startExhausted(f, {}, {
+  await startExhausted(f, { CODEX_SUBAGENTS_FALLBACK: 'antigravity,copilot,local' }, {
     'fallback=antigravity': { exhaustedUntil: until },
     'fallback=copilot': { exhaustedUntil: until + 1000 },
     'fallback=local': { exhaustedUntil: until + 2000 },
@@ -920,7 +1022,7 @@ check('other 429 errors do not exhaust the account or switch homes', async (_, f
   expect(f.input(result.chunks).message).toContain('429 Too Many Requests')
   expect(f.calls.map(call => call.env?.CODEX_HOME)).toEqual([main])
   expect(f.files.has(statePath)).toBe(false)
-  expect(f.rpcCalls).toEqual([])
+  expect(f.rpcCalls).toEqual([{ home: main, method: readLimits, params: null }])
 })
 
 check('Claude session variables and Anthropic keys are blank in the Codex process', async (_, f) => {

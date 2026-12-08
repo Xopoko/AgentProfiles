@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.15.0 — 2026-12-08
+
+- Skip a Codex account whose usage window is full before starting on it, and check a running account every five minutes. Codex keeps going on paid credits without a usage-limit error, so a spent account used to drain credits. When every account is spent, a reset credit keeps the run going; otherwise the run moves on.
+- Run subagents in the Claude Code loop: `[model: sonnet]` and other Claude models, and `[model: local]` or `[model: qwen4]` on the limit gateway's local model when `ANTHROPIC_BASE_URL` points at it. The routing survives reloads through a short report.
+- Add the `claude` fallback after the CLI fallbacks, on by default: code-writing agents run on `CODEX_SUBAGENTS_CLAUDE_MODEL` (Sonnet 5.5), read-only agents on the gateway's local model. Add a system prompt section telling the orchestrator how to brief and check local agents.
+
 ## 0.14.1 — 2026-12-08
 
 - Keep running agents alive across a hot reload of the mod. The minute heartbeat now re-arms `clock.after` instead of `clock.every`, which stops at a reload while the old run goes on, so the engine used to cut every running agent off ten minutes after a plugin install or update. Harness output also streams a progress line at least once a minute (`CODEX_SUBAGENTS_PROGRESS_MS`), so an active run stays alive even without ticks.
