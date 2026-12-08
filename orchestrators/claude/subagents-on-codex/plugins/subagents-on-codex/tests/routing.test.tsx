@@ -45,6 +45,10 @@ function fixture($: Engine, on: On) {
   let closed = 0
   let fallthrough = 0
   const engineSteps: { model: string; effort?: unknown }[] = []
+  // Models whose engine step the API refuses, and those whose probe says the usage is spent.
+  const refusedModels = new Set<string>()
+  const spentModels = new Set<string>()
+  const probes: string[] = []
   let gatewayUp = false
   let outputs = ['done']
   let copilotEvents: object[] | ((request: ProcessSpawnRequest) => object[] | undefined) | undefined
@@ -137,7 +141,18 @@ function fixture($: Engine, on: On) {
   on('turn.step', async function* (_, e) {
     fallthrough++
     engineSteps.push({ model: e.model, effort: e.effort })
+    // The engine's own error chunk cannot be made up here: a refused step ends empty.
+    if (refusedModels.has(e.model)) {
+      return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: null, usage: null }
+    }
     return { turnId: e.turnId, index: e.index, answer: 'CLAUDE', toolUses: [], stopReason: 'end_turn', usage: null }
+  })
+  on('model.complete', (_, e) => {
+    probes.push(e.model)
+    const usage = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+    return { value: spentModels.has(e.model)
+      ? { isAnswered: false as const, reason: 'api-error' as const, status: 429, error: 'rate_limit' as const, usage }
+      : { isAnswered: true as const, text: '.', usage, model: e.model } }
   })
   on('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'engine prompt', scope: 'shared' as const }] }))
   on('http.fetch', (_, e, next) => e.url === 'http://127.0.0.1:8796/gateway/health'
@@ -280,6 +295,16 @@ function fixture($: Engine, on: On) {
       chunks.push(part.value)
     }
   }
+  // A step of the Claude Code loop on a given model: the main loop's, or an agent's.
+  const modelStep = async (model: string, id?: string) => {
+    const stream = $.turn.step({ turnId: 'turn-main', index: 0, model, messageCount: 1, agentId: id })
+    const chunks: TurnStepChunk[] = []
+    while (true) {
+      const part = await stream.next()
+      if (part.done) return { chunks, result: part.value }
+      chunks.push(part.value)
+    }
+  }
   const outcome = async (chunks: TurnStepChunk[], error = '') => {
     const tool = chunks.find(c => c.kind === 'tool')
     if (tool?.kind !== 'tool') throw new Error('Expected a delivery tool')
@@ -292,7 +317,7 @@ function fixture($: Engine, on: On) {
   const input = (chunks: TurnStepChunk[]) => JSON.parse(chunks.filter(c => c.kind === 'input').map(c => c.json).join('')) as Record<string, unknown>
   return {
     root, files, dirs, calls, spawns, toasts, messages, agents, readErrors, clock, put, start, spawn, step, outcome, input,
-    featureCalls, rpcCalls, supportCalls,
+    featureCalls, rpcCalls, supportCalls, modelStep, refusedModels, spentModels, probes,
     get appServerOpen() { return rpcChild !== undefined },
     set featureList(v: string | null) { featureList = v },
     set codexFailure(v: typeof codexFailure) { codexFailure = v },
@@ -982,6 +1007,55 @@ check('an account whose usage is spent is skipped before Codex runs on it', asyn
   expect(f.calls.map(call => call.env?.CODEX_HOME)).toEqual([second])
   expect(f.rpcCalls.map(call => call.home)).toEqual([main, second])
   expect(JSON.parse(f.files.get(statePath)!).Main.exhaustedUntil).toBe(resetsAt * 1000)
+})
+
+check('a Claude model whose usage is spent hands the step to the next model, and later steps skip it', async (_, f) => {
+  await f.start()
+  const limits = `${f.root}/.claude/codex-subagents/claude-limits.json`
+  f.refusedModels.add('claude-fable-5-2')
+  f.spentModels.add('claude-fable-5-2')
+  const moved = await f.modelStep('claude-fable-5-2')
+  expect(moved.result.answer).toBe('CLAUDE')
+  expect(moved.chunks).toEqual([])
+  expect(f.engineSteps.map(s => s.model)).toEqual(['claude-fable-5-2', 'claude-opus-5-5'])
+  expect(f.toasts).toContain('Fable 5.2 usage is spent: going on with Opus 5.5.')
+  expect(Object.keys(JSON.parse(f.files.get(limits) ?? '{}'))).toEqual(['claude-fable-5-2'])
+
+  // An agent's step, too, goes straight to the next model without asking the spent one again.
+  await f.modelStep('fable', 'engine-fork')
+  expect(f.engineSteps.map(s => s.model).slice(2)).toEqual(['claude-opus-5-5'])
+  expect(f.probes).toEqual(['claude-fable-5-2'])
+
+  // A failure other than a usage limit reaches the loop as it came.
+  f.refusedModels.add('claude-opus-5-5')
+  const failed = await f.modelStep('claude-opus-5-5')
+  expect(failed.result.stopReason).toBeNull()
+  expect(f.engineSteps.map(s => s.model).slice(3)).toEqual(['claude-opus-5-5'])
+  expect(f.probes).toEqual(['claude-fable-5-2', 'claude-opus-5-5'])
+})
+
+check('spent Claude models come from the shared file until their recheck, and the chain can be turned off', async (_, f) => {
+  f.put(`${f.root}/.claude/codex-subagents/claude-limits.json`,
+    JSON.stringify({ 'claude-fable-5-2': Date.now() + 600_000, 'claude-opus-5-5': Date.now() - 1 }))
+  await f.start()
+  await f.modelStep('claude-fable-5-2[1m]')
+  expect(f.engineSteps.map(s => s.model)).toEqual(['claude-opus-5-5[1m]'])
+
+  // With every model spent, each move is announced and the last refusal reaches the loop.
+  for (const model of ['claude-opus-5-5', 'claude-sonnet-5-5']) {
+    f.refusedModels.add(model)
+    f.spentModels.add(model)
+  }
+  const spent = await f.modelStep('claude-opus-5-5')
+  expect(spent.result.stopReason).toBeNull()
+  expect(f.engineSteps.map(s => s.model).slice(1)).toEqual(['claude-opus-5-5', 'claude-sonnet-5-5'])
+  expect(f.toasts).toContain('Opus 5.5 usage is spent: going on with Sonnet 5.5.')
+
+  await f.start({ CODEX_SUBAGENTS_CLAUDE_CHAIN: 'off' })
+  const probes = f.probes.length
+  const off = await f.modelStep('claude-sonnet-5-5')
+  expect(off.result.stopReason).toBeNull()
+  expect(f.probes).toHaveLength(probes)
 })
 
 check('all exhausted harnesses are reported with their availability', async (_, f) => {

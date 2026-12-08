@@ -1,4 +1,4 @@
-import type { Child, Register, EngineInterface, ProcessSpawnRequest, TurnStepChunk } from 'claude-code'
+import type { Child, Register, EngineInterface, ProcessSpawnRequest, StreamNext, TurnStepChunk, TurnStepResult } from 'claude-code'
 
 // subagents-on-codex: every subagent the engine spawns (Agent tool, teammates,
 // Dynamic Workflow agent() calls) gets its model requests answered by the
@@ -26,6 +26,13 @@ const LOCAL_MODEL_TAGS = new Set(['local', 'qwen4'])
 // What the limit gateway (orchestrators/claude/limit-gateway) serves locally.
 const GATEWAY_LOCAL_MODEL = 'local'
 const DEFAULT_CLAUDE_MODEL = 'claude-sonnet-5-5'
+// Claude models in the order a loop moves along when the subscription's usage for
+// one runs out; CODEX_SUBAGENTS_CLAUDE_CHAIN replaces it, `off` turns it off.
+const DEFAULT_CLAUDE_CHAIN = ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5']
+// A spent model is tried again after this long: the probe that finds it still
+// spent costs one refused request.
+const CLAUDE_LIMIT_RECHECK_MS = 30 * 60_000
+const CLAUDE_LIMITS_CACHE_MS = 30_000
 
 type RoutingOverrides = {
   harness?: Harness
@@ -86,6 +93,11 @@ let gatewayUrl: string | undefined
 type NativeRoute = { model: string; effort?: string }
 // Agents the Claude Code loop runs, with the model each of their steps goes to.
 const native = new Map<string, NativeRoute>()
+let claudeChain: string[] = DEFAULT_CLAUDE_CHAIN
+// Spent Claude models and when to try each again, shared by sessions through a file.
+let claudeLimitsPath: string | undefined
+let claudeLimits = new Map<string, number>()
+let claudeLimitsReadAt = 0
 let localAppData: string | undefined
 let isWindows = false
 let localQueue: Promise<void> | undefined
@@ -544,6 +556,115 @@ const nativeStep = <T extends { model: string; effort?: unknown }>(e: T, route: 
   const effort = route.effort === 'ultra' ? 'max' : route.effort
   return route.model !== GATEWAY_LOCAL_MODEL && effort && NATIVE_EFFORTS.includes(effort)
     ? { ...e, model: route.model, effort } : { ...e, model: route.model }
+}
+
+type StepNext = StreamNext<'turn.step'>
+type StepInput = Parameters<StepNext>[0]
+
+// The id a chain entry is matched by: lower case, without a context suffix like [1m].
+const claudeBase = (model: string) => model.trim().toLowerCase().replace(/\[[^\]]*\]$/, '')
+const isClaudeModel = (model: string) => CLAUDE_MODEL_TAG.test(claudeBase(model))
+// An alias (`opus`) names the chain entry of its family.
+const chainEntry = (model: string) => {
+  const base = claudeBase(model)
+  return claudeChain.find(entry => entry === base || entry.includes(`-${base}-`) || entry.endsWith(`-${base}`))
+}
+// The key a model's limit is kept under: its chain entry, so an alias and the full id share it.
+const limitKey = (model: string) => chainEntry(model) ?? claudeBase(model)
+const claudeName = (model: string) => {
+  const match = /^claude-([a-z]+)-(\d+)-(\d+)/.exec(claudeBase(model))
+  return match ? `${match[1][0].toUpperCase()}${match[1].slice(1)} ${match[2]}.${match[3]}` : model
+}
+
+const parseClaudeChain = (value: string | undefined) => {
+  if (value === undefined) return DEFAULT_CLAUDE_CHAIN
+  const entries = value.split(',').map(claudeBase).filter(Boolean)
+  return entries.length === 1 && entries[0] === 'off' ? [] : [...new Set(entries)]
+}
+
+async function refreshClaudeLimits($: EngineInterface) {
+  const now = Date.now()
+  if (!claudeLimitsPath || now - claudeLimitsReadAt < CLAUDE_LIMITS_CACHE_MS) return
+  claudeLimitsReadAt = now
+  try {
+    const data = JSON.parse(await $.fs.read(claudeLimitsPath)) as Record<string, unknown>
+    claudeLimits = new Map(Object.entries(data).flatMap(([model, until]) =>
+      typeof until === 'number' && until > now && until <= 8.64e15 ? [[model, until]] : []))
+  } catch {
+    // No file yet, or one being written: keep what this session knows.
+  }
+}
+
+async function markClaudeLimit($: EngineInterface, model: string) {
+  claudeLimitsReadAt = 0
+  await refreshClaudeLimits($)
+  const now = Date.now()
+  claudeLimits.set(limitKey(model), now + CLAUDE_LIMIT_RECHECK_MS)
+  for (const [name, until] of claudeLimits) if (until <= now) claudeLimits.delete(name)
+  if (!claudeLimitsPath) return
+  try {
+    await $.fs.write(claudeLimitsPath, JSON.stringify(Object.fromEntries(claudeLimits), null, 2) + '\n')
+  } catch (error) {
+    debug($, { ev: 'claude.limits.writeFailed', error: clip(String(error)) })
+  }
+}
+
+const isClaudeSpent = (model: string) => (claudeLimits.get(limitKey(model)) ?? 0) > Date.now()
+
+// The models a step tries in turn: the one it names unless spent, then the rest of
+// the chain that is not. With every one spent it tries its own: a limit may be over.
+const claudeCandidates = (model: string) => {
+  const own = chainEntry(model)
+  const suffix = /\[[^\]]*\]$/.exec(model.trim())?.[0] ?? ''
+  const others = claudeChain.filter(entry => entry !== own && !isClaudeSpent(entry)).map(entry => entry + suffix)
+  const models = isClaudeSpent(model) ? others : [model, ...others]
+  return models.length ? models : [model]
+}
+
+// The engine ends a step the subscription refused with no stop reason, no usage
+// and only its own error chunk, the same as any request that failed. A one-token
+// completion on the same model tells a usage limit (429) from the rest.
+async function isClaudeLimit($: EngineInterface, model: string) {
+  const probe = await $.model.complete({ model, prompt: '.', maxTokens: 1, effort: 'low' }).catch(() => undefined)
+  return !!probe && !probe.isAnswered && probe.reason === 'api-error' && probe.status === 429
+}
+
+// Runs a step in the Claude Code loop and moves along the Claude chain when the
+// subscription's usage for the model is spent. The refused attempt's error chunk
+// is held back, so the loop goes on as if the next model had answered.
+async function* claudeStep($: EngineInterface, e: StepInput, next: StepNext): AsyncGenerator<TurnStepChunk, TurnStepResult> {
+  if (!claudeChain.length || !isClaudeModel(e.model)) return yield* next(e)
+  await refreshClaudeLimits($)
+  const models = claudeCandidates(e.model)
+  for (let index = 0; ; index++) {
+    const model = models[index]
+    const run = next(model === e.model ? e : { ...e, model })
+    const held: TurnStepChunk[] = []
+    let isStreaming = false
+    let result: TurnStepResult
+    while (true) {
+      const step = await run.next()
+      if (step.done) {
+        result = step.value
+        break
+      }
+      if (isStreaming) yield step.value
+      else if (step.value.kind === 'engine') held.push(step.value)
+      else {
+        isStreaming = true
+        for (const chunk of held) yield chunk
+        yield step.value
+      }
+    }
+    const isRefused = !isStreaming && result.stopReason === null && !result.usage && !result.answer && !result.toolUses.length
+    if (!isRefused || index === models.length - 1 || next.signal.aborted || !await isClaudeLimit($, model)) {
+      if (!isStreaming) for (const chunk of held) yield chunk
+      return result
+    }
+    await markClaudeLimit($, model)
+    debug($, { ev: 'claude.limit', agentId: e.agentId, model, next: models[index + 1] })
+    $.ui.toast(`${claudeName(model)} usage is spent: ${e.agentId ? 'this agent goes on' : 'going on'} with ${claudeName(models[index + 1])}.`)
+  }
 }
 
 // A native agent's report: enough to send its steps to the same model after a reload.
@@ -1953,6 +2074,7 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     isEnabled = (await $.env.get('CODEX_SUBAGENTS')) !== 'off'
+    claudeChain = parseClaudeChain(await $.env.get('CODEX_SUBAGENTS_CLAUDE_CHAIN'))
     const debugOn = await $.env.get('CODEX_SUBAGENTS_DEBUG')
     const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
     sessionCwd = started.cwd
@@ -1965,6 +2087,8 @@ export const register: Register = on => {
     progressGapMs = Number.isFinite(gap) && gap >= 0 ? gap : HEARTBEAT_MS
     debugPath = debugOn === '1' && home ? `${home}/.claude/codex-subagents-debug.jsonl` : undefined
     reportDir = home ? `${home}/.claude/codex-subagents/reports` : undefined
+    claudeLimitsPath = home ? `${home}/.claude/codex-subagents/claude-limits.json` : undefined
+    claudeLimitsReadAt = 0
     tasksDir = home ? `${home}/.claude/codex-subagents/tasks` : undefined
     codexBin = await resolveCodex($)
     copilotBin = await resolveCopilot($)
@@ -2107,10 +2231,10 @@ export const register: Register = on => {
   on('turn.step', async function* ($, e, next) {
     const id = e.agentId
     if (!id && e.effort !== undefined) sessionEffort = String(e.effort)
-    if (!id || !isEnabled) return yield* next(e)
+    if (!id || !isEnabled) return yield* claudeStep($, e, next)
     if (!routed.has(id) && inFlight.size) await Promise.all([...inFlight])
     const nativeRoute = native.get(id) ?? (!routed.has(id) && !notCodex.has(id) && await restoreNative($, id) ? native.get(id) : undefined)
-    if (nativeRoute) return yield* next(nativeStep(e, nativeRoute))
+    if (nativeRoute) return yield* claudeStep($, nativeStep(e, nativeRoute), next)
     if (!routed.has(id) && !notCodex.has(id)) {
       // An agent whose state this copy of the mod lost (a reload) has its
       // report, written at spawn. A loop with none was never routed here: the
@@ -2132,7 +2256,7 @@ export const register: Register = on => {
     const r = routed.get(id)
     if (!r) {
       debug($, { ev: 'turn.step.passthrough', agentId: id, index: e.index })
-      return yield* next(e)
+      return yield* claudeStep($, e, next)
     }
     debug($, { ev: 'turn.step', agentId: id, index: e.index, turnId: e.turnId, effort: e.effort, sessionEffort, pending: r.pending })
 
@@ -2294,7 +2418,7 @@ export const register: Register = on => {
         await saveNativeReport($, id, route, r.description, r.agentType, r.cwd, r.prompt, error.message)
         debug($, { ev: 'native.fallback', id, model: route.model, why: clip(error.message) })
         $.ui.invalidate('ui.render')
-        return yield* next(nativeStep(e, route))
+        return yield* claudeStep($, nativeStep(e, route), next)
       }
       const why = error instanceof Error ? error.message : String(error)
       const answer = error instanceof AccountsExhausted || accountConfigError === why ? `Codex subagent failed: ${why}`

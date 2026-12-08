@@ -73,6 +73,12 @@ A follow-up, schema correction or engine nudge resumes the existing session whil
 
 While the `claude` fallback or the gateway is on, the orchestrator's system prompt gets a short section on these routes. It tells the orchestrator to give local agents small, checkable tasks with complete instructions and to check their work itself.
 
+## Claude usage limits
+
+Every step the Claude Code loop runs on a Claude model goes through the mod: the main session's, a native agent's and one of the engine's own agents. When the subscription refuses a step because the usage for that model is spent (Fable's limit, for one), the mod sends the same step to the next model of `CODEX_SUBAGENTS_CLAUDE_CHAIN` (Fable 5.2, Opus 5.5, Sonnet 5.5 by default). The refusal message stays hidden and the turn goes on; a toast names the switch. The engine reports any failed request the same way, so a one-token request to the same model checks that it is a usage limit (429) before the switch. Any other failure reaches the loop unchanged.
+
+The spent model is saved in `~/.claude/codex-subagents/claude-limits.json`, so every session skips it for 30 minutes and then tries it again. When every model of the chain is spent, as with the five-hour limit, the step tries its own model and the refusal comes through. The Claude desktop app keeps its sessions on Anthropic's API, so the limit gateway's local model is out of reach for them; a terminal `claude` session on the gateway gets it.
+
 ## Sandbox modes
 
 Set `CODEX_SUBAGENTS_SANDBOX` before starting the Claude session:
@@ -220,6 +226,7 @@ Before an Agent call spawns an agent, its row estimates model, effort and sandbo
 | `CODEX_SUBAGENTS_BIN` | Path to the Codex executable. On Windows, the plugin can find the native `codex.exe` shipped by npm. |
 | `CODEX_SUBAGENTS_FALLBACK` | Ordered fallback list. Defaults to `antigravity,copilot,local,claude`. An empty value disables fallback. |
 | `CODEX_SUBAGENTS_CLAUDE_MODEL` | Claude model for code-writing agents past the CLI fallbacks. Defaults to `claude-sonnet-5-5`. |
+| `CODEX_SUBAGENTS_CLAUDE_CHAIN` | Comma-separated Claude models a step moves along when the usage for its model is spent. Defaults to `claude-fable-5-2,claude-opus-5-5,claude-sonnet-5-5`. `off` turns the switch off. Works with `CODEX_SUBAGENTS=off` too. |
 | `ANTHROPIC_BASE_URL` | When it points at a running limit gateway on localhost, `[model: local]` and the read-only fallback use the gateway's local model. |
 | `CODEX_SUBAGENTS_COPILOT_MODEL` | Subscription model for the Copilot fallback. Defaults to `auto`. |
 | `CODEX_SUBAGENTS_COPILOT_BIN` | Path to the GitHub Copilot CLI executable. On Windows, the plugin selects the native `copilot.exe` from `where.exe copilot`. |

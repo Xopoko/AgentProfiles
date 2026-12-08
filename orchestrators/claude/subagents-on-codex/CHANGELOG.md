@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.16.0 — 2026-12-08
+
+- Keep the main session and Claude agents going when the subscription's usage for their model is spent: the step moves to the next model of `CODEX_SUBAGENTS_CLAUDE_CHAIN` (Fable 5.2, Opus 5.5, Sonnet 5.5), with the refusal hidden and a toast naming the switch. A one-token probe tells a usage limit from other failures. Spent models are shared by sessions through `~/.claude/codex-subagents/claude-limits.json` and tried again after 30 minutes. This works in the Claude desktop app, which keeps its sessions off a custom `ANTHROPIC_BASE_URL`.
+
 ## 0.15.0 — 2026-12-08
 
 - Skip a Codex account whose usage window is full before starting on it, and check a running account every five minutes. Codex keeps going on paid credits without a usage-limit error, so a spent account used to drain credits. When every account is spent, a reset credit keeps the run going; otherwise the run moves on.
