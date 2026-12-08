@@ -69,7 +69,7 @@ flowchart TD
     E --> F["Claude reads the result"]
 ```
 
-The mod streams a progress heartbeat once a minute to prevent the engine's 10-minute timeout for a silent response stream.
+The mod streams a progress heartbeat once a minute to prevent the engine's 10-minute timeout for a silent response stream. Running agents keep it through a hot reload of the mod, such as a plugin install or update.
 SendMessage follow-ups continue the same Codex thread or Copilot session, including after a restart when its saved report is available.
 Reports on disk keep the task, answer, working directory, harness and thread or session ID.
 

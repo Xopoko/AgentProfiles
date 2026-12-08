@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.14.1 — 2026-12-08
+
+- Keep running agents alive across a hot reload of the mod. The minute heartbeat now re-arms `clock.after` instead of `clock.every`, which stops at a reload while the old run goes on, so the engine used to cut every running agent off ten minutes after a plugin install or update. Harness output also streams a progress line at least once a minute (`CODEX_SUBAGENTS_PROGRESS_MS`), so an active run stays alive even without ticks.
+
 ## 0.14.0 — 2026-12-08
 
 - Enable Codex's advertised `prefer_mxc` feature on Windows starts and resumes, including with clean mode off. This lets sandboxed shell commands run in account homes without elevated sandbox setup. Suppress the unstable-feature warning.

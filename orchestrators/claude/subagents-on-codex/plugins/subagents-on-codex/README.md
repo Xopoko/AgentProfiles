@@ -17,7 +17,7 @@ For a routed agent, `turn.step` starts the selected CLI in the agent's working d
 
 The plugin delivers the answer through the engine's tool for the agent, `SubagentHandback({message})` for Agent-tool subagents or `StructuredOutput(<json>)` for workflow agents with a schema. A schema error goes back to the same thread or session for correction. The engine does not pass the schema to mods, so the harness sees only the validator's errors. There are at most six correction requests per agent turn in total, including engine nudges. A workflow script can spell out the fields and allowed values in the agent's prompt to get the shape right the first time. After that, further nudges receive the last JSON if available, or a text result.
 
-While a CLI works, the plugin streams a progress line once a minute, such as `Codex working · 12 min · 34 commands · 3 files · running: pytest -q`. These lines appear as live thinking and prevent the engine's 10-minute response-stream timeout. Closing the response stream also closes the process stream and cancels the heartbeat.
+While a CLI works, the plugin streams a progress line once a minute, such as `Codex working · 12 min · 34 commands · 3 files · running: pytest -q`. These lines appear as live thinking and prevent the engine's 10-minute response-stream timeout. The heartbeat survives a hot reload of the mod, and CLI output also streams a progress line at least once a minute. Closing the response stream also closes the process stream and cancels the heartbeat.
 
 ## What the CLIs receive
 
@@ -213,6 +213,7 @@ Before an Agent call spawns an agent, its row estimates model, effort and sandbo
 | `CODEX_SUBAGENTS_COPILOT_BIN` | Path to the GitHub Copilot CLI executable. On Windows, the plugin selects the native `copilot.exe` from `where.exe copilot`. |
 | `COPILOT_PROVIDERS_CONFIG` | Path to the Copilot BYOK registry. |
 | `COPILOT_HOME` | Copilot CLI home directory. The plugin looks for `providers.json` here when no file path is set explicitly. |
+| `CODEX_SUBAGENTS_PROGRESS_MS` | Least time between progress lines streamed from CLI output. Defaults to `60000`. |
 | `CODEX_SUBAGENTS_DEBUG` | Set to `1` to write `~/.claude/codex-subagents-debug.jsonl`. |
 
 ## Limits

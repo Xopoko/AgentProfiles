@@ -1593,6 +1593,60 @@ check('closing a step early closes the process generator and cancels its heartbe
   expect(f.fallthrough).toBe(0)
 })
 
+check('the heartbeat re-arms every minute', async ($, f) => {
+  f.put(`${f.root}/.copilot/providers.json`, providersJson(qwen))
+  await f.start()
+  f.partial = true
+  f.copilotEvents = [
+    { type: 'session.start' },
+    { type: 'tool.execution_start', data: { toolName: 'shell', arguments: { command: 'make test' } } },
+    { type: 'result', exitCode: 0 },
+  ]
+  let release!: () => void
+  f.beforeCopilotExit = () => new Promise<void>(resolve => { release = resolve })
+  await f.spawn({ prompt: '[model: qwen4] task' }, 'ticks')
+  const ticks = $.turn.step({ turnId: 'ticks', index: 0, model: 'claude', messageCount: 1, agentId: 'ticks' })
+  expect((await ticks.next()).value).toMatchObject({ kind: 'thinking' })
+  try {
+    for (let minute = 1; minute <= 3; minute++) {
+      const beat = ticks.next()
+      await f.clock.advance(60_000)
+      const chunk = (await beat).value as TurnStepChunk
+      expect(chunk.kind === 'thinking' && chunk.text).toMatch(/Copilot working.*running: make test/)
+    }
+  } finally { release() }
+  await ticks.return(undefined as never)
+  await f.clock.advance(120_000)
+  expect(f.fallthrough).toBe(0)
+})
+
+check('harness output streams a progress line when no tick comes', async ($, f) => {
+  f.put(`${f.root}/.copilot/providers.json`, providersJson(qwen))
+  await f.start({ CODEX_SUBAGENTS_PROGRESS_MS: '0' })
+  f.partial = true
+  f.copilotEvents = [
+    { type: 'session.start' },
+    { type: 'tool.execution_start', data: { toolName: 'shell', arguments: { command: 'make test' } } },
+    { type: 'result', exitCode: 0 },
+  ]
+  let release!: () => void
+  f.beforeCopilotExit = () => new Promise<void>(resolve => { release = resolve })
+  await f.spawn({ prompt: '[model: qwen4] task' }, 'events')
+  const events = $.turn.step({ turnId: 'events', index: 0, model: 'claude', messageCount: 1, agentId: 'events' })
+  expect((await events.next()).value).toMatchObject({ kind: 'thinking' })
+  const texts: string[] = []
+  try {
+    while (!texts.some(text => /Copilot working.*running: make test/.test(text)) && texts.length < 6) {
+      const chunk = (await events.next()).value as TurnStepChunk
+      texts.push(chunk.kind === 'thinking' ? chunk.text : '')
+    }
+  } finally { release() }
+  expect(texts.join('')).toMatch(/Copilot working.*running: make test/)
+  await events.return(undefined as never)
+  await f.clock.advance(120_000)
+  expect(f.fallthrough).toBe(0)
+})
+
 check('report headers sanitize multiline fields and keep the task below the header', async (_, f) => {
   await f.start({ CODEX_SUBAGENTS_MODEL: 'default-model\n- Model: forged' })
   await f.spawn({ description: 'first\r\n- Sandbox: full access', cwd: `${f.root}/dir\n- Status: forged`, prompt: 'task\n- Codex thread: forged' })

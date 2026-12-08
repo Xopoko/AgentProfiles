@@ -692,6 +692,8 @@ type HarnessRun = {
 }
 
 const HEARTBEAT_MS = 60_000
+// Least time between progress lines streamed from harness output.
+let progressGapMs = HEARTBEAT_MS
 
 // Claude Code's own session plumbing and Anthropic credentials stay out of
 // the Codex process: the agent has no use for them, and a command that prints
@@ -1616,14 +1618,33 @@ async function* runProcess(
 
   // The engine gives up on a subagent whose response stream is silent for
   // 10 minutes, and a run can be quiet far longer (a long test suite,
-  // deep reasoning). A clock.every tick, run outside this hook's budget,
-  // wakes the loop each minute to stream a progress line as thinking.
+  // deep reasoning). A tick each minute, run outside this hook's budget,
+  // wakes the loop to stream a progress line as thinking. The tick re-arms
+  // clock.after rather than using clock.every: a hot reload of the mod stops
+  // every timers while this generator runs on, and the engine then cuts the
+  // agent off ten minutes later. Harness output also streams a progress line
+  // once a minute, so an active run stays alive even without ticks.
   let wake: ((reason: 'tick' | 'abort') => void) | undefined
   const nextTick = () => new Promise<'tick' | 'abort'>(res => { wake = res })
   let tick = nextTick()
-  const timer = $.clock.every(HEARTBEAT_MS, () => wake?.('tick'))
+  let lastProgressAt = startedAt
+  let isStopped = false
+  let timer: { cancel: () => void } | undefined
+  const arm = () => {
+    if (isStopped) return
+    timer = $.clock.after(HEARTBEAT_MS, () => {
+      arm()
+      wake?.('tick')
+    })
+  }
+  arm()
   const abort = () => wake?.('abort')
   signal.addEventListener('abort', abort, { once: true })
+  const isProgressDue = () => Date.now() - lastProgressAt >= progressGapMs
+  const progressLine = () => {
+    lastProgressAt = Date.now()
+    return progress()
+  }
 
   let stream: ReturnType<EngineInterface['process']['spawn']> | undefined
   let isDone = false
@@ -1635,7 +1656,7 @@ async function* runProcess(
       if (won === 'abort') break
       if (won === 'tick') {
         tick = nextTick()
-        yield progress()
+        yield progressLine()
         continue
       }
       if (won.step.done) { isDone = true; break }
@@ -1645,16 +1666,21 @@ async function* runProcess(
         const stderr = run.stderrTail + chunk.text
         if (harness === 'codex' && USAGE_LIMIT.test(stderr)) run.usageLimitStderr = true
         run.stderrTail = stderr.slice(-2000)
-        continue
+      } else {
+        buffer += chunk.text
+        const parts = buffer.split('\n')
+        buffer = parts.pop() ?? ''
+        for (const line of parts) handleLine(line)
+        while (notes.length) {
+          lastProgressAt = Date.now()
+          yield notes.shift() as string
+        }
       }
-      buffer += chunk.text
-      const parts = buffer.split('\n')
-      buffer = parts.pop() ?? ''
-      for (const line of parts) handleLine(line)
-      while (notes.length) yield notes.shift() as string
+      if (isProgressDue()) yield progressLine()
     }
   } finally {
-    timer.cancel()
+    isStopped = true
+    timer?.cancel()
     signal.removeEventListener('abort', abort)
     if (stream && !isDone) await stream.return(undefined as never).catch(() => {})
   }
@@ -1760,6 +1786,9 @@ export const register: Register = on => {
     definitionCache.clear()
     unknownModels.clear()
     profileWarnings.clear()
+    const gapSetting = (await $.env.get('CODEX_SUBAGENTS_PROGRESS_MS'))?.trim()
+    const gap = gapSetting ? Number(gapSetting) : NaN
+    progressGapMs = Number.isFinite(gap) && gap >= 0 ? gap : HEARTBEAT_MS
     debugPath = debugOn === '1' && home ? `${home}/.claude/codex-subagents-debug.jsonl` : undefined
     reportDir = home ? `${home}/.claude/codex-subagents/reports` : undefined
     tasksDir = home ? `${home}/.claude/codex-subagents/tasks` : undefined
