@@ -1,0 +1,11 @@
+{
+  "name": "agentprofiles",
+  "owner": { "name": "Xopoko" },
+  "plugins": [
+    {
+      "name": "subagents-on-codex",
+      "source": "./orchestrators/claude/subagents-on-codex/plugins/subagents-on-codex",
+      "description": "Runs Claude Code subagents on Codex with Antigravity, Copilot, and local Strata fallbacks."
+    }
+  ]
+}
