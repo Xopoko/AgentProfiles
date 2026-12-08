@@ -32,6 +32,8 @@ python render/agentprofiles.py install-claude
 
 `install-claude` печатает команды регистрации маркетплейса и установки. Он записывает `build/claude/<имя>.settings.json` с ключами `<пак>@agentprofiles-packs` в `enabledPlugins`. После выполнения напечатанных команд профиль выбирается через `claude --settings build/claude/game-creating.settings.json`. Для `standard` используйте `build/claude/standard.settings.json`.
 
+Установлено 2026-12-08: маркетплейс `agentprofiles-packs` из `build/marketplace`, плагин `game-creating@agentprofiles-packs` глобально выключен и включён в `D:\Examples\Games\.claude\settings.json`. Claude Code читает настройки проекта только из рабочей папки сессии, поэтому пак есть у сессий, открытых в `D:\Examples\Games`, а у сессий в `D:\Examples\Games\ExampleGame` его нет. Проверено в `D:\Examples\Games`: 39 скиллов пака, хук `SessionStart` завершается с кодом 0, `unreal-mcp` подключается, когда запущен редактор. Плагин читается прямо из `build/marketplace`: после очистки `build/` его нужно собрать заново (`build`).
+
 Git Bash нужен для хука `SessionStart`. На этой машине он установлен в `C:\Program Files\Git\bin\bash.exe`. Claude Code может получить этот путь через `CLAUDE_CODE_GIT_BASH_PATH`.
 
 ## Game Creating
