@@ -39,7 +39,7 @@ A follow-up uses the thread's profile. If it contains a new profile tag, the mod
 
 The `standard` profile uses a smaller context by default on new threads and resumes. The plugin turns off supported features for apps, plugins, memories, hooks, image generation, browser and computer use, goals and additional agents. It also disables skill instructions and clears the MCP server config for that run. It caches the output of `codex features list` per executable and skips missing or removed flags. If the feature list is unavailable, the skill and MCP overrides still apply.
 
-Codex still reads project `AGENTS.md` files from the task's working directory and its project ancestors. Use Codex homes without global `AGENTS.md` or `AGENTS.override.md` for a clean context. The default ProfileStore subagent homes are separate from `~/.codex`, and Codex reads global instructions from the home it uses. Set `CODEX_SUBAGENTS_CLEAN=0` to use the account's normal features, skills and MCP configuration.
+Codex still reads project `AGENTS.md` files from the task's working directory and its project ancestors. It reads global instructions from the home it uses, so before each run in an account home the plugin copies `AGENTS.md` from the default Codex home (`CODEX_HOME` or `~/.codex`) there, marked by a first comment line, and removes the copy when the original is gone. An `AGENTS.md` without that line, written into the account home by hand, stays as it is; an empty one keeps that home's context clean. Set `CODEX_SUBAGENTS_CLEAN=0` to use the account's normal features, skills and MCP configuration.
 
 ## Codex accounts and usage resets
 
@@ -71,11 +71,11 @@ A follow-up, schema correction or engine nudge resumes the existing session whil
 
 `[model: sonnet]`, `[model: opus]`, `[model: haiku]`, `[model: fable]` or a full `claude-…` ID runs the agent in this Claude Code session on that model, at the tagged effort. With the limit gateway running on `ANTHROPIC_BASE_URL`, `[model: local]` and `[model: qwen4]` run it there on the gateway's local model. The gateway picks a model that fits the free VRAM and RAM. Without the gateway, `local` and `qwen4` mean Copilot's `qwen4`. The mod strips the tags from the prompt, labels the row `Claude ·` or `Local ·` and writes a short report.
 
-While the `claude` fallback or the gateway is on, the orchestrator's system prompt gets a short section on these routes. It tells the orchestrator to give local agents small, checkable tasks with complete instructions and to check their work itself.
+While the `claude` fallback or the gateway is on, the orchestrator's system prompt gets a short section on these routes, built from the settings: it names only the fallbacks that are on. When a local model is in reach, it tells the orchestrator to keep larger code changes on Codex or Claude, to give local agents small, checkable tasks with complete instructions and to check their work itself.
 
 ## Claude usage limits
 
-Every step the Claude Code loop runs on a Claude model goes through the mod: the main session's, a native agent's and one of the engine's own agents. When the subscription refuses a step because the usage for that model is spent (Fable's limit, for one), the mod sends the same step to the next model of `CODEX_SUBAGENTS_CLAUDE_CHAIN` (Fable 5.2, Opus 5.5, Sonnet 5.5 by default). The refusal message stays hidden and the turn goes on; a toast names the switch. The engine reports any failed request the same way, so a one-token request to the same model checks that it is a usage limit (429) before the switch. Any other failure reaches the loop unchanged.
+Every step the Claude Code loop runs on a Claude model goes through the mod: the main session's, a native agent's and one of the engine's own agents. When the subscription refuses a step because the usage for that model is spent (Fable's limit, for one), the mod sends the same step to the next model of `CODEX_SUBAGENTS_CLAUDE_CHAIN` (Fable 5.2, Opus 5.5, Sonnet 5.5 by default). The main session may move to any free model of the chain; an agent moves only to the models below its own, so it never spends the main session's usage. The refusal message stays hidden and the turn goes on; a toast names the switch. The engine reports any failed request the same way, so a one-token request to the same model checks that it is a usage limit (429) before the switch. Any other failure reaches the loop unchanged.
 
 The spent model is saved in `~/.claude/codex-subagents/claude-limits.json`, so every session skips it for 30 minutes and then tries it again. When every model of the chain is spent, as with the five-hour limit, the step tries its own model and the refusal comes through. The Claude desktop app keeps its sessions on Anthropic's API, so the limit gateway's local model is out of reach for them; a terminal `claude` session on the gateway gets it.
 
@@ -178,9 +178,9 @@ The CLI takes prompts from the command line. To stay within Windows command-line
 
 ## Failures
 
-If the Codex process cannot start, or an unexpected error occurs while answering a routed step, the plugin returns an explicit failure for that agent. It does not fall through to a Claude model. Check that the Codex CLI is installed and run `codex login`, or set `CODEX_SUBAGENTS_BIN` to the executable.
+If the Codex process cannot start, or an unexpected error occurs while answering a routed step, the plugin returns an explicit failure for that agent. It does not fall through to a Claude model. When the process did not start at all, the failure says to install the Codex CLI and run `codex login`, or to set `CODEX_SUBAGENTS_BIN` to the executable.
 
-If Copilot cannot start, check that GitHub Copilot CLI is installed or set `CODEX_SUBAGENTS_COPILOT_BIN` to the executable.
+If Copilot cannot start, the failure says to install GitHub Copilot CLI or set `CODEX_SUBAGENTS_COPILOT_BIN` to the executable.
 
 Each routed agent's report is written at spawn, before its first step. After a reload, an agent with a report is restored from it. A loop with no report was never routed by the plugin (the engine's own forks, skills with `context: fork`, agents from before the plugin was enabled) and stays on Claude. A report that exists but cannot be read, or is invalid, gives an explicit failure instead of a Claude response. A resumed agent without a report starts a new Codex thread.
 

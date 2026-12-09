@@ -573,7 +573,9 @@ const chainEntry = (model: string) => {
 const limitKey = (model: string) => chainEntry(model) ?? claudeBase(model)
 const claudeName = (model: string) => {
   const match = /^claude-([a-z]+)-(\d+)-(\d+)/.exec(claudeBase(model))
-  return match ? `${match[1][0].toUpperCase()}${match[1].slice(1)} ${match[2]}.${match[3]}` : model
+  if (!match) return model
+  const [, family = '', major, minor] = match
+  return `${family.charAt(0).toUpperCase()}${family.slice(1)} ${major}.${minor}`
 }
 
 const parseClaudeChain = (value: string | undefined) => {
@@ -611,12 +613,15 @@ async function markClaudeLimit($: EngineInterface, model: string) {
 
 const isClaudeSpent = (model: string) => (claudeLimits.get(limitKey(model)) ?? 0) > Date.now()
 
-// The models a step tries in turn: the one it names unless spent, then the rest of
-// the chain that is not. With every one spent it tries its own: a limit may be over.
-const claudeCandidates = (model: string) => {
+// The models a step tries in turn: the one it names unless spent, then the free
+// models it may move to. The main session may move to any of the chain; an agent
+// only to those below its own, so it never spends the orchestrator's usage.
+// With every one spent it tries its own: a limit may be over.
+const claudeCandidates = (model: string, isAgent: boolean) => {
   const own = chainEntry(model)
   const suffix = /\[[^\]]*\]$/.exec(model.trim())?.[0] ?? ''
-  const others = claudeChain.filter(entry => entry !== own && !isClaudeSpent(entry)).map(entry => entry + suffix)
+  const reachable = !isAgent ? claudeChain : own ? claudeChain.slice(claudeChain.indexOf(own) + 1) : []
+  const others = reachable.filter(entry => entry !== own && !isClaudeSpent(entry)).map(entry => entry + suffix)
   const models = isClaudeSpent(model) ? others : [model, ...others]
   return models.length ? models : [model]
 }
@@ -635,9 +640,10 @@ async function isClaudeLimit($: EngineInterface, model: string) {
 async function* claudeStep($: EngineInterface, e: StepInput, next: StepNext): AsyncGenerator<TurnStepChunk, TurnStepResult> {
   if (!claudeChain.length || !isClaudeModel(e.model)) return yield* next(e)
   await refreshClaudeLimits($)
-  const models = claudeCandidates(e.model)
+  const models = claudeCandidates(e.model, !!e.agentId)
   for (let index = 0; ; index++) {
-    const model = models[index]
+    const model = models[index] ?? e.model
+    const following = models[index + 1]
     const run = next(model === e.model ? e : { ...e, model })
     const held: TurnStepChunk[] = []
     let isStreaming = false
@@ -657,13 +663,13 @@ async function* claudeStep($: EngineInterface, e: StepInput, next: StepNext): As
       }
     }
     const isRefused = !isStreaming && result.stopReason === null && !result.usage && !result.answer && !result.toolUses.length
-    if (!isRefused || index === models.length - 1 || next.signal.aborted || !await isClaudeLimit($, model)) {
+    if (!isRefused || following === undefined || next.signal.aborted || !await isClaudeLimit($, model)) {
       if (!isStreaming) for (const chunk of held) yield chunk
       return result
     }
     await markClaudeLimit($, model)
-    debug($, { ev: 'claude.limit', agentId: e.agentId, model, next: models[index + 1] })
-    $.ui.toast(`${claudeName(model)} usage is spent: ${e.agentId ? 'this agent goes on' : 'going on'} with ${claudeName(models[index + 1])}.`)
+    debug($, { ev: 'claude.limit', agentId: e.agentId, model, next: following })
+    $.ui.toast(`${claudeName(model)} usage is spent: ${e.agentId ? 'this agent goes on' : 'going on'} with ${claudeName(following)}.`)
   }
 }
 
@@ -1023,6 +1029,29 @@ async function configureAccounts($: EngineInterface, home: string | undefined) {
 
 const accountEnv = (account: CodexAccount) => account.home ? { ...HIDDEN_ENV, CODEX_HOME: account.home } : HIDDEN_ENV
 
+const AGENTS_COPY_MARK = '<!-- Copied from the default Codex home by subagents-on-codex; changes here are replaced. -->'
+
+// Codex reads AGENTS.md from its own home, so an account home gets a copy of
+// the default one before each run. An AGENTS.md written there by hand stays.
+async function syncAgentsFile($: EngineInterface, account: CodexAccount) {
+  const key = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  if (!account.home || !inheritedCodexHome || key(account.home) === key(inheritedCodexHome)) return
+  const target = `${account.home}/AGENTS.md`
+  const [source, current] = await Promise.all([
+    $.fs.read(`${inheritedCodexHome}/AGENTS.md`).catch(() => undefined),
+    $.fs.read(target).catch(() => undefined),
+  ])
+  if (current !== undefined && !current.startsWith(AGENTS_COPY_MARK)) return
+  const copy = source === undefined ? undefined : `${AGENTS_COPY_MARK}\n${source}`
+  if (copy === current) return
+  try {
+    if (copy === undefined) await $.fs.remove(target)
+    else await $.fs.write(target, copy)
+  } catch (error) {
+    debug($, { ev: 'agents.syncFailed', account: account.name, error: clip(String(error)) })
+  }
+}
+
 async function missingProfileAccount($: EngineInterface, profile: string | undefined, account: CodexAccount) {
   if (!profile || profile === STANDARD_PROFILE) return undefined
   const home = account.home ?? inheritedCodexHome
@@ -1289,6 +1318,9 @@ class AccountsExhausted extends Error {
     super(message)
   }
 }
+
+// The harness CLI did not start at all: missing, or not an executable.
+class LaunchFailed extends Error {}
 
 function codexExhaustion() {
   const availability = accounts.map(account => {
@@ -1573,6 +1605,7 @@ async function* runCodex($: EngineInterface, r: Routed, account: CodexAccount, t
       if (ev.error?.message || ev.message) run.errors.push(String(ev.error?.message ?? ev.message))
     }
   }
+  await syncAgentsFile($, account)
   const watch = watchUsage($, r, account, signal)
   try {
     const run = yield* runProcess($, r.harness, { argv, cwd: r.cwd, input, env: accountEnv(account) }, watch.signal, onEvent)
@@ -1931,8 +1964,13 @@ async function* runProcess(
   let stream: ReturnType<EngineInterface['process']['spawn']> | undefined
   let isDone = false
   try {
-    stream = $.process.spawn(request)
-    let pull = stream.next()
+    const launchFailed = (error: unknown) => new LaunchFailed(error instanceof Error ? error.message : String(error))
+    try {
+      stream = $.process.spawn(request)
+    } catch (error) {
+      throw launchFailed(error)
+    }
+    let pull = stream.next().catch(error => { throw launchFailed(error) })
     while (!signal.aborted) {
       const won = await Promise.race([pull.then(step => ({ step })), tick])
       if (won === 'abort') break
@@ -2057,18 +2095,26 @@ async function worktreeOf($: EngineInterface, agentId: string): Promise<string |
   return undefined
 }
 
-const nativeGuide = () => [
-  '# Subagents in this session',
-  'Besides the Codex models, `[model: sonnet]` (or another Claude model) runs a subagent in this Claude Code session' +
-    (gatewayUrl ? ', and `[model: local]` runs it on the local model on this PC: free, fast, and more error-prone.' : '.'),
-  `When Codex, Gemini and Copilot are out of usage, code-writing subagents run on ${claudeFallbackModel}` +
-    (gatewayUrl ? ' and read-only ones on the local model.' : '.') + ' Keep code writing on Codex or Claude.',
-  ...(gatewayUrl ? [
-    'Give local subagents small, checkable tasks with complete instructions: the exact files, commands and expected result, ' +
-      'what to leave alone, and every decision already made. They follow a prompt closely but do not fill gaps or guess intent. ' +
-      'Check their work yourself (read the diff, rerun the checks) before you rely on it.',
-  ] : []),
-].join('\n\n')
+// Built from the settings, so it names only the routes and fallbacks this session has.
+const nativeGuide = () => {
+  const local = !!gatewayUrl || fallbackOrder.includes('local')
+  const names = ['Codex', ...fallbackOrder.filter(harness => harness !== 'local').map(harnessName)]
+  const spent = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)} are` : `${names[0]} is`
+  return [
+    '# Subagents in this session',
+    'Besides the Codex models, `[model: sonnet]` (or another Claude model) runs a subagent in this Claude Code session' +
+      (gatewayUrl ? ', and `[model: local]` runs it on the local model on this PC: free, fast, and more error-prone.' : '.'),
+    ...(nativeFallback ? [`When ${spent} out of usage, ` + (local
+      ? `code-writing subagents run on ${claudeFallbackModel} and read-only ones on the local model.`
+      : `subagents run on ${claudeFallbackModel}.`)] : []),
+    ...(local ? [
+      'Keep larger code changes on Codex or Claude, and give the local model only mechanical edits that tests or a build will check. ' +
+        'Give local subagents small, checkable tasks with complete instructions: the exact files, commands and expected result, ' +
+        'what to leave alone, and every decision already made. They follow a prompt closely but do not fill gaps or guess intent. ' +
+        'Check their work yourself (read the diff, rerun the checks) before you rely on it.',
+    ] : []),
+  ].join('\n\n')
+}
 
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
@@ -2422,9 +2468,10 @@ export const register: Register = on => {
       }
       const why = error instanceof Error ? error.message : String(error)
       const answer = error instanceof AccountsExhausted || accountConfigError === why ? `Codex subagent failed: ${why}`
-        : r.harness === 'copilot' ? `Copilot subagent failed: ${why}\nInstall GitHub Copilot CLI or set CODEX_SUBAGENTS_COPILOT_BIN to its executable.`
-          : r.harness === 'codex' ? `Codex subagent failed: ${why}\nInstall the Codex CLI and run \`codex login\`, or set CODEX_SUBAGENTS_BIN to its executable.`
-            : `${harnessName(r.harness)} subagent failed: ${why}`
+        : !(error instanceof LaunchFailed) ? `${harnessName(r.harness)} subagent failed: ${why}`
+          : r.harness === 'copilot' ? `Copilot subagent failed: ${why}\nInstall GitHub Copilot CLI or set CODEX_SUBAGENTS_COPILOT_BIN to its executable.`
+            : r.harness === 'codex' ? `Codex subagent failed: ${why}\nInstall the Codex CLI and run \`codex login\`, or set CODEX_SUBAGENTS_BIN to its executable.`
+              : `${harnessName(r.harness)} subagent failed: ${why}`
       debug($, { ev: `${r.harness}.failure`, id, error: why })
       if (error instanceof AccountsExhausted) {
         r.lastAnswer = error.previousAnswer ?? r.lastAnswer

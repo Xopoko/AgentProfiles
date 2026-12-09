@@ -610,6 +610,24 @@ check('failover checks the new account for the selected profile and restores a s
   expect(f.toasts).toEqual(['Profile research is not installed for Codex account Second; running standard'])
 })
 
+check('account homes get a fresh copy of the default AGENTS.md and keep one written there by hand', async ($, f) => {
+  const { main, second, vars, statePath } = testAccounts(f)
+  f.put(f.root + '/.codex/AGENTS.md', '# Rules\n')
+  f.put(main + '/AGENTS.md', '# Own rules\n')
+  f.put(statePath, JSON.stringify({ Main: { exhaustedUntil: Date.now() + 120_000 } }))
+  await f.start(vars)
+  await f.spawn({})
+  await f.step()
+  expect(f.calls[0]!.env?.CODEX_HOME).toBe(second)
+  expect(f.files.get(second + '/AGENTS.md')).toMatch(/^<!-- Copied [^\n]* -->\n# Rules\n$/)
+
+  f.put(f.root + '/.codex/AGENTS.md', '# New rules\n')
+  await $.turn.start({ agentId: 'agent-1', turnId: 'next', text: 'continue' })
+  await f.step(0, 'agent-1', 'next')
+  expect(f.files.get(second + '/AGENTS.md')).toMatch(/\n# New rules\n$/)
+  expect(f.files.get(main + '/AGENTS.md')).toBe('# Own rules\n')
+})
+
 check('a new agent retries the same task on Second after default ProfileStore Main hits its limit', async ($, f) => {
   const local = f.root + '/Local'
   const main = local + '/ProfileStore/codex-homes/account-2'
@@ -978,6 +996,22 @@ check('without the gateway a local tag stays on Copilot and no local guide is co
   expect(sub).not.toContain('subagents-on-codex:native-agents')
 })
 
+check('the orchestrator guide names only the fallbacks the settings turn on', async ($, f) => {
+  const guide = async () => (await $.prompt.compose(composeFor(['Agent']))).sections
+    .find(s => s.id === 'subagents-on-codex:native-agents')?.text ?? ''
+  await f.start({ CODEX_SUBAGENTS_FALLBACK: 'antigravity,claude' })
+  expect(await guide()).toContain('When Codex and Gemini are out of usage, subagents run on claude-sonnet-5-5.')
+  expect(await guide()).not.toContain('local model')
+
+  f.gatewayUp = true
+  await f.start({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:8796', CODEX_SUBAGENTS_FALLBACK: 'copilot' })
+  const text = await guide()
+  expect(text).toContain('[model: local]')
+  expect(text).toContain('mechanical edits that tests or a build will check')
+  expect(text).not.toContain('out of usage')
+  expect(text).not.toContain('claude-sonnet-5-5')
+})
+
 check('past every fallback, writers run on Sonnet and readers on the local model in the Claude Code loop', async ($, f) => {
   f.gatewayUp = true
   const { statePath } = await startExhausted(f, { ANTHROPIC_BASE_URL: 'http://127.0.0.1:8796' }, {
@@ -1032,6 +1066,13 @@ check('a Claude model whose usage is spent hands the step to the next model, and
   expect(failed.result.stopReason).toBeNull()
   expect(f.engineSteps.map(s => s.model).slice(3)).toEqual(['claude-opus-5-5'])
   expect(f.probes).toEqual(['claude-fable-5-2', 'claude-opus-5-5'])
+
+  // An agent never climbs to a model above its own, even a free one.
+  f.refusedModels.add('claude-sonnet-5-5')
+  f.spentModels.add('claude-sonnet-5-5')
+  const lowest = await f.modelStep('claude-sonnet-5-5', 'engine-fork')
+  expect(lowest.result.stopReason).toBeNull()
+  expect(f.engineSteps.map(s => s.model).slice(4)).toEqual(['claude-sonnet-5-5'])
 })
 
 check('spent Claude models come from the shared file until their recheck, and the chain can be turned off', async (_, f) => {
@@ -1645,6 +1686,7 @@ check('a missing requested worktree fails without spawning Codex', async ($, f) 
   expect(f.calls.length).toBe(0)
   expect(f.input(step.chunks).message).toContain('worktree was not found')
   expect(f.input(step.chunks).message).toContain('will not run this agent in the main checkout')
+  expect(f.input(step.chunks).message).not.toContain('Install the Codex CLI')
   expect(f.report()).toContain('- Status: failed')
 })
 
@@ -1993,7 +2035,7 @@ check('lost state: a report restores, an unreadable one fails, none passes throu
   const failed = await f.step(0, 'unreadable')
   const answer = f.input(failed.chunks).message
   expect(answer).toContain('Codex subagent failed')
-  expect(answer).toContain('codex login')
+  expect(answer).not.toContain('codex login')
   await f.outcome(failed.chunks)
   expect((await f.step(1, 'unreadable')).result.stopReason).toBe('end_turn')
   expect(f.fallthrough).toBe(2)

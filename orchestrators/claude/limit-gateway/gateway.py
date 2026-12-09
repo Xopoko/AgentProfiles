@@ -231,9 +231,14 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     break
                 self.wfile.write(b'%x\r\n%s\r\n' % (len(chunk), chunk))
                 self.wfile.flush()
+            if resp.length:
+                raise http.client.IncompleteRead(b'', resp.length)
             self.wfile.write(b'0\r\n\r\n')
-        except OSError:
-            pass
+        except (OSError, http.client.HTTPException) as error:
+            # Without the final chunk Claude Code sees the cut and retries
+            # instead of waiting on an open connection.
+            self.close_connection = True
+            log(f'stream cut: {error!r}')
 
     def relay(self, status, headers, body):
         self.reply(status, {k: v for k, v in headers.items() if k not in HOP}, body)

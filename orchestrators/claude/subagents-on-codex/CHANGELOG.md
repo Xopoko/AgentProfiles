@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.17.0 — 2026-12-09
+
+- Copy the default Codex home's `AGENTS.md` into an account home before each run there, so subagents in the ProfileStore homes get the global instructions. A copy carries a marker line and follows the original; an `AGENTS.md` written into the home by hand stays.
+- Move an agent only down the Claude chain when its model's usage is spent, so a Sonnet agent no longer moves up to Fable and spends the main session's usage. The main session still moves to any free model.
+- Show the "install the CLI / `codex login`" hint only when the harness process did not start. A missing worktree, an unreadable report or a Strata failure no longer suggests reinstalling Codex.
+- Build the orchestrator's system prompt section from the settings: it names only the fallbacks that are on, mentions the Claude fallback only when `claude` is in `CODEX_SUBAGENTS_FALLBACK`, and no longer contradicts itself about code changes on the local model.
+
 ## 0.16.0 — 2026-12-08
 
 - Keep the main session and Claude agents going when the subscription's usage for their model is spent: the step moves to the next model of `CODEX_SUBAGENTS_CLAUDE_CHAIN` (Fable 5.2, Opus 5.5, Sonnet 5.5), with the refusal hidden and a toast naming the switch. A one-token probe tells a usage limit from other failures. Spent models are shared by sessions through `~/.claude/codex-subagents/claude-limits.json` and tried again after 30 minutes. This works in the Claude desktop app, which keeps its sessions off a custom `ANTHROPIC_BASE_URL`.

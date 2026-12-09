@@ -34,7 +34,8 @@ class Fake(http.server.BaseHTTPRequestHandler):
         data = f'event: message_start\ndata: {{"model": "{body.get("model")}"}}\n\n'.encode()
         self.send_response(200)
         self.send_header('content-type', 'text/event-stream')
-        self.send_header('content-length', str(len(data)))
+        # A cut stream promises more than it sends before the connection closes.
+        self.send_header('content-length', str(len(data) * (10 if body.get('model') == 'cut' else 1)))
         self.end_headers()
         self.wfile.write(data)
 
@@ -134,6 +135,17 @@ class GatewayTest(unittest.TestCase):
         resp = conn.getresponse()
         self.assertEqual((resp.status, json.loads(resp.read())['error']['type']), (429, 'rate_limit_error'))
         conn.close()
+
+    def test_cut_stream_closes_the_connection(self):
+        conn = http.client.HTTPConnection('127.0.0.1', GATEWAY.server_address[1], timeout=5)
+        conn.request('POST', '/v1/messages', body=json.dumps({'model': 'cut', 'messages': []}),
+                     headers={'content-type': 'application/json'})
+        resp = conn.getresponse()
+        self.assertEqual(resp.status, 200)
+        with self.assertRaises(http.client.IncompleteRead):
+            resp.read()
+        conn.close()
+        self.assertIn('stream cut', pathlib.Path(gateway.CONFIG['log']).read_text(encoding='utf-8'))
 
     def test_errors_other_than_limits_reach_claude_code(self):
         self.assertFalse(gateway.is_usage_limit(400, b'{"error": {"type": "invalid_request_error"}}'))
