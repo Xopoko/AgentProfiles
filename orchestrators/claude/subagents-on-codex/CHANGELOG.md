@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.19.0 — 2026-12-11
+
+- Route subagents by orchestration scheme v2 (`$ORCHESTRATION_HOME/scheme.json`, default `~/.orchestration/scheme.json`), replacing the 0.18.0 v1 settings file. Any supported agent (`codex`, `antigravity`, `copilot`, `claude-code`) can stand on any level; unsupported agents such as `opencode` are skipped with a single debug event and no toast. Missing or invalid scheme files fall back to the existing environment behaviour (synthesised into the same internal scheme), with one toast per distinct invalid content, while `CODEX_SUBAGENTS=off` remains a kill switch.
+- Follow the v2 routing contract: filter executors by `off`, source `off`, `tasks` (`all` | `writers` | `read-only`) and gateway availability for `local`; route named models (`[model: …]` and aliases) to the first non-exhausted offering executor and substitute the next eligible executor after the first offering one on exhaustion; pass `--model` directly to Antigravity; keep Codex probes, usage watch and earned resets keyed by source ID with `Main` — and any Codex home sharing Main's ChatGPT account ID in `auth.json` (falling back to ProfileStore `account-2`), or with unreadable `auth.json` — always guarded from resets even when `resets: true` is set.
+- Read the Claude limit chain from the `claude-code` orchestrator's enabled `models` in `scheme.json` (falling back to `CODEX_SUBAGENTS_CLAUDE_CHAIN` when absent), and compose the `prompt.compose` section from the mod's tag syntax, `rules.guide` and `rules.models` filtered to models offered by enabled executors.
+- Move shared usage state to `$ORCHESTRATION_HOME/usage.json` under an exclusive `usage.json.lock` (stale after 10 s) with atomic renames, migrating `~/.claude/codex-subagents/accounts.json` and `claude-limits.json` on first run. Write Claude subscription rate-limit windows (`5h`, `week`) from `session.measure` / `$.session.usage()` atomically to `$ORCHESTRATION_HOME/claude-usage.json` when they change.
+- Add `- Executor:`, `- Source:`, `- Level:`, `- Orchestrator: claude` and `- Started:` fields to CLI and native agent reports while continuing to restore older reports without them.
+
 ## 0.18.0 — 2026-12-11
 
 - Read settings from `<config dir>/codex-subagents/config.json` (`CLAUDE_CONFIG_DIR` or `~/.claude`), overriding matching environment variables while keeping omitted keys from the environment. Ignore entries marked `"off": true`, ignore invalid files or individual bad keys with a single toast per distinct content, and treat a missing file silently.

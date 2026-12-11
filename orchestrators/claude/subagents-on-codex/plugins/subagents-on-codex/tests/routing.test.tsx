@@ -33,6 +33,7 @@ function fixture($: Engine, on: On) {
   const files = new Map<string, string>()
   const dirs = new Map<string, number>([[root, 1]])
   const versions = new Map<string, number>()
+  const fileMtimes = new Map<string, number>()
   const calls: ProcessSpawnRequest[] = []
   const spawns: AgentSpawnInput[] = []
   const toasts: string[] = []
@@ -82,6 +83,7 @@ function fixture($: Engine, on: On) {
     expect(p.startsWith(root + '/')).toBe(true)
     files.set(p, text)
     versions.set(p, (versions.get(p) ?? 0) + 1)
+    fileMtimes.set(p, Date.now())
     let parent = p.slice(0, p.lastIndexOf('/'))
     while (parent.startsWith(root)) {
       if (!dirs.has(parent)) dirs.set(parent, 1)
@@ -97,10 +99,36 @@ function fixture($: Engine, on: On) {
   })
   on('fs.write', (_, e) => {
     const path = canon(e.path)
-    const version = versions.get(path) ?? 0
+    const version = files.has(path) ? (versions.get(path) ?? 1) : 0
     if (e.ifVersion !== undefined && e.ifVersion !== version) return { value: { isSet: false, version } }
     put(path, e.text)
-    return { value: e.ifVersion === undefined ? undefined : { isSet: true, version: version + 1 } }
+    return { value: e.ifVersion === undefined ? undefined : { isSet: true, version: versions.get(path)! } }
+  })
+  on('fs.remove', (_, e) => {
+    const path = canon(e.path)
+    const existed = files.has(path)
+    const version = existed ? (versions.get(path) ?? 1) : 0
+    if (e.ifVersion !== undefined && e.ifVersion !== version) {
+      return { value: { isDeleted: false, version } }
+    }
+    if (!existed) {
+      return e.ifVersion === undefined ? { deny: `ENOENT: ${e.path}` } : { value: { isDeleted: false, version: 0 } }
+    }
+    files.delete(path)
+    fileMtimes.delete(path)
+    versions.delete(path)
+    return { value: e.ifVersion === undefined ? undefined : { isDeleted: true, version: 0 } }
+  })
+  on('fs.rename', (_, e) => {
+    const from = canon(e.from)
+    const to = canon(e.to)
+    if (!files.has(from)) return { deny: `ENOENT: ${e.from}` }
+    const text = files.get(from) as string
+    files.delete(from)
+    fileMtimes.delete(from)
+    versions.delete(from)
+    put(to, text)
+    return { value: undefined }
   })
   on('fs.exists', (_, e) => ({ value: files.has(canon(e.path)) || dirs.has(canon(e.path)) }))
   on('fs.list', (_, e) => {
@@ -110,18 +138,20 @@ function fixture($: Engine, on: On) {
       if (path.slice(0, path.lastIndexOf('/')) === dir) entries.push({ name: path.slice(path.lastIndexOf('/') + 1), kind: 'dir', mtimeMs, size: 0, isLink: false })
     }
     for (const [path, text] of files) {
-      if (path.slice(0, path.lastIndexOf('/')) === dir) entries.push({ name: path.slice(path.lastIndexOf('/') + 1), kind: 'file', mtimeMs: 1, size: text.length, isLink: false })
+      if (path.slice(0, path.lastIndexOf('/')) === dir) entries.push({ name: path.slice(path.lastIndexOf('/') + 1), kind: 'file', mtimeMs: fileMtimes.get(path) ?? 1, size: text.length, isLink: false })
     }
     return { value: entries }
   })
   on('fs.stat', (_, e) => {
     const path = canon(e.path)
     if (!dirs.has(path) && !files.has(path)) return { deny: `ENOENT: ${e.path}` }
-    return { value: { kind: dirs.has(path) ? 'dir' : 'file', mtimeMs: dirs.get(path) ?? 1, size: 0, isLink: false, version: versions.get(path) } }
+    return { value: { kind: dirs.has(path) ? 'dir' : 'file', mtimeMs: dirs.get(path) ?? fileMtimes.get(path) ?? 1, size: 0, isLink: false, version: versions.get(path) } }
   })
   on('ui.toast', (_, e) => { toasts.push(e.text); return { value: undefined } })
   on('session.cwd', () => ({ value: `${root}/project` }))
   on('session.messages', (_, e) => ({ value: messages.get(e.agentId ?? '') ?? [] }))
+  on('session.usage', () => ({ value: { startedAt: 0, context: { window: 200_000 }, rateLimits: [] } }))
+  on('session.measure', (_, e) => ({ changed: e.changed }))
   on('agent.list', () => ({ value: agents }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
   on('turn.start', (_, e) => ({ turnId: e.turnId }))
@@ -316,7 +346,7 @@ function fixture($: Engine, on: On) {
   }
   const input = (chunks: TurnStepChunk[]) => JSON.parse(chunks.filter(c => c.kind === 'input').map(c => c.json).join('')) as Record<string, unknown>
   return {
-    root, files, dirs, calls, spawns, toasts, messages, agents, readErrors, clock, put, start, spawn, step, outcome, input,
+    root, files, dirs, versions, fileMtimes, calls, spawns, toasts, messages, agents, readErrors, clock, put, start, spawn, step, outcome, input,
     featureCalls, rpcCalls, supportCalls, modelStep, refusedModels, spentModels, probes,
     get appServerOpen() { return rpcChild !== undefined },
     set featureList(v: string | null) { featureList = v },
@@ -341,7 +371,7 @@ function fixture($: Engine, on: On) {
     get fallthrough() { return fallthrough },
     engineSteps,
     set gatewayUp(v: boolean) { gatewayUp = v },
-    cleanup() { files.clear(); dirs.clear(); messages.clear() },
+    cleanup() { files.clear(); dirs.clear(); versions.clear(); fileMtimes.clear(); messages.clear() },
   }
 }
 
@@ -544,12 +574,22 @@ check('invalid profile values from a tag or file run standard and toast once per
   expect(f.toasts).toEqual(['Invalid agent profile "Bad name"; running standard'])
 })
 
+const base64url = (value: string) =>
+  btoa(value).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+const jwtAuthJson = (accountId: string) => JSON.stringify({
+  tokens: {
+    id_token: `${base64url(JSON.stringify({ alg: 'RS256' }))}.${base64url(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: accountId } }))}.sig`,
+  },
+})
+
 const testAccounts = (f: Fixture) => {
   const main = f.root + '/main'
   const second = f.root + '/second'
+  f.put(main + '/auth.json', jwtAuthJson('acct-main'))
+  f.put(second + '/auth.json', jwtAuthJson('acct-second'))
   return {
     main, second, vars: { CODEX_SUBAGENTS_ACCOUNTS: 'Main=' + main + ';Second=' + second },
-    statePath: f.root + '/.claude/codex-subagents/accounts.json',
+    statePath: f.root + '/.orchestration/usage.json',
   }
 }
 const readLimits = 'account/rateLimits/read'
@@ -589,7 +629,7 @@ check('failover checks the new account for the selected profile and restores a s
   await f.step()
   expect(option(f.calls[0]!.argv, '-p')).toBe('research')
 
-  f.put(statePath, JSON.stringify({ Main: { exhaustedUntil: Date.now() + 120_000 } }))
+  f.put(statePath, JSON.stringify({ sources: { 'openai-main': { exhaustedUntil: Date.now() + 120_000 } } }))
   await $.turn.start({ agentId: 'agent-1', turnId: 'move', text: 'continue' })
   await f.step(0, 'agent-1', 'move')
   expect(f.calls[1]!.env?.CODEX_HOME).toBe(second)
@@ -614,7 +654,7 @@ check('account homes get a fresh copy of the default AGENTS.md and keep one writ
   const { main, second, vars, statePath } = testAccounts(f)
   f.put(f.root + '/.codex/AGENTS.md', '# Rules\n')
   f.put(main + '/AGENTS.md', '# Own rules\n')
-  f.put(statePath, JSON.stringify({ Main: { exhaustedUntil: Date.now() + 120_000 } }))
+  f.put(statePath, JSON.stringify({ sources: { 'openai-main': { exhaustedUntil: Date.now() + 120_000 } } }))
   await f.start(vars)
   await f.spawn({})
   await f.step()
@@ -650,7 +690,7 @@ check('a new agent retries the same task on Second after default ProfileStore Ma
   expect(f.rpcCalls.map(call => call.home)).toEqual([main, main, second])
   expect(f.appServerOpen).toBe(false)
   const { statePath } = testAccounts(f)
-  expect(JSON.parse(f.files.get(statePath)!).Main.exhaustedUntil).toBe(resetsAt * 1000)
+  expect(JSON.parse(f.files.get(statePath)!).sources['openai-main'].exhaustedUntil).toBe(resetsAt * 1000)
   expect(f.files.get(f.root + '/.claude/codex-subagents-debug.jsonl')).toContain('"ev":"account.exhausted","account":"Main"')
 })
 
@@ -662,7 +702,7 @@ check('a restored Main agent continues on Second using the saved task and answer
   await f.step()
   expect(f.report()).toContain('- Account: Main')
   f.put(f.root + '/.claude/codex-subagents/reports/restored-main.md', f.report())
-  f.put(statePath, JSON.stringify({ Main: { exhaustedUntil: Date.now() + 600_000 } }))
+  f.put(statePath, JSON.stringify({ sources: { 'openai-main': { exhaustedUntil: Date.now() + 600_000 } } }))
   await f.start(vars)
 
   await f.spawn({ resume: { agentId: 'restored-main' } }, 'restored-main')
@@ -734,10 +774,10 @@ check('reset redemption is guarded at Main even with credits and an explicit all
   expect(f.report()).toContain('- Usage resets: Second (reset)')
   expect(f.report()).toContain('- Account: Second')
   const state = JSON.parse(f.files.get(statePath)!)
-  expect(state.Main.exhaustedUntil).toBe(resetsAt * 1000)
-  expect(state.Main.lastResetAttempt).toBeUndefined()
-  expect(state.Second.exhaustedUntil).toBeUndefined()
-  expect(state.Second.lastResetAttempt.outcome).toBe('reset')
+  expect(state.sources['openai-main'].exhaustedUntil).toBe(resetsAt * 1000)
+  expect(state.sources['openai-main'].lastResetAttempt).toBeUndefined()
+  expect(state.sources['openai-second'].exhaustedUntil).toBeUndefined()
+  expect(state.sources['openai-second'].lastResetAttempt.outcome).toBe('reset')
   expect(f.files.get(f.root + '/.claude/codex-subagents-debug.jsonl')).toContain('"ev":"account.reset","account":"Second","outcome":"reset"')
 })
 
@@ -760,7 +800,7 @@ check('no credits produces an explicit failure and expired exhaustion makes Main
 
   const saved = JSON.parse(f.files.get(statePath)!)
   reported.spent.delete(main)
-  saved.Main.exhaustedUntil = Date.now() - 1
+  saved.sources['openai-main'].exhaustedUntil = Date.now() - 1
   f.put(statePath, JSON.stringify(saved))
   f.codexFailure = undefined
   await f.spawn({}, 'expired')
@@ -772,13 +812,13 @@ check('no credits produces an explicit failure and expired exhaustion makes Main
 check('a failed Second reset stays recorded and cannot be repeated during its cooldown', async (_, f) => {
   const { second, vars, statePath } = testAccounts(f)
   const until = Date.now() + 3_600_000
-  f.put(statePath, JSON.stringify({ Main: { exhaustedUntil: until }, Second: { exhaustedUntil: until } }))
+  f.put(statePath, JSON.stringify({ sources: { 'openai-main': { exhaustedUntil: until }, 'openai-second': { exhaustedUntil: until } } }))
   f.rpcHandler = (_, method) => method === consumeReset ? { outcome: 'nothingToReset' } : limits(until / 1000, 1)
   await f.start({ ...vars, CODEX_SUBAGENTS_FALLBACK: '' })
   await f.spawn()
   expect(f.input((await f.step()).chunks).message).toContain('no reset available')
   expect(f.report()).toContain('- Usage resets: Second (nothingToReset)')
-  expect(JSON.parse(f.files.get(statePath)!).Second.lastResetAttempt.outcome).toBe('nothingToReset')
+  expect(JSON.parse(f.files.get(statePath)!).sources['openai-second'].lastResetAttempt.outcome).toBe('nothingToReset')
   await f.start({ ...vars, CODEX_SUBAGENTS_FALLBACK: '' })
   await f.spawn({}, 'cooldown')
   expect(f.input((await f.step(0, 'cooldown')).chunks).message).toContain('no reset available')
@@ -790,7 +830,7 @@ check('a failed Second reset stays recorded and cannot be repeated during its co
 async function startExhausted(f: Fixture, vars: Record<string, string> = {}, fallbacks: Record<string, { exhaustedUntil: number }> = {}) {
   const { vars: accounts, statePath } = testAccounts(f)
   const until = Date.now() + 3_600_000
-  f.put(statePath, JSON.stringify({ Main: { exhaustedUntil: until }, Second: { exhaustedUntil: until }, ...fallbacks }))
+  f.put(statePath, JSON.stringify({ sources: { 'openai-main': { exhaustedUntil: until }, 'openai-second': { exhaustedUntil: until }, ...fallbacks } }))
   const local = f.root + '/Local'
   await f.start({ ...accounts, OS: 'Windows_NT', LOCALAPPDATA: local, ...vars })
   return { statePath, until, local }
@@ -849,7 +889,7 @@ check('a zero-percent Gemini window persists its reset and skips to subscription
   expect(f.calls[0]!.argv).toContain('--allow-all')
   expect(f.calls[0]!.argv).toContain('--no-custom-instructions')
   expect(f.calls[0]!.argv).toContain('--disable-builtin-mcps')
-  expect(JSON.parse(f.files.get(statePath)!)['fallback=antigravity'].exhaustedUntil).toBe(until)
+  expect(JSON.parse(f.files.get(statePath)!).sources.google.exhaustedUntil).toBe(until)
   expect(await rowLabel($, 'call-1', 'desktop')).toBe('Copilot · auto · full access')
 })
 
@@ -871,8 +911,8 @@ check('the configured Copilot model falls back to Strata after a premium request
   expect(f.calls.slice(1).map(call => option(call.argv, '--deny-tool'))).toEqual(['write', 'write'])
   expect(option(f.calls[2]!.argv, '-p')).toContain('This is a read-only task')
   const state = JSON.parse(f.files.get(statePath)!)
-  expect(state['fallback=antigravity'].exhaustedUntil).toBe(geminiReset)
-  expect(state['fallback=copilot'].exhaustedUntil).toBe(copilotReset)
+  expect(state.sources.google.exhaustedUntil).toBe(geminiReset)
+  expect(state.sources.github.exhaustedUntil).toBe(copilotReset)
   expect(f.report()).toContain('- Harness: local\n- Copilot session: ')
   expect(await rowLabel($, 'call-1', 'desktop')).toBe('Local · strata/qwen4 · read-only')
 })
@@ -928,7 +968,7 @@ check('a restored Gemini agent moves to a new Copilot session with its original 
   const restored = 'restored-gemini'
   f.put(f.root + '/.claude/codex-subagents/reports/' + restored + '.md', f.report())
   const state = JSON.parse(f.files.get(statePath)!)
-  state['fallback=antigravity'] = { exhaustedUntil: Date.now() + 120_000 }
+  state.sources.google = { exhaustedUntil: Date.now() + 120_000 }
   f.put(statePath, JSON.stringify(state))
   await $.turn.start({ agentId: restored, turnId: 'follow-up', text: 'New message detail' })
   await f.step(0, restored, 'follow-up')
@@ -1015,8 +1055,8 @@ check('the orchestrator guide names only the fallbacks the settings turn on', as
 check('past every fallback, writers run on Sonnet and readers on the local model in the Claude Code loop', async ($, f) => {
   f.gatewayUp = true
   const { statePath } = await startExhausted(f, { ANTHROPIC_BASE_URL: 'http://127.0.0.1:8796' }, {
-    'fallback=antigravity': { exhaustedUntil: Date.now() + 60_000 },
-    'fallback=copilot': { exhaustedUntil: Date.now() + 60_000 },
+    google: { exhaustedUntil: Date.now() + 60_000 },
+    github: { exhaustedUntil: Date.now() + 60_000 },
   })
   await f.spawn({ prompt: 'fix the bug' })
   await f.step()
@@ -1028,7 +1068,7 @@ check('past every fallback, writers run on Sonnet and readers on the local model
   expect(f.report()).toContain('- Fallback: Codex usage is exhausted on Main')
   await f.step(1)
   expect(f.engineSteps.at(-1)!.model).toBe('claude-sonnet-5-5')
-  expect(JSON.parse(f.files.get(statePath)!)['fallback=local']).toBeUndefined()
+  expect(JSON.parse(f.files.get(statePath)!).sources.strata).toBeUndefined()
 })
 
 check('an account whose usage is spent is skipped before Codex runs on it', async (_, f) => {
@@ -1040,12 +1080,12 @@ check('an account whose usage is spent is skipped before Codex runs on it', asyn
   await f.step()
   expect(f.calls.map(call => call.env?.CODEX_HOME)).toEqual([second])
   expect(f.rpcCalls.map(call => call.home)).toEqual([main, second])
-  expect(JSON.parse(f.files.get(statePath)!).Main.exhaustedUntil).toBe(resetsAt * 1000)
+  expect(JSON.parse(f.files.get(statePath)!).sources['openai-main'].exhaustedUntil).toBe(resetsAt * 1000)
 })
 
 check('a Claude model whose usage is spent hands the step to the next model, and later steps skip it', async (_, f) => {
   await f.start()
-  const limits = `${f.root}/.claude/codex-subagents/claude-limits.json`
+  const usageFile = `${f.root}/.orchestration/usage.json`
   f.refusedModels.add('claude-fable-5-2')
   f.spentModels.add('claude-fable-5-2')
   const moved = await f.modelStep('claude-fable-5-2')
@@ -1053,7 +1093,7 @@ check('a Claude model whose usage is spent hands the step to the next model, and
   expect(moved.chunks).toEqual([])
   expect(f.engineSteps.map(s => s.model)).toEqual(['claude-fable-5-2', 'claude-opus-5-5'])
   expect(f.toasts).toContain('Fable 5.2 usage is spent: going on with Opus 5.5.')
-  expect(Object.keys(JSON.parse(f.files.get(limits) ?? '{}'))).toEqual(['claude-fable-5-2'])
+  expect(Object.keys(JSON.parse(f.files.get(usageFile) ?? '{}').models ?? {})).toEqual(['claude-fable-5-2'])
 
   // An agent's step, too, goes straight to the next model without asking the spent one again.
   await f.modelStep('fable', 'engine-fork')
@@ -1076,8 +1116,8 @@ check('a Claude model whose usage is spent hands the step to the next model, and
 })
 
 check('spent Claude models come from the shared file until their recheck, and the chain can be turned off', async (_, f) => {
-  f.put(`${f.root}/.claude/codex-subagents/claude-limits.json`,
-    JSON.stringify({ 'claude-fable-5-2': Date.now() + 600_000, 'claude-opus-5-5': Date.now() - 1 }))
+  f.put(`${f.root}/.orchestration/usage.json`,
+    JSON.stringify({ sources: {}, models: { 'claude-fable-5-2': { exhaustedUntil: Date.now() + 600_000 }, 'claude-opus-5-5': { exhaustedUntil: Date.now() - 1 } } }))
   await f.start()
   await f.modelStep('claude-fable-5-2[1m]')
   expect(f.engineSteps.map(s => s.model)).toEqual(['claude-opus-5-5[1m]'])
@@ -1102,9 +1142,9 @@ check('spent Claude models come from the shared file until their recheck, and th
 check('all exhausted harnesses are reported with their availability', async (_, f) => {
   const until = Date.now() + 60_000
   await startExhausted(f, { CODEX_SUBAGENTS_FALLBACK: 'antigravity,copilot,local' }, {
-    'fallback=antigravity': { exhaustedUntil: until },
-    'fallback=copilot': { exhaustedUntil: until + 1000 },
-    'fallback=local': { exhaustedUntil: until + 2000 },
+    google: { exhaustedUntil: until },
+    github: { exhaustedUntil: until + 1000 },
+    strata: { exhaustedUntil: until + 2000 },
   })
   await f.spawn()
   const result = f.input((await f.step()).chunks).message
@@ -2091,25 +2131,38 @@ check('Unicode report separators cannot forge sandbox or working directory', asy
   expect(f.calls.length).toBe(3)
 })
 
-const configPath = (f: Fixture) => `${f.root}/config/codex-subagents/config.json`
+const schemePath = (f: Fixture, home = `${f.root}/.orchestration`) => `${home}/scheme.json`
+const usagePath = (f: Fixture, home = `${f.root}/.orchestration`) => `${home}/usage.json`
 
-check('settings file overrides environment for accounts, resets, model, effort, sandbox and fallback', async (_, f) => {
-  const { main, second, statePath } = testAccounts(f)
-  f.put(configPath(f), JSON.stringify({
-    version: 1,
-    sandbox: 'full-access',
-    codex: {
-      model: 'gpt-6.2-sol',
-      effort: 'xhigh',
-      accounts: [
-        { name: 'Second', home: second, resets: true },
-        { name: 'Main', home: main },
+check('scheme v2 overrides environment for sources, executors, resets, model, effort, sandbox and levels', async (_, f) => {
+  const { main, second } = testAccounts(f)
+  f.put(schemePath(f), JSON.stringify({
+    version: 2,
+    sources: [
+      { id: 'openai-second', kind: 'subscription', vendor: 'openai', name: 'Second', home: second, resets: true },
+      { id: 'openai-main', kind: 'subscription', vendor: 'openai', name: 'Main', home: main },
+      { id: 'github', kind: 'subscription', vendor: 'github', name: 'Copilot' },
+      { id: 'google', kind: 'subscription', vendor: 'google', name: 'Google AI' },
+    ],
+    subagents: {
+      sandbox: 'full-access',
+      levels: [
+        {
+          id: 'l1',
+          executors: [
+            { id: 'codex-second', agent: 'codex', source: 'openai-second', model: 'gpt-6.2-sol', effort: 'xhigh', clean: true },
+            { id: 'codex-main', agent: 'codex', source: 'openai-main', model: 'gpt-6.2-sol', effort: 'xhigh', clean: true },
+          ],
+        },
+        {
+          id: 'l2',
+          executors: [
+            { id: 'copilot', agent: 'copilot', source: 'github', model: 'gpt-file' },
+            { id: 'agy', agent: 'antigravity', source: 'google', model: 'gemini-4-neon-high' },
+          ],
+        },
       ],
     },
-    fallback: [
-      { id: 'copilot', model: 'gpt-file' },
-      { id: 'antigravity' },
-    ],
   }))
   f.rpcHandler = (_, method) => method === consumeReset
     ? { outcome: 'denied' }
@@ -2130,9 +2183,9 @@ check('settings file overrides environment for accounts, resets, model, effort, 
   expect(f.calls[0]!.argv).toContain('model_reasoning_effort="xhigh"')
   expect(f.calls[0]!.argv).toContain('--dangerously-bypass-approvals-and-sandbox')
 
-  // Exhaust both accounts: Second attempts a reset (from file resets: true), then Copilot runs with the file's model.
+  // Exhaust both Codex sources: Second attempts a reset (resets: true), then Copilot runs with the scheme's model.
   const until = Date.now() + 120_000
-  f.put(statePath, JSON.stringify({ Main: { exhaustedUntil: until }, Second: { exhaustedUntil: until } }))
+  f.put(usagePath(f), JSON.stringify({ sources: { 'openai-main': { exhaustedUntil: until }, 'openai-second': { exhaustedUntil: until } }, models: {} }))
   f.rpcCalls.length = 0
   await f.spawn({}, 'agent-2')
   await f.step(0, 'agent-2')
@@ -2141,21 +2194,34 @@ check('settings file overrides environment for accounts, resets, model, effort, 
   expect(option(f.calls[1]!.argv, '--model')).toBe('gpt-file')
 })
 
-check('off entries in the settings file are skipped for accounts and fallbacks', async (_, f) => {
-  const { main, second, statePath } = testAccounts(f)
-  f.put(configPath(f), JSON.stringify({
-    version: 1,
-    codex: {
-      accounts: [
-        { name: 'Main', home: main, off: true },
-        { name: 'Second', home: second },
+check('off executors and off sources in the scheme are skipped', async (_, f) => {
+  const { main, second } = testAccounts(f)
+  f.put(schemePath(f), JSON.stringify({
+    version: 2,
+    sources: [
+      { id: 'openai-main', kind: 'subscription', vendor: 'openai', name: 'Main', home: main, off: true },
+      { id: 'openai-second', kind: 'subscription', vendor: 'openai', name: 'Second', home: second },
+      { id: 'google', kind: 'subscription', vendor: 'google', name: 'Google AI' },
+      { id: 'github', kind: 'subscription', vendor: 'github', name: 'Copilot' },
+    ],
+    subagents: {
+      levels: [
+        {
+          id: 'l1',
+          executors: [
+            { id: 'codex-main', agent: 'codex', source: 'openai-main', model: 'gpt-6.2-sol' },
+            { id: 'codex-second', agent: 'codex', source: 'openai-second', model: 'gpt-6.2-sol' },
+          ],
+        },
+        {
+          id: 'l2',
+          executors: [
+            { id: 'agy', agent: 'antigravity', source: 'google', model: 'gemini-4-neon-high', off: true },
+            { id: 'copilot', agent: 'copilot', source: 'github', model: 'gpt-sub' },
+          ],
+        },
       ],
     },
-    fallback: [
-      { id: 'antigravity', off: true },
-      { id: 'copilot', model: 'gpt-sub' },
-      { id: 'claude', off: true },
-    ],
   }))
   await f.start()
   await f.spawn({}, 'agent-1')
@@ -2163,7 +2229,7 @@ check('off entries in the settings file are skipped for accounts and fallbacks',
   expect(f.rpcCalls.map(call => call.home)).toEqual([second])
   expect(f.calls[0]!.env?.CODEX_HOME).toBe(second)
 
-  f.put(statePath, JSON.stringify({ Second: { exhaustedUntil: Date.now() + 120_000 } }))
+  f.put(usagePath(f), JSON.stringify({ sources: { 'openai-second': { exhaustedUntil: Date.now() + 120_000 } }, models: {} }))
   await f.spawn({}, 'agent-2')
   await f.step(0, 'agent-2')
   expect(f.supportCalls).toEqual([])
@@ -2171,47 +2237,52 @@ check('off entries in the settings file are skipped for accounts and fallbacks',
   expect(option(f.calls[1]!.argv, '--model')).toBe('gpt-sub')
 })
 
-check('all Codex accounts off routes straight to fallback or fails without probing Codex', async (_, f) => {
+check('all Codex executors off routes straight to next level or fails without probing Codex', async (_, f) => {
   const { main, second } = testAccounts(f)
-  f.put(configPath(f), JSON.stringify({
-    version: 1,
-    codex: {
-      accounts: [
-        { name: 'Main', home: main, off: true },
-        { name: 'Second', home: second, off: true },
+  f.put(schemePath(f), JSON.stringify({
+    version: 2,
+    sources: [
+      { id: 'openai-main', vendor: 'openai', name: 'Main', home: main },
+      { id: 'openai-second', vendor: 'openai', name: 'Second', home: second },
+      { id: 'github', vendor: 'github', name: 'Copilot' },
+    ],
+    subagents: {
+      levels: [
+        {
+          id: 'l1',
+          executors: [
+            { id: 'codex-main', agent: 'codex', source: 'openai-main', model: 'gpt-6.2-sol', off: true },
+            { id: 'codex-second', agent: 'codex', source: 'openai-second', model: 'gpt-6.2-sol', off: true },
+          ],
+        },
+        { id: 'l2', executors: [{ id: 'copilot', agent: 'copilot', source: 'github', model: 'auto' }] },
       ],
     },
-    fallback: [{ id: 'copilot', model: 'auto' }],
   }))
   await f.start()
   await f.spawn({}, 'agent-1')
   await f.step(0, 'agent-1')
   expect(f.rpcCalls).toEqual([])
   expect(f.calls.map(call => call.argv[0])).toEqual(['fake-copilot'])
-  expect(f.report('agent-1')).toContain('- Fallback: Codex is turned off in the settings\n')
+  expect(f.report('agent-1')).toContain('- Executor: copilot\n- Source: github\n- Level: 2\n')
 
-  f.put(configPath(f), JSON.stringify({
-    version: 1,
-    codex: { accounts: [] },
-    fallback: [],
-  }))
+  f.put(schemePath(f), JSON.stringify({ version: 2, sources: [], subagents: { levels: [] } }))
   await f.spawn({}, 'agent-2')
   const failed = f.input((await f.step(0, 'agent-2')).chunks).message as string
   expect(f.rpcCalls).toEqual([])
   expect(f.calls).toHaveLength(1)
-  expect(failed).toContain('Codex is turned off in the settings')
+  expect(failed).toContain('No eligible executor')
   expect(failed).not.toContain('Codex usage is exhausted')
 })
 
-check('changing the settings file mid-session updates new agents while existing agents keep their route', async ($, f) => {
+check('changing scheme.json mid-session updates new agents while existing agents keep their route', async ($, f) => {
   const { main, second } = testAccounts(f)
-  f.put(configPath(f), JSON.stringify({
-    version: 1,
-    sandbox: 'workspace-write',
-    codex: {
-      model: 'gpt-first',
-      effort: 'low',
-      accounts: [{ name: 'Main', home: main }],
+  f.put(schemePath(f), JSON.stringify({
+    version: 2,
+    sources: [{ id: 'openai-main', vendor: 'openai', name: 'Main', home: main }],
+    subagents: {
+      sandbox: 'workspace-write',
+      levels: [{ id: 'l1', executors: [{ id: 'codex-main', agent: 'codex', source: 'openai-main', model: 'gpt-first', effort: 'low' }] }],
     },
   }))
   await f.start({ CODEX_SUBAGENTS_DEBUG: '1' })
@@ -2222,13 +2293,12 @@ check('changing the settings file mid-session updates new agents while existing 
   expect(f.calls[0]!.argv).toContain('model_reasoning_effort="low"')
   sandbox(f.calls[0]!.argv, 'workspace-write')
 
-  f.put(configPath(f), JSON.stringify({
-    version: 1,
-    sandbox: 'full-access',
-    codex: {
-      model: 'gpt-second',
-      effort: 'xhigh',
-      accounts: [{ name: 'Second', home: second }],
+  f.put(schemePath(f), JSON.stringify({
+    version: 2,
+    sources: [{ id: 'openai-second', vendor: 'openai', name: 'Second', home: second }],
+    subagents: {
+      sandbox: 'full-access',
+      levels: [{ id: 'l1', executors: [{ id: 'codex-second', agent: 'codex', source: 'openai-second', model: 'gpt-second', effort: 'xhigh' }] }],
     },
   }))
   await f.spawn({}, 'agent-2')
@@ -2252,22 +2322,30 @@ check('changing the settings file mid-session updates new agents while existing 
   expect(debugLog).toContain('"ev":"settings.reapplied"')
 })
 
-check('enabled in the settings file toggles routing on and off between agents', async ($, f) => {
-  f.put(configPath(f), JSON.stringify({ version: 1, enabled: false }))
+check('subagents.enabled toggles routing between agents and CODEX_SUBAGENTS=off overrides enabled: true', async ($, f) => {
+  const { main } = testAccounts(f)
+  const makeScheme = (enabled: boolean) => JSON.stringify({
+    version: 2,
+    sources: [{ id: 'openai-main', vendor: 'openai', name: 'Main', home: main }],
+    subagents: {
+      enabled,
+      levels: [{ id: 'l1', executors: [{ id: 'codex-main', agent: 'codex', source: 'openai-main', model: 'gpt-6.2-sol' }] }],
+    },
+  })
+  f.put(schemePath(f), makeScheme(false))
   await f.start()
   await f.spawn({ description: 'first' }, 'agent-1')
   expect((await f.step(0, 'agent-1')).result.answer).toBe('CLAUDE')
   expect(f.calls).toHaveLength(0)
   expect(f.spawns[0]!.description).toBe('first')
 
-  f.put(configPath(f), JSON.stringify({ version: 1, enabled: true }))
+  f.put(schemePath(f), makeScheme(true))
   await f.spawn({ description: 'second' }, 'agent-2')
   await f.step(0, 'agent-2')
   expect(f.calls).toHaveLength(1)
   expect(f.spawns[1]!.description).toBe('Codex · second')
 
-  // Turning routing off again passes new agents through while keeping agent-2 routed.
-  f.put(configPath(f), JSON.stringify({ version: 1, enabled: false }))
+  f.put(schemePath(f), makeScheme(false))
   await f.spawn({ description: 'third' }, 'agent-3')
   expect((await f.step(0, 'agent-3')).result.answer).toBe('CLAUDE')
   expect(f.calls).toHaveLength(1)
@@ -2277,11 +2355,17 @@ check('enabled in the settings file toggles routing on and off between agents', 
   await f.step(0, 'agent-2', 'turn-2')
   expect(f.calls).toHaveLength(2)
   expect(f.calls[1]!.argv).toContain('resume')
+
+  // CODEX_SUBAGENTS=off remains a kill switch even when the scheme has enabled: true.
+  f.put(schemePath(f), makeScheme(true))
+  await f.start({ CODEX_SUBAGENTS: 'off' })
+  await f.spawn({ description: 'killed' }, 'agent-4')
+  expect((await f.step(0, 'agent-4')).result.answer).toBe('CLAUDE')
+  expect(f.calls).toHaveLength(2)
 })
 
-check('invalid settings files and bad keys toast once and fall back to the environment', async (_, f) => {
-  const { main, second } = testAccounts(f)
-  const path = configPath(f)
+check('invalid scheme.json toasts once per distinct content and falls back to the environment', async (_, f) => {
+  const path = schemePath(f)
   f.put(path, '{ invalid json')
   await f.start({ CODEX_SUBAGENTS_MODEL: 'gpt-env', CODEX_SUBAGENTS_SANDBOX: 'full-access' })
   await f.spawn({}, 'agent-1')
@@ -2293,43 +2377,45 @@ check('invalid settings files and bad keys toast once and fall back to the envir
   expect(f.toasts).toHaveLength(1)
   expect(f.toasts[0]).toContain(path)
 
-  f.put(path, JSON.stringify({ version: 2, sandbox: 'read-only' }))
+  f.put(path, JSON.stringify({ version: 1, sandbox: 'read-only' }))
   await f.spawn({}, 'agent-3')
   await f.step(0, 'agent-3')
   expect(f.calls[2]!.argv).toContain('--dangerously-bypass-approvals-and-sandbox')
   expect(f.toasts).toHaveLength(2)
-  expect(f.toasts[1]).toContain('version 1')
+  expect(f.toasts[1]).toContain('version 2')
 
+  // Unknown source reference fails the whole scheme and falls back to env with one toast.
   f.put(path, JSON.stringify({
-    version: 1,
-    sandbox: 'workspace-write',
-    codex: {
-      model: 'gpt-good',
-      accounts: [
-        { name: 'Dup', home: main },
-        { name: 'dup', home: second },
-      ],
+    version: 2,
+    sources: [],
+    subagents: {
+      sandbox: 'read-only',
+      levels: [{ id: 'l1', executors: [{ id: 'broken', agent: 'codex', source: 'missing', model: 'gpt-6.2-sol' }] }],
     },
-    fallback: 'not-an-array',
   }))
   await f.spawn({}, 'agent-4')
   await f.step(0, 'agent-4')
-  expect(option(f.calls[3]!.argv, '-m')).toBe('gpt-good')
-  sandbox(f.calls[3]!.argv, 'workspace-write')
+  expect(option(f.calls[3]!.argv, '-m')).toBe('gpt-env')
+  expect(f.calls[3]!.argv).toContain('--dangerously-bypass-approvals-and-sandbox')
   expect(f.toasts).toHaveLength(3)
-  expect(f.toasts[2]).toContain('codex.accounts')
-  expect(f.toasts[2]).toContain('fallback')
+  expect(f.toasts[2]).toContain('missing')
 })
 
-check('claudeChain from the settings file is re-read before moving a refused step', async (_, f) => {
+check('claude-code orchestrator chain in scheme.json is re-read before moving a refused step', async (_, f) => {
   await f.start({ CODEX_SUBAGENTS_CLAUDE_CHAIN: 'off' })
-  f.put(configPath(f), JSON.stringify({
-    version: 1,
-    claudeChain: [
-      { model: 'claude-fable-5-2' },
-      { model: 'claude-opus-5-5', off: true },
-      { model: 'claude-sonnet-5-5' },
-    ],
+  f.put(schemePath(f), JSON.stringify({
+    version: 2,
+    sources: [{ id: 'anthropic', kind: 'subscription', vendor: 'anthropic', name: 'Claude' }],
+    orchestrators: [{
+      id: 'claude',
+      agent: 'claude-code',
+      source: 'anthropic',
+      models: [
+        { model: 'claude-fable-5-2' },
+        { model: 'claude-opus-5-5', off: true },
+        { model: 'claude-sonnet-5-5' },
+      ],
+    }],
   }))
   f.refusedModels.add('claude-fable-5-2')
   f.spentModels.add('claude-fable-5-2')
@@ -2337,10 +2423,16 @@ check('claudeChain from the settings file is re-read before moving a refused ste
   expect(moved.result.answer).toBe('CLAUDE')
   expect(f.engineSteps.map(step => step.model)).toEqual(['claude-fable-5-2', 'claude-sonnet-5-5'])
 
-  // Turning every entry off in the file disables the chain for the next refusal.
-  f.put(configPath(f), JSON.stringify({
-    version: 1,
-    claudeChain: [{ model: 'claude-sonnet-5-5', off: true }],
+  // Turning every model off disables the chain for the next refusal.
+  f.put(schemePath(f), JSON.stringify({
+    version: 2,
+    sources: [{ id: 'anthropic', vendor: 'anthropic', name: 'Claude' }],
+    orchestrators: [{
+      id: 'claude',
+      agent: 'claude-code',
+      source: 'anthropic',
+      models: [{ model: 'claude-sonnet-5-5', off: true }],
+    }],
   }))
   f.refusedModels.add('claude-sonnet-5-5')
   f.spentModels.add('claude-sonnet-5-5')
@@ -2348,4 +2440,417 @@ check('claudeChain from the settings file is re-read before moving a refused ste
   const stopped = await f.modelStep('claude-sonnet-5-5')
   expect(stopped.result.stopReason).toBeNull()
   expect(f.probes).toHaveLength(probes)
+
+  // A scheme with no claude-code orchestrator falls back to CODEX_SUBAGENTS_CLAUDE_CHAIN.
+  f.put(schemePath(f), JSON.stringify({
+    version: 2,
+    sources: [{ id: 'openai-own', vendor: 'openai', name: 'Codex' }],
+    orchestrators: [{ id: 'codex', agent: 'codex', source: 'openai-own', models: [{ model: 'gpt-6.2-astra' }] }],
+  }))
+  await f.start({ CODEX_SUBAGENTS_CLAUDE_CHAIN: 'claude-opus-5-5,claude-haiku-5-5' })
+  f.refusedModels.add('claude-opus-5-5')
+  f.spentModels.add('claude-opus-5-5')
+  const fromEnv = await f.modelStep('claude-opus-5-5')
+  expect(fromEnv.result.answer).toBe('CLAUDE')
+  expect(f.engineSteps.at(-1)!.model).toBe('claude-haiku-5-5')
+})
+
+check('any agent on level 1 runs before Codex on level 2, including copilot/strata and antigravity custom models', async ($, f) => {
+  const { main } = testAccounts(f)
+  f.put(`${f.root}/.copilot/providers.json`, providersJson(qwen))
+  f.put(schemePath(f), JSON.stringify({
+    version: 2,
+    sources: [
+      { id: 'strata', kind: 'local', vendor: 'strata', name: 'Strata', url: 'http://127.0.0.1:8081' },
+      { id: 'openai-main', kind: 'subscription', vendor: 'openai', name: 'Main', home: main },
+      { id: 'google', kind: 'subscription', vendor: 'google', name: 'Google AI' },
+    ],
+    subagents: {
+      sandbox: 'workspace-write',
+      levels: [
+        { id: 'l1', executors: [{ id: 'qwen', agent: 'copilot', source: 'strata', model: 'qwen4' }] },
+        { id: 'l2', executors: [{ id: 'codex-main', agent: 'codex', source: 'openai-main', model: 'gpt-6.2-sol' }] },
+        { id: 'l3', executors: [{ id: 'agy-claude', agent: 'antigravity', source: 'google', model: 'claude-sonnet-5-5-medium' }] },
+      ],
+    },
+  }))
+  await f.start()
+  await f.spawn({ prompt: 'do local work' }, 'local-first')
+  expect(f.spawns[0]!.description).toBe('Copilot · test task')
+  await f.step(0, 'local-first')
+  expect(f.calls[0]!.argv[0]).toBe('fake-copilot')
+  expect(option(f.calls[0]!.argv, '--model')).toBe('strata/qwen4')
+  expect(f.calls[0]!.argv).toContain('--sandbox')
+  expect(f.rpcCalls).toEqual([])
+  expect(f.report('local-first')).toContain('- Executor: qwen\n- Source: strata\n- Level: 1\n')
+
+  // Exhaust strata and codex-main -> falls through to level 3 antigravity with its configured --model.
+  const until = Date.now() + 120_000
+  f.put(usagePath(f), JSON.stringify({ sources: { strata: { exhaustedUntil: until }, 'openai-main': { exhaustedUntil: until } }, models: {} }))
+  await f.spawn({ prompt: 'fallback to agy' }, 'agy-third')
+  await f.step(0, 'agy-third')
+  expect(f.calls[1]!.argv[0]).toBe('agy')
+  expect(option(f.calls[1]!.argv, '--model')).toBe('claude-sonnet-5-5-medium')
+  expect(f.report('agy-third')).toContain('- Executor: agy-claude\n- Source: google\n- Level: 3\n')
+})
+
+check('named model routes to its offering executor and substitutes after the first offering executor when exhausted', async (_, f) => {
+  const { main, second } = testAccounts(f)
+  f.put(`${main}/models_cache.json`, JSON.stringify({ models: [{ slug: 'gpt-6.1-terra' }, { slug: 'gpt-6.2-sol' }] }))
+  f.put(`${second}/models_cache.json`, JSON.stringify({ models: [{ slug: 'gpt-6.1-terra' }, { slug: 'gpt-6.2-sol' }] }))
+  f.put(`${f.root}/.copilot/providers.json`, providersJson(qwen))
+  f.put(schemePath(f), JSON.stringify({
+    version: 2,
+    sources: [
+      { id: 'strata', kind: 'local', vendor: 'strata', name: 'Strata', url: 'http://127.0.0.1:8081' },
+      { id: 'openai-main', kind: 'subscription', vendor: 'openai', name: 'Main', home: main },
+      { id: 'google', kind: 'subscription', vendor: 'google', name: 'Google AI' },
+      { id: 'openai-second', kind: 'subscription', vendor: 'openai', name: 'Second', home: second },
+      { id: 'github', kind: 'subscription', vendor: 'github', name: 'Copilot' },
+    ],
+    subagents: {
+      levels: [
+        { id: 'l1', executors: [{ id: 'qwen', agent: 'copilot', source: 'strata', model: 'qwen4' }] },
+        { id: 'l2', executors: [{ id: 'codex-main', agent: 'codex', source: 'openai-main', model: 'gpt-6.2-sol' }] },
+        { id: 'l3', executors: [{ id: 'agy', agent: 'antigravity', source: 'google', model: 'gemini-4-neon-high' }] },
+        { id: 'l4', executors: [{ id: 'codex-second', agent: 'codex', source: 'openai-second', model: 'gpt-6.2-sol' }] },
+        { id: 'l5', executors: [{ id: 'copilot', agent: 'copilot', source: 'github', model: 'auto' }] },
+      ],
+    },
+  }))
+  await f.start()
+
+  // Named model gpt-6.1-terra skips level 1 (qwen) and picks first offering executor (codex-main on level 2).
+  await f.spawn({ prompt: '[model: gpt-6.1-terra] inspect' }, 'named-1')
+  await f.step(0, 'named-1')
+  expect(f.calls[0]!.env?.CODEX_HOME).toBe(main)
+  expect(option(f.calls[0]!.argv, '-m')).toBe('gpt-6.1-terra')
+
+  // Exhaust codex-main -> moves to second offering executor (codex-second on level 4) still on gpt-6.1-terra.
+  const until = Date.now() + 120_000
+  f.put(usagePath(f), JSON.stringify({ sources: { 'openai-main': { exhaustedUntil: until } }, models: {} }))
+  await f.spawn({ prompt: '[model: gpt-6.1-terra] inspect 2' }, 'named-2')
+  await f.step(0, 'named-2')
+  expect(f.calls[1]!.env?.CODEX_HOME).toBe(second)
+  expect(option(f.calls[1]!.argv, '-m')).toBe('gpt-6.1-terra')
+
+  // Exhaust BOTH offering executors -> moves to the next eligible executor AFTER the first offering one (level 3 agy, NOT level 1 qwen), on agy's default model.
+  f.put(usagePath(f), JSON.stringify({ sources: { 'openai-main': { exhaustedUntil: until }, 'openai-second': { exhaustedUntil: until } }, models: {} }))
+  await f.spawn({ prompt: '[model: gpt-6.1-terra] inspect 3' }, 'named-3')
+  await f.step(0, 'named-3')
+  expect(f.calls[2]!.argv[0]).toBe('agy')
+  expect(option(f.calls[2]!.argv, '--model')).toBe('gemini-4-neon-high')
+})
+
+check('tasks filter selects writers vs read-only executors and unsupported opencode logs one debug event without toast', async (_, f) => {
+  f.gatewayUp = true
+  f.put(schemePath(f), JSON.stringify({
+    version: 2,
+    sources: [
+      { id: 'openrouter', kind: 'api', vendor: 'openrouter', name: 'OpenRouter', keyEnv: 'OPENROUTER_API_KEY' },
+      { id: 'anthropic', kind: 'subscription', vendor: 'anthropic', name: 'Claude' },
+      { id: 'strata', kind: 'local', vendor: 'strata', name: 'Strata' },
+      { id: 'github', kind: 'subscription', vendor: 'github', name: 'Copilot' },
+    ],
+    subagents: {
+      levels: [
+        { id: 'l1', executors: [{ id: 'oc', agent: 'opencode', source: 'openrouter', model: 'or-model' }] },
+        {
+          id: 'l2',
+          executors: [
+            { id: 'claude-writers', agent: 'claude-code', source: 'anthropic', model: 'claude-sonnet-5-5', tasks: 'writers' },
+            { id: 'claude-local', agent: 'claude-code', source: 'strata', model: 'local', tasks: 'read-only' },
+            { id: 'copilot-all', agent: 'copilot', source: 'github', model: 'auto' },
+          ],
+        },
+      ],
+    },
+  }))
+  await f.start({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:8796', CODEX_SUBAGENTS_DEBUG: '1' })
+  await f.spawn({ prompt: 'write code' }, 'writer-1')
+  await f.step(0, 'writer-1')
+  await f.spawn({ subagentType: 'Explore', prompt: 'read code' }, 'reader-1')
+  await f.step(0, 'reader-1')
+  expect(f.engineSteps.map(s => s.model)).toEqual(['claude-sonnet-5-5', 'local'])
+  expect(f.calls).toEqual([])
+  expect(f.toasts).toEqual([])
+  const log = f.files.get(`${f.root}/.claude/codex-subagents-debug.jsonl`) ?? ''
+  expect(log.match(/"ev":"agent\.unsupported","agent":"opencode"/g)?.length).toBe(1)
+
+  // Without gateway, claude-local is ineligible so read-only skips claude-writers and lands on copilot-all.
+  f.gatewayUp = false
+  await f.start({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:8796' })
+  await f.spawn({ subagentType: 'Explore', prompt: 'read without gateway' }, 'reader-2')
+  await f.step(0, 'reader-2')
+  expect(f.calls[0]!.argv[0]).toBe('fake-copilot')
+  expect(option(f.calls[0]!.argv, '--model')).toBe('auto')
+})
+
+check('Main is never reset even when scheme.json sets resets: true on it', async (_, f) => {
+  const { main, second } = testAccounts(f)
+  const resetsAt = Math.floor(Date.now() / 1000) + 3600
+  const reported = usage(resetsAt, 2)
+  f.rpcHandler = reported.handler
+  f.codexFailure = request => reported.fail(request,
+    request.env?.CODEX_HOME === main || !f.rpcCalls.some(call => call.method === consumeReset) ? usageFailure : undefined)
+  f.put(schemePath(f), JSON.stringify({
+    version: 2,
+    sources: [
+      { id: 'openai-main', vendor: 'openai', name: 'Main', home: main, resets: true },
+      { id: 'openai-second', vendor: 'openai', name: 'Second', home: second, resets: true },
+    ],
+    subagents: {
+      levels: [{
+        id: 'l1',
+        executors: [
+          { id: 'codex-main', agent: 'codex', source: 'openai-main', model: 'gpt-6.2-sol' },
+          { id: 'codex-second', agent: 'codex', source: 'openai-second', model: 'gpt-6.2-sol' },
+        ],
+      }],
+    },
+  }))
+  await f.start()
+  await f.spawn({}, 'guard-main')
+  const result = await f.step(0, 'guard-main')
+  expect(f.input(result.chunks).message).toContain('done')
+  expect(f.rpcCalls.filter(call => call.method === consumeReset).map(call => call.home)).toEqual([second])
+  const saved = JSON.parse(f.files.get(usagePath(f))!)
+  expect(saved.sources['openai-main'].lastResetAttempt).toBeUndefined()
+  expect(saved.sources['openai-second'].lastResetAttempt.outcome).toBe('reset')
+})
+
+check('a Codex source sharing Main account id is never reset, while Second with a different id is', async (_, f) => {
+  const { main, second } = testAccounts(f)
+  const own = f.root + '/.codex'
+  f.put(own + '/auth.json', jwtAuthJson('acct-main'))
+  const resetsAt = Math.floor(Date.now() / 1000) + 3600
+  const reported = usage(resetsAt, 2)
+  f.rpcHandler = reported.handler
+  f.codexFailure = request => reported.fail(request,
+    request.env?.CODEX_HOME !== second || !f.rpcCalls.some(call => call.method === consumeReset) ? usageFailure : undefined)
+  f.put(schemePath(f), JSON.stringify({
+    version: 2,
+    sources: [
+      { id: 'openai-own', vendor: 'openai', name: 'Codex', home: own, resets: true },
+      { id: 'openai-main', vendor: 'openai', name: 'Main', home: main, resets: false },
+      { id: 'openai-second', vendor: 'openai', name: 'Second', home: second, resets: true },
+    ],
+    subagents: {
+      levels: [{
+        id: 'l1',
+        executors: [
+          { id: 'codex-own', agent: 'codex', source: 'openai-own', model: 'gpt-6.2-sol' },
+          { id: 'codex-main', agent: 'codex', source: 'openai-main', model: 'gpt-6.2-sol' },
+          { id: 'codex-second', agent: 'codex', source: 'openai-second', model: 'gpt-6.2-sol' },
+        ],
+      }],
+    },
+  }))
+  await f.start()
+  await f.spawn({}, 'guard-same-acct')
+  const result = await f.step(0, 'guard-same-acct')
+  expect(f.input(result.chunks).message).toContain('done')
+  expect(f.rpcCalls.filter(call => call.method === consumeReset).map(call => call.home)).toEqual([second])
+  const saved = JSON.parse(f.files.get(usagePath(f))!)
+  expect(saved.sources['openai-own'].lastResetAttempt).toBeUndefined()
+  expect(saved.sources['openai-main'].lastResetAttempt).toBeUndefined()
+  expect(saved.sources['openai-second'].lastResetAttempt.outcome).toBe('reset')
+})
+
+check('Main account id falls back to ProfileStore account-2 and unreadable auth.json fails closed', async (_, f) => {
+  const localAppData = f.root + '/LocalAppData'
+  const own = f.root + '/.codex'
+  const missing = f.root + '/missing-auth'
+  const other = f.root + '/other'
+  f.put(localAppData + '/ProfileStore/codex-homes/account-2/auth.json', JSON.stringify({ tokens: { account_id: 'acct-main' } }))
+  f.put(own + '/auth.json', jwtAuthJson('acct-main'))
+  f.put(other + '/auth.json', jwtAuthJson('acct-other'))
+  const resetsAt = Math.floor(Date.now() / 1000) + 3600
+  const reported = usage(resetsAt, 2)
+  f.rpcHandler = reported.handler
+  f.codexFailure = request => reported.fail(request,
+    request.env?.CODEX_HOME !== other || !f.rpcCalls.some(call => call.method === consumeReset) ? usageFailure : undefined)
+  f.put(schemePath(f), JSON.stringify({
+    version: 2,
+    sources: [
+      { id: 'openai-own', vendor: 'openai', name: 'Codex', home: own, resets: true },
+      { id: 'openai-missing', vendor: 'openai', name: 'NoAuth', home: missing, resets: true },
+      { id: 'openai-other', vendor: 'openai', name: 'Third', home: other, resets: true },
+    ],
+    subagents: {
+      levels: [{
+        id: 'l1',
+        executors: [
+          { id: 'codex-own', agent: 'codex', source: 'openai-own', model: 'gpt-6.2-sol' },
+          { id: 'codex-missing', agent: 'codex', source: 'openai-missing', model: 'gpt-6.2-sol' },
+          { id: 'codex-other', agent: 'codex', source: 'openai-other', model: 'gpt-6.2-sol' },
+        ],
+      }],
+    },
+  }))
+  await f.start({ LOCALAPPDATA: localAppData })
+  await f.spawn({}, 'guard-profilestore-fallback')
+  const result = await f.step(0, 'guard-profilestore-fallback')
+  expect(f.input(result.chunks).message).toContain('done')
+  expect(f.rpcCalls.filter(call => call.method === consumeReset).map(call => call.home)).toEqual([other])
+  const saved = JSON.parse(f.files.get(usagePath(f))!)
+  expect(saved.sources['openai-own'].lastResetAttempt).toBeUndefined()
+  expect(saved.sources['openai-missing'].lastResetAttempt).toBeUndefined()
+  expect(saved.sources['openai-other'].lastResetAttempt.outcome).toBe('reset')
+})
+
+check('usage.json migrates accounts.json and claude-limits.json once, recovers stale locks, and honours ORCHESTRATION_HOME', async (_, f) => {
+  const { main, second, vars } = testAccounts(f)
+  const customHome = `${f.root}/custom-orch`
+  const future = Date.now() + 300_000
+  f.put(`${f.root}/.claude/codex-subagents/accounts.json`, JSON.stringify({
+    Main: { exhaustedUntil: future },
+    Second: { lastResetAttempt: { at: Date.now() - 1000, outcome: 'reset' } },
+    'fallback=antigravity': { exhaustedUntil: future + 1000 },
+  }))
+  f.put(`${f.root}/.claude/codex-subagents/claude-limits.json`, JSON.stringify({
+    'claude-fable-5-2': future + 2000,
+  }))
+  // Pre-seed a stale lock file (> 10 s old) to verify stale-lock recovery.
+  const lock = `${usagePath(f, customHome)}.lock`
+  f.put(lock, JSON.stringify({ at: Date.now() - 20_000 }))
+  f.fileMtimes.set(lock, Date.now() - 20_000)
+
+  await f.start({ ...vars, ORCHESTRATION_HOME: customHome })
+  expect(f.files.has(lock)).toBe(false)
+  const migrated = JSON.parse(f.files.get(usagePath(f, customHome))!)
+  expect(migrated.sources['openai-main'].exhaustedUntil).toBe(future)
+  expect(migrated.sources['openai-second'].lastResetAttempt.outcome).toBe('reset')
+  expect(migrated.sources.google.exhaustedUntil).toBe(future + 1000)
+  expect(migrated.models['claude-fable-5-2'].exhaustedUntil).toBe(future + 2000)
+
+  // Spawn skips exhausted Main and uses Second; legacy files are untouched on subsequent writes.
+  await f.spawn({}, 'after-migrate')
+  await f.step(0, 'after-migrate')
+  expect(f.calls[0]!.env?.CODEX_HOME).toBe(second)
+  await f.modelStep('claude-fable-5-2')
+  expect(f.engineSteps.at(-1)!.model).toBe('claude-opus-5-5')
+})
+
+check('rules section in prompt.compose includes syntax, guide and only models offered by enabled executors', async ($, f) => {
+  const { main } = testAccounts(f)
+  f.put(`${main}/models_cache.json`, JSON.stringify({ models: [{ slug: 'gpt-6.1-terra' }, { slug: 'gpt-6.2-sol' }] }))
+  f.put(schemePath(f), JSON.stringify({
+    version: 2,
+    sources: [
+      { id: 'openai-main', vendor: 'openai', name: 'Main', home: main },
+      { id: 'google', vendor: 'google', name: 'Google AI', off: true },
+      { id: 'anthropic', vendor: 'anthropic', name: 'Claude' },
+    ],
+    subagents: {
+      levels: [
+        { id: 'l1', executors: [{ id: 'codex-main', agent: 'codex', source: 'openai-main', model: 'gpt-6.2-sol' }] },
+        { id: 'l2', executors: [{ id: 'agy', agent: 'antigravity', source: 'google', model: 'gemini-4-neon-high' }] },
+        { id: 'l3', executors: [{ id: 'claude-w', agent: 'claude-code', source: 'anthropic', model: 'claude-sonnet-5-5', tasks: 'writers' }] },
+      ],
+    },
+    rules: {
+      guide: 'Give subagents self-contained tasks and verify diffs.',
+      models: [
+        { model: 'gpt-6.1-terra', effort: 'medium', when: 'Read-only search and summaries.' },
+        { model: 'gpt-6.2-sol', effort: 'high', when: 'Code edits and debugging.' },
+        { model: 'gemini-4-neon-high', when: 'Should be hidden because google source is off.' },
+        { model: 'unknown-model', when: 'Should be hidden because no executor offers it.' },
+        { model: 'claude-sonnet-5-5', effort: 'high', when: 'Claude native edits.' },
+      ],
+    },
+  }))
+  await f.start()
+  const section = (await $.prompt.compose(composeFor(['Agent']))).sections.find(s => s.id === 'subagents-on-codex:native-agents')?.text ?? ''
+  expect(section).toContain('[model: <id>]')
+  expect(section).toContain('[model: sonnet]')
+  expect(section).toContain('Give subagents self-contained tasks and verify diffs.')
+  expect(section).toContain('`gpt-6.1-terra` (effort: `medium`): Read-only search and summaries.')
+  expect(section).toContain('`gpt-6.2-sol` (effort: `high`): Code edits and debugging.')
+  expect(section).toContain('`claude-sonnet-5-5` (effort: `high`): Claude native edits.')
+  expect(section).not.toContain('gemini-4-neon-high')
+  expect(section).not.toContain('unknown-model')
+})
+
+check('reports record Executor, Source, Level, Orchestrator and Started, and preserve Started across updates', async (_, f) => {
+  const { main } = testAccounts(f)
+  f.put(schemePath(f), JSON.stringify({
+    version: 2,
+    sources: [
+      { id: 'openai-main', vendor: 'openai', name: 'Main', home: main },
+      { id: 'anthropic', vendor: 'anthropic', name: 'Claude' },
+    ],
+    subagents: {
+      levels: [
+        { id: 'l1', executors: [{ id: 'codex-main', agent: 'codex', source: 'openai-main', model: 'gpt-6.2-sol' }] },
+        { id: 'l2', executors: [{ id: 'claude-w', agent: 'claude-code', source: 'anthropic', model: 'claude-sonnet-5-5' }] },
+      ],
+    },
+  }))
+  await f.start()
+  await f.spawn({ prompt: 'do work' }, 'rep-cli')
+  const initialStarted = /^- Started: (\S+)$/m.exec(f.report('rep-cli'))?.[1]
+  expect(initialStarted).toMatch(/^\d{4}-\d\d-\d\dT/)
+  await f.step(0, 'rep-cli')
+  const report = f.report('rep-cli')
+  expect(report).toContain('- Orchestrator: claude\n')
+  expect(report).toContain('- Executor: codex-main\n')
+  expect(report).toContain('- Source: openai-main\n')
+  expect(report).toContain('- Level: 1\n')
+  expect(report).toContain(`- Started: ${initialStarted}\n`)
+
+  await f.spawn({ prompt: '[model: sonnet] native work' }, 'rep-native')
+  const nativeReport = f.report('rep-native')
+  expect(nativeReport).toContain('- Orchestrator: claude\n')
+  expect(nativeReport).toContain('- Executor: claude-w\n')
+  expect(nativeReport).toContain('- Source: anthropic\n')
+  expect(nativeReport).toContain('- Level: 2\n')
+  expect(nativeReport).toMatch(/^- Started: \d{4}-\d\d-\d\dT/m)
+})
+
+check('session.measure writes claude-usage.json atomically when rate-limit windows change', async ($, f) => {
+  await f.start()
+  const path = `${f.root}/.orchestration/claude-usage.json`
+  const resets5h = '2026-12-11T18:00:00.000Z'
+  const resetsWeek = '2026-12-17T00:00:00.000Z'
+  await $.session.measure({
+    context: { window: 200_000 },
+    rateLimits: [
+      { kind: 'five_hour', percentUsed: 12.5, resetsAt: resets5h },
+      { kind: 'seven_day', percentUsed: 42, resetsAt: resetsWeek },
+      { kind: 'spend_limit', percentUsed: 5 },
+    ],
+    changed: ['rateLimits'],
+  })
+  const firstVersion = f.versions.get(path)
+  expect(firstVersion).toBe(1)
+  const written = JSON.parse(f.files.get(path)!)
+  expect(written.at).toMatch(/^\d{4}-\d\d-\d\dT/)
+  expect(written.windows).toEqual([
+    { name: '5h', usedPercent: 12.5, resetsAt: resets5h },
+    { name: 'week', usedPercent: 42, resetsAt: resetsWeek },
+  ])
+
+  // Identical rateLimits do not rewrite the file.
+  await $.session.measure({
+    context: { window: 200_000 },
+    rateLimits: [
+      { kind: 'five_hour', percentUsed: 12.5, resetsAt: resets5h },
+      { kind: 'seven_day', percentUsed: 42, resetsAt: resetsWeek },
+    ],
+    changed: ['rateLimits'],
+  })
+  expect(f.versions.get(path)).toBe(1)
+
+  // Changed utilisation rewrites the file.
+  await $.session.measure({
+    context: { window: 200_000 },
+    rateLimits: [
+      { kind: 'five_hour', percentUsed: 14, resetsAt: resets5h },
+      { kind: 'seven_day', percentUsed: 42, resetsAt: resetsWeek },
+    ],
+    changed: ['rateLimits'],
+  })
+  expect(f.versions.get(path)).toBe(2)
+  expect(JSON.parse(f.files.get(path)!).windows[0].usedPercent).toBe(14)
 })
