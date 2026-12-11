@@ -1,0 +1,421 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertCircle, RefreshCw } from 'lucide-react';
+import { TopBar } from './components/TopBar.jsx';
+import { SchemeView } from './components/SchemeView.jsx';
+import { MonitoringView } from './components/MonitoringView.jsx';
+import { StatsView } from './components/StatsView.jsx';
+import { Toast } from './components/Toast.jsx';
+import { normalizeCatalog, normalizeHistory, normalizeStatus } from './domain/normalize.js';
+
+const SAVE_DEBOUNCE_MS = 400;
+const STATUS_POLL_MS = 15000;
+const UNDO_LIMIT = 50;
+
+const clone = (obj) => structuredClone(obj);
+
+export default function App() {
+  const api = window.api;
+
+  const [view, setView] = useState('scheme');
+  const [loading, setLoading] = useState(true);
+  const [bootError, setBootError] = useState(null);
+
+  const [scheme, setScheme] = useState(null);
+  const [schemeSource, setSchemeSource] = useState('file');
+  const [etag, setEtag] = useState('none');
+  const [problems, setProblems] = useState([]);
+
+  const [catalog, setCatalog] = useState(() => normalizeCatalog(null));
+  const [status, setStatus] = useState(() => normalizeStatus(null));
+  const [statusUpdatedAt, setStatusUpdatedAt] = useState(null);
+  const [statusLoading, setStatusLoading] = useState(false);
+  const [statusError, setStatusError] = useState(null);
+
+  const [statsDays, setStatsDays] = useState(7);
+  const [statsHistory, setStatsHistory] = useState(() => normalizeHistory(null, 7));
+  const [statsLoading, setStatsLoading] = useState(false);
+  const [statsError, setStatsError] = useState(null);
+  const [recentEvents, setRecentEvents] = useState([]);
+
+  const [selected, setSelected] = useState(null);
+  const [focusNodeId, setFocusNodeId] = useState(null);
+
+  const [undoStack, setUndoStack] = useState([]);
+  const [redoStack, setRedoStack] = useState([]);
+  const [saveState, setSaveState] = useState('idle');
+  const [saveError, setSaveError] = useState(null);
+  const [toast, setToast] = useState(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const schemeRef = useRef(null);
+  const etagRef = useRef('none');
+  const saveTimerRef = useRef(null);
+  const savingRef = useRef(false);
+  const saveAgainRef = useRef(false);
+  const toastTimerRef = useRef(null);
+  const lastStatusPushRef = useRef(0);
+
+  schemeRef.current = scheme;
+  etagRef.current = etag;
+
+  const showToast = useCallback((message, { tone = 'default', canUndo = false } = {}) => {
+    clearTimeout(toastTimerRef.current);
+    setToast({ message, tone, canUndo });
+    toastTimerRef.current = setTimeout(() => setToast(null), 4200);
+  }, []);
+
+  const refreshStatus = useCallback(
+    async (force = false) => {
+      if (!api?.status) return;
+      setStatusLoading(true);
+      try {
+        const raw = await api.status(force ? { force: true } : undefined);
+        setStatus(normalizeStatus(raw));
+        setStatusUpdatedAt(Date.now());
+        lastStatusPushRef.current = Date.now();
+        setStatusError(null);
+      } catch (err) {
+        setStatusError(err?.message || 'Ошибка чтения состояния');
+      } finally {
+        setStatusLoading(false);
+      }
+    },
+    [api]
+  );
+
+  const loadHistory = useCallback(
+    async (daysToLoad, { updateEvents = false } = {}) => {
+      if (!api?.history) return;
+      if (!updateEvents) setStatsLoading(true);
+      try {
+        const raw = await api.history(daysToLoad);
+        const norm = normalizeHistory(raw, daysToLoad);
+        if (updateEvents) {
+          setRecentEvents(norm.events || []);
+        } else {
+          setStatsHistory(norm);
+          setStatsError(null);
+          if (norm.events?.length) setRecentEvents(norm.events);
+        }
+      } catch (err) {
+        if (!updateEvents) setStatsError(err?.message || 'Ошибка чтения истории');
+      } finally {
+        if (!updateEvents) setStatsLoading(false);
+      }
+    },
+    [api]
+  );
+
+  const bootstrap = useCallback(async () => {
+    if (!api?.scheme?.load) {
+      setBootError('Мост приложения (window.api) недоступен.');
+      setLoading(false);
+      return;
+    }
+    setLoading(true);
+    setBootError(null);
+    try {
+      const loaded = await api.scheme.load();
+      setScheme(loaded.scheme);
+      setSchemeSource(loaded.source || 'file');
+      setEtag(loaded.etag || 'none');
+      setProblems(loaded.problems || []);
+      setSaveState(loaded.problems?.length ? 'error' : 'saved');
+      setLoading(false);
+
+      if (api.catalog) {
+        api.catalog()
+          .then((catRaw) => setCatalog(normalizeCatalog(catRaw)))
+          .catch(() => {});
+      }
+      refreshStatus(false);
+      loadHistory(7);
+    } catch (err) {
+      setBootError(err?.message || 'Не удалось загрузить схему оркестрации.');
+      setLoading(false);
+    }
+  }, [api, refreshStatus, loadHistory]);
+
+  useEffect(() => {
+    bootstrap();
+  }, [bootstrap]);
+
+  // Reload history when period changes or Stats/Monitoring view opens
+  useEffect(() => {
+    if (loading || bootError) return;
+    if (view === 'stats') {
+      loadHistory(statsDays);
+    } else if (view === 'monitoring') {
+      loadHistory(1, { updateEvents: true });
+    }
+  }, [view, statsDays, loading, bootError, loadHistory]);
+
+  // Subscribe to external scheme changes & main-process status updates
+  useEffect(() => {
+    if (!api) return undefined;
+    const unsubScheme = api.onSchemeChanged?.(async () => {
+      try {
+        const loaded = await api.scheme.load();
+        if (loaded.etag && loaded.etag === etagRef.current) return;
+        clearTimeout(saveTimerRef.current);
+        setScheme(loaded.scheme);
+        setSchemeSource(loaded.source || 'file');
+        setEtag(loaded.etag || 'none');
+        setProblems(loaded.problems || []);
+        setUndoStack([]);
+        setRedoStack([]);
+        setSaveState('saved');
+        setSaveError(null);
+        showToast('Схему поменяли снаружи — показал новую', { tone: 'default', canUndo: false });
+      } catch {
+        // ignore transient reload errors
+      }
+    });
+
+    const unsubStatus = api.onStatusUpdated?.((raw) => {
+      setStatus(normalizeStatus(raw));
+      setStatusUpdatedAt(Date.now());
+      lastStatusPushRef.current = Date.now();
+      setStatusError(null);
+    });
+
+    return () => {
+      unsubScheme?.();
+      unsubStatus?.();
+    };
+  }, [api, showToast]);
+
+  // Fallback status polling (e.g. browser/Playwright where main isn't pushing)
+  useEffect(() => {
+    if (loading || bootError) return undefined;
+    const timer = setInterval(() => {
+      if (Date.now() - lastStatusPushRef.current >= STATUS_POLL_MS - 1500) {
+        refreshStatus(false);
+      }
+    }, STATUS_POLL_MS);
+    return () => clearInterval(timer);
+  }, [loading, bootError, refreshStatus]);
+
+  // Live 1s clock for Monitoring timers ("обновлено N с назад" & elapsed)
+  useEffect(() => {
+    if (view !== 'monitoring') return undefined;
+    setNowMs(Date.now());
+    const t = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [view]);
+
+  // Autosave flush
+  const flushSave = useCallback(async () => {
+    if (!api?.scheme?.save || !schemeRef.current) return;
+    if (savingRef.current) {
+      saveAgainRef.current = true;
+      return;
+    }
+    savingRef.current = true;
+    setSaveState('saving');
+    try {
+      const res = await api.scheme.save(schemeRef.current, etagRef.current);
+      if (res?.status === 200) {
+        setEtag(res.etag || etagRef.current);
+        setSchemeSource(res.source || 'file');
+        setProblems([]);
+        setSaveError(null);
+        setSaveState('saved');
+      } else if (res?.status === 409) {
+        clearTimeout(saveTimerRef.current);
+        if (res.scheme) setScheme(res.scheme);
+        setEtag(res.etag || 'none');
+        setSchemeSource(res.source || 'file');
+        setProblems(res.problems || []);
+        setUndoStack([]);
+        setRedoStack([]);
+        setSaveState('saved');
+        setSaveError(null);
+        showToast('Схему поменяли снаружи — показал новую', { tone: 'default', canUndo: false });
+      } else if (res?.status === 400) {
+        const list = Array.isArray(res.problems)
+          ? res.problems
+          : [res.error || 'Схема содержит ошибки'];
+        setProblems(list);
+        const firstMsg = typeof list[0] === 'string' ? list[0] : list[0]?.message || 'Ошибка проверки схемы';
+        setSaveError(firstMsg);
+        setSaveState('error');
+        showToast(firstMsg, { tone: 'error', canUndo: false });
+      } else {
+        const msg = res?.error || 'Не удалось сохранить схему';
+        setSaveError(msg);
+        setSaveState('error');
+        showToast(msg, { tone: 'error', canUndo: false });
+      }
+    } catch (err) {
+      const msg = err?.message || 'Ошибка сохранения схемы';
+      setSaveError(msg);
+      setSaveState('error');
+      showToast(msg, { tone: 'error', canUndo: false });
+    } finally {
+      savingRef.current = false;
+      if (saveAgainRef.current) {
+        saveAgainRef.current = false;
+        flushSave();
+      }
+    }
+  }, [api, showToast]);
+
+  const scheduleSave = useCallback(() => {
+    clearTimeout(saveTimerRef.current);
+    setSaveState('saving');
+    saveTimerRef.current = setTimeout(() => {
+      flushSave();
+    }, SAVE_DEBOUNCE_MS);
+  }, [flushSave]);
+
+  const mutateScheme = useCallback(
+    (messageOrFn, mutator) => {
+      const prev = schemeRef.current;
+      if (!prev) return;
+      const next = clone(prev);
+      mutator(next);
+      setUndoStack((stack) => [...stack.slice(-(UNDO_LIMIT - 1)), prev]);
+      setRedoStack([]);
+      schemeRef.current = next;
+      setScheme(next);
+      const msg = typeof messageOrFn === 'function' ? messageOrFn() : messageOrFn;
+      if (msg) showToast(msg, { tone: 'default', canUndo: true });
+      scheduleSave();
+    },
+    [scheduleSave, showToast]
+  );
+
+  const handleUndo = useCallback(() => {
+    setUndoStack((stack) => {
+      if (!stack.length) return stack;
+      const previous = stack[stack.length - 1];
+      const current = schemeRef.current;
+      if (current) setRedoStack((r) => [...r, current]);
+      schemeRef.current = previous;
+      setScheme(previous);
+      showToast('Отменено', { tone: 'default', canUndo: false });
+      scheduleSave();
+      return stack.slice(0, -1);
+    });
+  }, [scheduleSave, showToast]);
+
+  const handleRedo = useCallback(() => {
+    setRedoStack((stack) => {
+      if (!stack.length) return stack;
+      const restored = stack[stack.length - 1];
+      const current = schemeRef.current;
+      if (current) setUndoStack((u) => [...u, current]);
+      schemeRef.current = restored;
+      setScheme(restored);
+      showToast('Повторено', { tone: 'default', canUndo: false });
+      scheduleSave();
+      return stack.slice(0, -1);
+    });
+  }, [scheduleSave, showToast]);
+
+  const handleSelectSourceFromAnywhere = useCallback((sourceId) => {
+    setView('scheme');
+    setSelected({ type: 'source', id: sourceId });
+    setFocusNodeId(`source:${sourceId}`);
+    setTimeout(() => setFocusNodeId(null), 300);
+  }, []);
+
+  const platform = api?.platform || 'win32';
+
+  return (
+    <div className="app-shell" data-platform={platform}>
+      <TopBar
+        view={view}
+        onChangeView={setView}
+        sources={scheme?.sources || []}
+        status={status}
+        saveState={saveState}
+        saveError={saveError}
+        canUndo={undoStack.length > 0}
+        canRedo={redoStack.length > 0}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        onSelectSource={handleSelectSourceFromAnywhere}
+        nowMs={nowMs}
+      />
+
+      <main className="app-main">
+        {loading ? (
+          <div className="state-center">
+            <div className="skeleton-board" aria-label="Загрузка схемы">
+              <div className="skel skel-top" />
+              <div className="skel skel-lane" />
+              <div className="skel skel-lane" />
+            </div>
+          </div>
+        ) : bootError ? (
+          <div className="state-center">
+            <div className="error-box">
+              <AlertCircle size={22} />
+              <h1>Не удалось открыть схему</h1>
+              <p>{bootError}</p>
+              <button type="button" className="btn btn-primary" onClick={bootstrap}>
+                <RefreshCw size={14} />
+                Повторить
+              </button>
+            </div>
+          </div>
+        ) : view === 'scheme' ? (
+          <SchemeView
+            scheme={scheme}
+            schemeSource={schemeSource}
+            catalog={catalog}
+            status={status}
+            problems={problems}
+            selected={selected}
+            focusNodeId={focusNodeId}
+            onSelect={setSelected}
+            onClearSelection={() => setSelected(null)}
+            onMutate={mutateScheme}
+            onNotify={showToast}
+            onUndo={handleUndo}
+            onRedo={handleRedo}
+            nowMs={nowMs}
+          />
+        ) : view === 'monitoring' ? (
+          <MonitoringView
+            scheme={scheme}
+            status={status}
+            statusUpdatedAt={statusUpdatedAt}
+            statusLoading={statusLoading}
+            statusError={statusError}
+            recentEvents={recentEvents}
+            catalog={catalog}
+            onRefreshStatus={() => {
+              refreshStatus(true);
+              loadHistory(1, { updateEvents: true });
+            }}
+            onSelectSourceOnScheme={handleSelectSourceFromAnywhere}
+            nowMs={nowMs}
+          />
+        ) : (
+          <StatsView
+            scheme={scheme}
+            catalog={catalog}
+            days={statsDays}
+            onChangeDays={setStatsDays}
+            history={statsHistory}
+            loading={statsLoading}
+            error={statsError}
+            onRefresh={() => loadHistory(statsDays)}
+          />
+        )}
+      </main>
+
+      <Toast
+        toast={toast}
+        onUndo={() => {
+          setToast(null);
+          handleUndo();
+        }}
+        onDismiss={() => setToast(null)}
+      />
+    </div>
+  );
+}

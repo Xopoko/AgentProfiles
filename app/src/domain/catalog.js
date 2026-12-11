@@ -1,0 +1,366 @@
+export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+
+export const SANDBOX_MODES = [
+  { id: 'workspace-write', label: 'Песочница', hint: 'Правят файлы, не коммитят' },
+  { id: 'full-access', label: 'Полный доступ', hint: 'Без песочницы' },
+  { id: 'read-only', label: 'Только чтение', hint: 'Все субагенты только читают' },
+];
+
+export const TASK_SCOPES = [
+  { id: 'all', label: 'Все задачи', badge: '' },
+  { id: 'writers', label: 'Только пишущие', badge: 'только пишущие' },
+  { id: 'read-only', label: 'Только чтение', badge: 'только чтение' },
+];
+
+export const SOURCE_KINDS = {
+  subscription: { label: 'Подписка' },
+  api: { label: 'API-ключ' },
+  local: { label: 'Локальный сервер' },
+};
+
+export const VENDOR_GROUPS = [
+  { id: 'openai', label: 'OpenAI' },
+  { id: 'anthropic', label: 'Anthropic' },
+  { id: 'google', label: 'Google' },
+  { id: 'local', label: 'Локальные' },
+  { id: 'other', label: 'Другие' },
+];
+
+export const AGENT_META = {
+  codex: {
+    id: 'codex',
+    label: 'Codex',
+    family: 'codex',
+    dotColor: 'var(--agent-codex)',
+    defaultEfforts: ['low', 'medium', 'high', 'xhigh'],
+    vendors: ['openai', 'openrouter'],
+  },
+  'claude-code': {
+    id: 'claude-code',
+    label: 'Claude Code',
+    family: 'claude',
+    dotColor: 'var(--agent-claude)',
+    defaultEfforts: ['low', 'medium', 'high', 'max'],
+    vendors: ['anthropic', 'strata', 'ollama', 'openrouter'],
+  },
+  antigravity: {
+    id: 'antigravity',
+    label: 'Antigravity',
+    family: 'google',
+    dotColor: 'var(--agent-antigravity)',
+    defaultEfforts: ['low', 'medium', 'high', 'xhigh'],
+    vendors: ['google'],
+  },
+  copilot: {
+    id: 'copilot',
+    label: 'Copilot',
+    family: 'copilot',
+    dotColor: 'var(--agent-copilot)',
+    defaultEfforts: [],
+    vendors: ['github', 'strata', 'ollama'],
+  },
+  opencode: {
+    id: 'opencode',
+    label: 'OpenCode',
+    family: 'opencode',
+    dotColor: 'var(--agent-opencode)',
+    defaultEfforts: ['low', 'medium', 'high'],
+    vendors: ['openai', 'anthropic', 'google', 'github', 'strata', 'ollama', 'openrouter'],
+  },
+  qwen: {
+    id: 'qwen',
+    label: 'Qwen CLI',
+    family: 'qwen',
+    dotColor: 'var(--agent-opencode)',
+    defaultEfforts: [],
+    vendors: ['strata', 'ollama', 'openrouter'],
+  },
+};
+
+export const KNOWN_MODELS = [
+  { id: 'gpt-6.2-sol', label: 'Sol 6.2', vendor: 'openai', efforts: ['low', 'medium', 'high', 'xhigh'] },
+  { id: 'gpt-6.2-astra', label: 'Astra 6.2', vendor: 'openai', efforts: ['low', 'medium', 'high', 'xhigh'] },
+  { id: 'gpt-6.1-terra', label: 'Terra 6.1', vendor: 'openai', efforts: ['low', 'medium', 'high'] },
+  { id: 'claude-fable-5-2', label: 'Fable 5.2', vendor: 'anthropic', efforts: ['low', 'medium', 'high', 'max'] },
+  { id: 'claude-opus-5-5', label: 'Opus 5.5', vendor: 'anthropic', efforts: ['low', 'medium', 'high', 'max'] },
+  { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', vendor: 'anthropic', efforts: ['low', 'medium', 'high'] },
+  { id: 'claude-haiku-5-5', label: 'Haiku 5.5', vendor: 'anthropic', efforts: ['low', 'medium'] },
+  { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon', vendor: 'google', efforts: ['low', 'medium', 'high', 'xhigh'] },
+  { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon · med', vendor: 'google', efforts: ['low', 'medium', 'high', 'xhigh'] },
+  { id: 'auto', label: 'Auto', vendor: 'other', agents: ['copilot'], efforts: [] },
+  { id: 'qwen4', label: 'Qwen 4', vendor: 'local', efforts: [] },
+  { id: 'local', label: 'Локальная', vendor: 'local', efforts: [] },
+];
+
+export function isMainSource(source) {
+  if (!source) return false;
+  if (typeof source.name === 'string' && source.name.trim().toLowerCase() === 'main') {
+    return true;
+  }
+  if (typeof source.id === 'string') {
+    const id = source.id.trim().toLowerCase();
+    if (id === 'main') return true;
+    if (!source.name && /(?:^|-)main$/.test(id)) return true;
+  }
+  return false;
+}
+
+export function getMainLockState(source, sourceStatus) {
+  if (isMainSource(source)) {
+    return {
+      locked: true,
+      isMainName: true,
+      label: 'ресеты: нельзя',
+      hint: 'Источник Main никогда не сбрасывается автоматически',
+    };
+  }
+  if (sourceStatus?.mainAccount === true) {
+    return {
+      locked: true,
+      isMainName: false,
+      label: 'ресеты: нельзя',
+      hint: 'тот же аккаунт, что Main — ресеты нельзя',
+    };
+  }
+  return { locked: false, isMainName: false, label: '', hint: '' };
+}
+
+export function agentLabel(agentId, catalog) {
+  if (agentId === 'claude' || agentId === 'native') return 'Claude Code';
+  if (agentId === 'local') return 'Локальный';
+  const fromCat = catalog?.agents?.find((a) => a.id === agentId);
+  if (fromCat?.name) return fromCat.name;
+  return AGENT_META[agentId]?.label || agentId || 'Агент';
+}
+
+export function executorDisplayTitle(executor, source, catalog) {
+  const aName = agentLabel(executor?.agent, catalog);
+  const sName = source?.name || executor?.source || '';
+  if (!sName || sName.trim().toLowerCase() === aName.trim().toLowerCase()) {
+    return aName;
+  }
+  return `${aName} · ${sName}`;
+}
+
+export function agentDotColor(agentId) {
+  return AGENT_META[agentId]?.dotColor || 'var(--text-3)';
+}
+
+export function inferModelVendor(modelId, catalog) {
+  const fromCat = catalog?.models?.find((m) => m.id === modelId);
+  if (fromCat?.vendor) {
+    if (fromCat.vendor === 'strata' || fromCat.vendor === 'ollama') return 'local';
+    return fromCat.vendor;
+  }
+  const known = KNOWN_MODELS.find((m) => m.id === modelId);
+  if (known) return known.vendor;
+  const id = String(modelId || '').toLowerCase();
+  if (id.startsWith('gpt-') || id.startsWith('o3') || id.startsWith('o4') || id.includes('codex')) return 'openai';
+  if (id.startsWith('claude-') || ['sonnet', 'opus', 'fable', 'haiku'].includes(id)) return 'anthropic';
+  if (id.startsWith('gemini-')) return 'google';
+  if (id === 'qwen4' || id === 'local' || id.startsWith('qwen') || id.startsWith('llama')) return 'local';
+  return 'other';
+}
+
+export function modelLabel(modelId, catalog) {
+  if (!modelId) return '—';
+  if (modelId === 'unknown') return 'Не указана';
+  const bare = modelId.includes('/') ? modelId.slice(modelId.lastIndexOf('/') + 1) : modelId;
+
+  const fromCat = catalog?.models?.find((m) => m.id === modelId || m.id === bare);
+  if (fromCat?.label || fromCat?.name) return fromCat.label || fromCat.name;
+  const known = KNOWN_MODELS.find((m) => m.id === modelId || m.id === bare);
+  if (known) return known.label;
+  if (bare === 'config') return 'Как в конфиге';
+  if (['opus', 'sonnet', 'haiku', 'fable'].includes(bare.toLowerCase())) {
+    return bare[0].toUpperCase() + bare.slice(1).toLowerCase();
+  }
+  const claudeMatch = /^claude-([a-z]+)-(\d+)-(\d+)(?:-(low|medium|high|xhigh))?$/i.exec(bare);
+  if (claudeMatch) {
+    const [, family, major, minor, eff] = claudeMatch;
+    const base = `${family[0].toUpperCase()}${family.slice(1)} ${major}.${minor}`;
+    return eff ? `${base} (${eff})` : base;
+  }
+  const gptMatch = /^gpt-(\d+(?:\.\d+)?)-([a-z][a-z0-9-]*)$/i.exec(bare);
+  if (gptMatch) {
+    const [, ver, family] = gptMatch;
+    const pretty = family
+      .split('-')
+      .map((p) => p[0].toUpperCase() + p.slice(1))
+      .join(' ');
+    return `${pretty} ${ver}`;
+  }
+  const gemMatch = /^gemini-(\d+(?:\.\d+)?)-([a-z]+)(?:-(low|medium|high|xhigh))?$/i.exec(bare);
+  if (gemMatch) {
+    const [, ver, family, eff] = gemMatch;
+    const base = `Gemini ${ver} ${family[0].toUpperCase()}${family.slice(1)}`;
+    return eff ? `${base} (${eff})` : base;
+  }
+  return bare;
+}
+
+export function vendorHumanName(vendor) {
+  const map = {
+    openai: 'OpenAI',
+    anthropic: 'Claude',
+    google: 'Gemini',
+    local: 'локальные модели',
+    strata: 'Strata',
+    ollama: 'Ollama',
+    github: 'Copilot',
+    openrouter: 'OpenRouter',
+    other: 'эту модель',
+  };
+  return map[vendor] || vendor;
+}
+
+export function modelEfforts(modelId, agentId, catalog) {
+  const fromCat = catalog?.models?.find((m) => m.id === modelId);
+  if (Array.isArray(fromCat?.efforts)) return fromCat.efforts;
+  const known = KNOWN_MODELS.find((m) => m.id === modelId);
+  if (known) return known.efforts;
+  const vendor = inferModelVendor(modelId, catalog);
+  if (vendor === 'openai') return ['low', 'medium', 'high', 'xhigh'];
+  if (vendor === 'anthropic') return ['low', 'medium', 'high', 'max'];
+  if (vendor === 'google') return ['low', 'medium', 'high', 'xhigh'];
+  if (agentId && AGENT_META[agentId]) return AGENT_META[agentId].defaultEfforts;
+  return [];
+}
+
+export function checkSourceCompatibility(agentId, source, catalog) {
+  if (!source) return { ok: false, reason: 'Источник не найден' };
+  const agentCat = catalog?.agents?.find((a) => a.id === agentId);
+  const vendor = source.vendor || (source.kind === 'local' ? 'local' : 'other');
+  if (Array.isArray(agentCat?.vendors) && agentCat.vendors.length) {
+    const ok = agentCat.vendors.includes(vendor) || (source.kind === 'local' && agentCat.vendors.includes('local'));
+    if (!ok) {
+      return { ok: false, reason: `${agentLabel(agentId, catalog)} не работает с ${source.name}` };
+    }
+    return { ok: true };
+  }
+  if (agentId === 'opencode') return { ok: true };
+  if (agentId === 'codex') {
+    if (vendor === 'openai' || vendor === 'openrouter' || source.kind === 'api') return { ok: true };
+    return { ok: false, reason: `Codex не работает с источником «${source.name}»` };
+  }
+  if (agentId === 'claude-code') {
+    if (['anthropic', 'strata', 'ollama', 'openrouter'].includes(vendor) || source.kind === 'local') return { ok: true };
+    return { ok: false, reason: `Claude Code не работает с источником «${source.name}»` };
+  }
+  if (agentId === 'antigravity') {
+    if (vendor === 'google') return { ok: true };
+    return { ok: false, reason: `Antigravity работает только с Google AI` };
+  }
+  if (agentId === 'copilot') {
+    if (['github', 'strata', 'ollama'].includes(vendor) || source.kind === 'local') return { ok: true };
+    return { ok: false, reason: `Copilot не работает с источником «${source.name}»` };
+  }
+  return { ok: true };
+}
+
+export function checkModelCompatibility(agentId, modelId, source, catalog) {
+  const aLabel = agentLabel(agentId, catalog);
+  const mVendor = inferModelVendor(modelId, catalog);
+  const mCat = catalog?.models?.find((m) => m.id === modelId);
+
+  if (Array.isArray(mCat?.agents) && mCat.agents.length && !mCat.agents.includes(agentId)) {
+    return { ok: false, reason: `${aLabel} не запускает ${vendorHumanName(mVendor)}` };
+  }
+
+  const agentCat = catalog?.agents?.find((a) => a.id === agentId);
+  if (source && agentCat?.modelsBySource && agentCat.modelsBySource[source.id]) {
+    const allowed = agentCat.modelsBySource[source.id];
+    if (Array.isArray(allowed) && allowed.length && !allowed.includes(modelId)) {
+      return { ok: false, reason: `${aLabel} на ${source.name} не запускает ${modelLabel(modelId, catalog)}` };
+    }
+  }
+
+  if (agentId === 'codex') {
+    if (mVendor !== 'openai' && modelId !== 'config') {
+      return { ok: false, reason: `Codex не запускает ${vendorHumanName(mVendor)}` };
+    }
+    return { ok: true };
+  }
+  if (agentId === 'claude-code') {
+    if (source?.kind === 'local') {
+      if (modelId === 'local' || mVendor === 'local') return { ok: true };
+      return { ok: false, reason: `На локальном источнике Claude Code запускает только локальную модель` };
+    }
+    if (mVendor === 'anthropic' || modelId === 'local') return { ok: true };
+    return { ok: false, reason: `Claude Code не запускает ${vendorHumanName(mVendor)}` };
+  }
+  if (agentId === 'antigravity') {
+    if (mVendor === 'google' || mVendor === 'anthropic') return { ok: true };
+    return { ok: false, reason: `Antigravity не запускает ${vendorHumanName(mVendor)}` };
+  }
+  if (agentId === 'copilot') {
+    if (source?.kind === 'local') {
+      if (mVendor === 'local') return { ok: true };
+      return { ok: false, reason: `Copilot на ${source.name} запускает локальные модели` };
+    }
+    if (modelId === 'auto' || mVendor === 'openai' || mVendor === 'anthropic' || mVendor === 'google' || mVendor === 'other') {
+      return { ok: true };
+    }
+    return { ok: false, reason: `Copilot не запускает ${modelLabel(modelId, catalog)}` };
+  }
+  return { ok: true };
+}
+
+export function compatibleModelsFor(agentId, source, catalog) {
+  const byAgent = catalog?.modelsByAgentSource?.[agentId];
+  if (byAgent && source) {
+    const direct = byAgent[source.id] || byAgent[source.vendor];
+    if (Array.isArray(direct) && direct.length) {
+      const visible = direct.filter((m) => !m.hidden);
+      if (visible.length) return visible;
+      return direct;
+    }
+  }
+  const all = (catalog?.models?.length ? catalog.models : KNOWN_MODELS).filter((m) => !m.hidden);
+  const filtered = all.filter((m) => checkModelCompatibility(agentId, m.id, source, catalog).ok);
+  if (filtered.length) return filtered;
+  return all;
+}
+
+export function compatibleSourcesFor(agentId, sources, catalog) {
+  return (sources || []).filter((s) => checkSourceCompatibility(agentId, s, catalog).ok);
+}
+
+export function defaultSourceForAgent(agentId, sources, catalog) {
+  const compat = compatibleSourcesFor(agentId, sources, catalog);
+  const active = compat.find((s) => !s.off);
+  return active || compat[0] || sources?.[0] || null;
+}
+
+export function defaultModelFor(agentId, source, catalog) {
+  if (agentId === 'codex') return 'gpt-6.2-sol';
+  if (agentId === 'antigravity') return 'gemini-4-neon-high';
+  if (agentId === 'copilot') {
+    return source?.kind === 'local' ? 'qwen4' : 'auto';
+  }
+  if (agentId === 'claude-code') {
+    return source?.kind === 'local' ? 'local' : 'claude-sonnet-5-5';
+  }
+  const compat = compatibleModelsFor(agentId, source, catalog);
+  return compat[0]?.id || 'gpt-6.2-sol';
+}
+
+export function defaultEffortFor(modelId, agentId, catalog) {
+  const efforts = modelEfforts(modelId, agentId, catalog);
+  if (!efforts.length) return undefined;
+  if (agentId === 'codex' && efforts.includes('xhigh')) return 'xhigh';
+  if (efforts.includes('high')) return 'high';
+  return efforts[0];
+}
+
+export function makeUniqueId(base, existingIds) {
+  const clean = String(base || 'item')
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'item';
+  const taken = new Set(existingIds);
+  if (!taken.has(clean)) return clean;
+  let n = 2;
+  while (taken.has(`${clean}-${n}`)) n++;
+  return `${clean}-${n}`;
+}

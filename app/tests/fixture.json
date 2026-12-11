@@ -1,0 +1,342 @@
+{
+  "scheme": {
+    "version": 2,
+    "sources": [
+      {
+        "id": "openai-second",
+        "kind": "subscription",
+        "vendor": "openai",
+        "name": "Second",
+        "home": "C:\\Users\\me\\AppData\\Local\\ProfileStore\\codex-homes\\second",
+        "resets": true
+      },
+      {
+        "id": "openai-main",
+        "kind": "subscription",
+        "vendor": "openai",
+        "name": "Main",
+        "home": "C:\\Users\\me\\AppData\\Local\\ProfileStore\\codex-homes\\account-2"
+      },
+      {
+        "id": "openai-own",
+        "kind": "subscription",
+        "vendor": "openai",
+        "name": "Codex",
+        "home": "C:\\Users\\me\\.codex"
+      },
+      {
+        "id": "anthropic",
+        "kind": "subscription",
+        "vendor": "anthropic",
+        "name": "Claude"
+      },
+      {
+        "id": "google",
+        "kind": "subscription",
+        "vendor": "google",
+        "name": "Google AI"
+      },
+      {
+        "id": "github",
+        "kind": "subscription",
+        "vendor": "github",
+        "name": "Copilot"
+      },
+      {
+        "id": "strata",
+        "kind": "local",
+        "vendor": "strata",
+        "name": "Strata",
+        "url": "http://127.0.0.1:8081"
+      },
+      {
+        "id": "openrouter",
+        "kind": "api",
+        "vendor": "openrouter",
+        "name": "OpenRouter",
+        "keyEnv": "OPENROUTER_API_KEY",
+        "off": true
+      }
+    ],
+    "orchestrators": [
+      {
+        "id": "claude",
+        "agent": "claude-code",
+        "source": "anthropic",
+        "models": [
+          { "model": "claude-fable-5-2" },
+          { "model": "claude-opus-5-5" },
+          { "model": "claude-sonnet-5-5" },
+          { "model": "claude-haiku-5-5", "off": true }
+        ]
+      },
+      {
+        "id": "codex",
+        "agent": "codex",
+        "source": "openai-own",
+        "models": [{ "model": "gpt-6.2-astra", "effort": "high" }],
+        "off": true
+      }
+    ],
+    "subagents": {
+      "enabled": true,
+      "sandbox": "full-access",
+      "levels": [
+        {
+          "id": "l1",
+          "executors": [
+            {
+              "id": "codex-second",
+              "agent": "codex",
+              "source": "openai-second",
+              "model": "gpt-6.2-sol",
+              "effort": "xhigh",
+              "clean": true
+            },
+            {
+              "id": "codex-main",
+              "agent": "codex",
+              "source": "openai-main",
+              "model": "gpt-6.2-sol",
+              "effort": "xhigh",
+              "clean": true
+            }
+          ]
+        },
+        {
+          "id": "l2",
+          "executors": [
+            {
+              "id": "agy",
+              "agent": "antigravity",
+              "source": "google",
+              "model": "gemini-4-neon-high"
+            },
+            {
+              "id": "copilot",
+              "agent": "copilot",
+              "source": "github",
+              "model": "auto"
+            }
+          ]
+        },
+        {
+          "id": "l3",
+          "executors": [
+            {
+              "id": "qwen",
+              "agent": "copilot",
+              "source": "strata",
+              "model": "qwen4"
+            }
+          ]
+        },
+        {
+          "id": "l4",
+          "executors": [
+            {
+              "id": "claude-writers",
+              "agent": "claude-code",
+              "source": "anthropic",
+              "model": "claude-sonnet-5-5",
+              "tasks": "writers"
+            },
+            {
+              "id": "claude-local",
+              "agent": "claude-code",
+              "source": "strata",
+              "model": "local",
+              "tasks": "read-only"
+            }
+          ]
+        }
+      ]
+    },
+    "rules": {
+      "guide": "Ставь задачу точно: файлы, критерии проверки и ограничения. Проверяй diff после пишущих субагентов.",
+      "models": [
+        {
+          "model": "gpt-6.1-terra",
+          "effort": "medium",
+          "when": "Всё, что только читает: поиск, Explore, пересказ, сверка."
+        },
+        {
+          "model": "gpt-6.2-sol",
+          "effort": "high",
+          "when": "Пишет или правит код в нескольких местах, отлаживает, проектирует, ревью."
+        }
+      ]
+    }
+  },
+  "catalog": {
+    "agents": [
+      { "id": "codex", "name": "Codex", "installed": true, "version": "0.42.1", "path": "C:\\Users\\me\\bin\\codex.exe" },
+      { "id": "claude-code", "name": "Claude Code", "installed": true, "version": "2.4.0", "path": "C:\\Users\\me\\bin\\claude.exe" },
+      { "id": "antigravity", "name": "Antigravity", "installed": true, "version": "1.8.2", "path": "C:\\Users\\me\\bin\\agy.exe" },
+      { "id": "copilot", "name": "Copilot", "installed": true, "version": "0.19.0", "path": "C:\\Users\\me\\bin\\copilot.exe" },
+      { "id": "opencode", "name": "OpenCode", "installed": false, "version": null, "path": null }
+    ],
+    "models": [
+      { "id": "gpt-6.2-sol", "label": "Sol 6.2", "vendor": "openai", "efforts": ["low", "medium", "high", "xhigh"] },
+      { "id": "gpt-6.2-astra", "label": "Astra 6.2", "vendor": "openai", "efforts": ["low", "medium", "high", "xhigh"] },
+      { "id": "gpt-6.1-terra", "label": "Terra 6.1", "vendor": "openai", "efforts": ["low", "medium", "high"] },
+      { "id": "claude-fable-5-2", "label": "Fable 5.2", "vendor": "anthropic", "efforts": ["low", "medium", "high", "max"] },
+      { "id": "claude-opus-5-5", "label": "Opus 5.5", "vendor": "anthropic", "efforts": ["low", "medium", "high", "max"] },
+      { "id": "claude-sonnet-5-5", "label": "Sonnet 5.5", "vendor": "anthropic", "efforts": ["low", "medium", "high"] },
+      { "id": "claude-haiku-5-5", "label": "Haiku 5.5", "vendor": "anthropic", "efforts": ["low", "medium"] },
+      { "id": "gemini-4-neon-high", "label": "Gemini 4 Neon", "vendor": "google", "efforts": ["low", "medium", "high", "xhigh"] },
+      { "id": "auto", "label": "Auto", "vendor": "other", "agents": ["copilot"], "efforts": [] },
+      { "id": "qwen4", "label": "Qwen 4", "vendor": "local", "efforts": [] },
+      { "id": "local", "label": "Локальная", "vendor": "local", "efforts": [] }
+    ],
+    "sources": []
+  },
+  "status": {
+    "at": "2026-12-11T12:00:00Z",
+    "sources": {
+      "openai-second": {
+        "ok": true,
+        "plan": "Plus",
+        "windows": [
+          { "name": "5h", "usedPercent": 84, "resetsAt": "2026-12-11T15:10:00Z" },
+          { "name": "week", "usedPercent": 99, "resetsAt": "2026-12-17T14:46:00Z" }
+        ],
+        "resetCredits": 1,
+        "exhaustedUntil": null
+      },
+      "openai-main": {
+        "ok": true,
+        "plan": "Pro",
+        "mainAccount": true,
+        "windows": [
+          { "name": "5h", "usedPercent": 12, "resetsAt": "2026-12-11T16:30:00Z" },
+          { "name": "week", "usedPercent": 34, "resetsAt": "2026-12-18T09:00:00Z" }
+        ],
+        "resetCredits": 2,
+        "exhaustedUntil": null
+      },
+      "openai-own": {
+        "ok": true,
+        "plan": "Plus",
+        "mainAccount": true,
+        "windows": [
+          { "name": "week", "usedPercent": 41, "resetsAt": "2026-12-16T10:00:00Z" }
+        ],
+        "resetCredits": 0,
+        "exhaustedUntil": null
+      },
+      "anthropic": {
+        "ok": true,
+        "plan": "Max",
+        "windows": [
+          { "name": "5h", "usedPercent": 28, "resetsAt": "2026-12-11T14:20:00Z" },
+          { "name": "week", "usedPercent": 62, "resetsAt": "2026-12-15T18:00:00Z" }
+        ]
+      },
+      "google": {
+        "ok": true,
+        "plan": "AI Pro",
+        "windows": [
+          { "name": "5h", "usedPercent": 5, "resetsAt": "2026-12-11T16:00:00Z" },
+          { "name": "week", "usedPercent": 23, "resetsAt": "2026-12-17T00:00:00Z" }
+        ]
+      },
+      "github": {
+        "ok": true,
+        "plan": "Pro",
+        "windows": [
+          { "name": "month", "usedPercent": 46, "resetsAt": "2027-01-01T00:00:00Z" }
+        ]
+      },
+      "strata": {
+        "ok": true,
+        "model": "local-model-35b",
+        "family": "qwen4"
+      },
+      "openrouter": {
+        "ok": false,
+        "error": "Источник выключен"
+      }
+    },
+    "services": {
+      "gateway": { "up": true, "requests": 148, "routed": 42, "fallbacks": 3 },
+      "strata": { "up": true, "model": "local-model-35b" },
+      "ollama": { "up": false }
+    },
+    "running": [
+      {
+        "id": "a1b2",
+        "orchestrator": "claude",
+        "executor": "codex-second",
+        "agent": "codex",
+        "model": "gpt-6.2-sol",
+        "task": "Починить ретраи при 429 в HTTP-клиенте и добавить тест",
+        "cwd": "D:\\Examples\\AgentProfiles",
+        "startedAt": "2026-12-11T11:57:40Z"
+      },
+      {
+        "id": "c3d4",
+        "orchestrator": "claude",
+        "executor": "agy",
+        "agent": "antigravity",
+        "model": "gemini-4-neon-high",
+        "task": "Сравнить схему БД и проверить индексы",
+        "cwd": "D:\\Examples\\ExampleStore",
+        "startedAt": "2026-12-11T11:59:10Z"
+      }
+    ]
+  },
+  "history": {
+    "total": 46,
+    "completed": 43,
+    "failed": 3,
+    "medianDurationMs": 94000,
+    "fallbacks": 5,
+    "resets": 1,
+    "byDay": [
+      { "date": "2026-12-05", "total": 4, "byExecutor": { "codex-second": 3, "codex-main": 1 } },
+      { "date": "2026-12-06", "total": 6, "byExecutor": { "codex-second": 4, "agy": 2 } },
+      { "date": "2026-12-07", "total": 8, "byExecutor": { "codex-second": 5, "codex-main": 2, "qwen": 1 } },
+      { "date": "2026-12-08", "total": 5, "byExecutor": { "codex-second": 2, "codex-main": 2, "copilot": 1 } },
+      { "date": "2026-12-09", "total": 9, "byExecutor": { "codex-second": 4, "codex-main": 3, "agy": 2 } },
+      { "date": "2026-12-10", "total": 7, "byExecutor": { "codex-second": 3, "agy": 2, "claude-writers": 2 } },
+      { "date": "2026-12-11", "total": 7, "byExecutor": { "codex-second": 4, "codex-main": 2, "agy": 1 } }
+    ],
+    "byModel": [
+      { "model": "gpt-6.2-sol", "count": 28, "completed": 27, "medianDurationMs": 108000 },
+      { "model": "gemini-4-neon-high", "count": 9, "completed": 8, "medianDurationMs": 72000 },
+      { "model": "gpt-6.1-terra", "count": 5, "completed": 5, "medianDurationMs": 41000 },
+      { "model": "claude-sonnet-5-5", "count": 2, "completed": 2, "medianDurationMs": 132000 },
+      { "model": "qwen4", "count": 2, "completed": 1, "medianDurationMs": 165000 }
+    ],
+    "byProject": [
+      { "project": "AgentProfiles", "path": "D:\\Examples\\AgentProfiles", "total": 24, "completed": 23, "failed": 1 },
+      { "project": "ExampleStore", "path": "D:\\Examples\\ExampleStore", "total": 14, "completed": 13, "failed": 1 },
+      { "project": "ProfileStore", "path": "D:\\Examples\\ProfileStore", "total": 8, "completed": 7, "failed": 1 }
+    ],
+    "events": [
+      {
+        "id": "ev-1",
+        "at": "2026-12-11T11:40:00Z",
+        "type": "fallback",
+        "from": "codex-second",
+        "to": "codex-main",
+        "detail": "Закончился недельный лимит 99%"
+      },
+      {
+        "id": "ev-2",
+        "at": "2026-12-11T10:15:00Z",
+        "type": "reset",
+        "source": "openai-second",
+        "detail": "Потрачен кредит ресета"
+      },
+      {
+        "id": "ev-3",
+        "at": "2026-12-11T08:05:00Z",
+        "type": "limit",
+        "source": "google",
+        "detail": "Окно 5ч временно исчерпано"
+      }
+    ]
+  }
+}
