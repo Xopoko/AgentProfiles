@@ -40,10 +40,12 @@ type RoutingOverrides = {
   effort?: string
   profile?: string
   account?: string
+  settings?: RoutingSettings
 }
 
 type Routed = RoutingOverrides & {
   harness: Harness
+  settings: RoutingSettings
   id: string
   description: string
   agentType: string
@@ -59,6 +61,7 @@ type Routed = RoutingOverrides & {
   fallbackFailure?: string
   accountResets?: string
   fallback?: boolean
+  fallbackReason?: string
   pending?: { tool: DeliveryTool; id: string }
   corrections: number
   lastJson?: unknown
@@ -83,12 +86,6 @@ const debugLines: string[] = []
 let codexBin: string[] = ['codex']
 let copilotBin = 'copilot'
 let antigravityBin = 'agy'
-let copilotFallbackModel = 'auto'
-let fallbackOrder: FallbackHarness[] = []
-// After the CLI fallbacks: code-writing agents on a Claude model, the rest on the
-// local model when the gateway serves one, both in the Claude Code loop.
-let nativeFallback = true
-let claudeFallbackModel = DEFAULT_CLAUDE_MODEL
 let gatewayUrl: string | undefined
 type NativeRoute = { model: string; effort?: string }
 // Agents the Claude Code loop runs, with the model each of their steps goes to.
@@ -103,16 +100,42 @@ let isWindows = false
 let localQueue: Promise<void> | undefined
 let isEnabled = true
 let debugPath: string | undefined
-let codexModel = { model: '', effort: '' }
-let codexModelsByAccount = new Map<string, typeof codexModel>()
-let cleanCodex = true
 const codexFeatures = new Map<string, Promise<Set<string>>>()
 const STANDARD_PROFILE = 'standard'
 const PROFILE_NAME = /^[a-z0-9][a-z0-9-]{0,40}$/
 const profileWarnings = new Set<string>()
 
-// Unset values and "config" leave Codex's own configuration in charge.
-let pinned = { model: '', effort: '' }
+type CodexDefaults = { model: string; effort: string }
+type SandboxMode = 'full-access' | 'workspace-write' | 'read-only'
+type RoutingSettings = {
+  pinned: CodexDefaults
+  codexModel: CodexDefaults
+  codexModelsByAccount: Map<string, CodexDefaults>
+  writeMode: SandboxMode
+  cleanCodex: boolean
+  accounts: CodexAccount[]
+  resetAccounts: string[]
+  accountConfigError?: string
+  fallbackOrder: FallbackHarness[]
+  nativeFallback: boolean
+  claudeFallbackModel: string
+  copilotFallbackModel: string
+}
+
+// Each routed agent keeps the settings it was spawned with.
+let routingSettings: RoutingSettings = {
+  pinned: { model: '', effort: '' },
+  codexModel: { model: '', effort: '' },
+  codexModelsByAccount: new Map(),
+  writeMode: 'workspace-write',
+  cleanCodex: true,
+  accounts: [{ name: '' }],
+  resetAccounts: [],
+  fallbackOrder: [],
+  nativeFallback: true,
+  claudeFallbackModel: DEFAULT_CLAUDE_MODEL,
+  copilotFallbackModel: 'auto',
+}
 
 // Per-agent reasoning effort. The orchestrator picks it with the Agent tool's
 // `effort` parameter or a workflow agent()'s `effort` option, or with a tag at
@@ -192,9 +215,12 @@ async function profileFromDirectory($: EngineInterface, cwd: string) {
   }
 }
 
-const codexDefaultsOf = (r?: RoutingOverrides) => codexModelsByAccount.get(r?.account ?? '') ?? codexModel
+const codexDefaultsOf = (r?: RoutingOverrides) => {
+  const { codexModelsByAccount, codexModel } = r?.settings ?? routingSettings
+  return codexModelsByAccount.get(r?.account ?? '') ?? codexModel
+}
 const geminiEffort = (r?: RoutingOverrides) => {
-  const level = r?.effort ?? pinned.effort
+  const level = r?.effort ?? (r?.settings ?? routingSettings).pinned.effort
   if (level === 'low' || level === 'minimal') return 'low'
   if (level === 'medium') return 'medium'
   if (['xhigh', 'max', 'ultra'].includes(level)) return 'xhigh'
@@ -243,7 +269,7 @@ const warnUnknownModel = ($: EngineInterface, slug: string, agent?: Routed) => {
     debug($, { ev: 'model.fallback', value: slug, fallback: modelOf(agent) })
   } else {
     $.ui.toast(`Unknown Codex model ${JSON.stringify(slug)} in [model: …]; using the default.`)
-    debug($, { ev: 'model.fallback', value: slug, fallback: codexModel.model || 'Codex config' })
+    debug($, { ev: 'model.fallback', value: slug, fallback: codexDefaultsOf(agent).model || 'Codex config' })
   }
 }
 
@@ -262,7 +288,7 @@ const fitEffort = (level: string, model: string) => {
 }
 
 const effortOf = (r?: RoutingOverrides) => {
-  const level = r?.effort ?? pinned.effort
+  const level = r?.effort ?? (r?.settings ?? routingSettings).pinned.effort
   if (r?.harness === 'antigravity') return geminiEffort(r)
   if (r?.harness === 'copilot' || r?.harness === 'local') return level === 'ultra' ? 'max' : level
   return level ? fitEffort(level, modelOf(r)) : ''
@@ -321,18 +347,16 @@ const readModelLevels = async ($: EngineInterface, home: string | undefined) => 
   return byModel
 }
 
-const readPinned = async ($: EngineInterface) => {
-  const model = (await $.env.get('CODEX_SUBAGENTS_MODEL'))?.trim() || ''
-  const effort = (await $.env.get('CODEX_SUBAGENTS_EFFORT'))?.trim() || ''
+const readPinned = async ($: EngineInterface, file: FileSettings) => {
+  const model = (await setting($, file, 'CODEX_SUBAGENTS_MODEL'))?.trim() || ''
+  const effort = (await setting($, file, 'CODEX_SUBAGENTS_EFFORT'))?.trim() || ''
   return { model: model === 'config' ? '' : model, effort: effort === 'config' ? '' : effort }
 }
 
-let writeMode: 'full-access' | 'workspace-write' | 'read-only' = 'workspace-write'
-
-const sandboxOf = (isReadOnly: boolean) =>
+const sandboxOf = (isReadOnly: boolean, writeMode = routingSettings.writeMode) =>
   isReadOnly || writeMode === 'read-only' ? 'read-only' : writeMode === 'full-access' ? 'full access' : 'workspace-write'
 
-const agentSandbox = (r: Routed) => r.fallback && !r.isReadOnly ? 'full access' : sandboxOf(r.isReadOnly)
+const agentSandbox = (r: Routed) => r.fallback && !r.isReadOnly ? 'full access' : sandboxOf(r.isReadOnly, r.settings.writeMode)
 
 const WRITE_TOOLS = ['Bash', 'PowerShell', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit']
 const unquote = (s: string) => s.trim().replace(/^(['"])([\s\S]*)\1$/, '$2')
@@ -445,6 +469,7 @@ const readCodexModel = async ($: EngineInterface, codexHome: string | undefined)
 }
 
 const harnessLabel = (sandbox?: string, overrides?: RoutingOverrides) => {
+  const { accounts } = overrides?.settings ?? routingSettings
   if (!overrides?.account && isCodex(overrides) && accounts[0]?.name) {
     overrides = { ...overrides, account: accounts[0].name }
   }
@@ -473,7 +498,7 @@ function workflowLabel(toolUseId: string) {
   for (const id of ids) {
     const agent = routed.get(id)
     if (!agent) continue
-    const label = harnessLabel(agent.fallback || accounts.length > 1 && agent.harness === 'codex' ? agentSandbox(agent) : undefined, agent)
+    const label = harnessLabel(agent.fallback || agent.settings.accounts.length > 1 && agent.harness === 'codex' ? agentSandbox(agent) : undefined, agent)
     counts.set(label, (counts.get(label) ?? 0) + 1)
   }
   if (!counts.size) return `agents: default ${harnessLabel()}`
@@ -525,7 +550,7 @@ const saveReport = ($: EngineInterface, r: Routed, status: 'running' | 'complete
   if (r.profile === undefined) lines.push('- Profile source: working directory')
   if (r.harness === 'codex' && r.account) lines.push(`- Account: ${line(r.account)}`)
   if (r.fallback) {
-    lines.push('- Fallback: Codex exhausted')
+    lines.push(`- Fallback: ${r.fallbackReason ?? codexFallbackReason(r.settings)}`)
     if (r.effort) lines.push(`- Requested effort: ${line(r.effort)}`)
   }
   if (r.accountResets) lines.push(`- Usage resets: ${line(r.accountResets)}`)
@@ -638,12 +663,15 @@ async function isClaudeLimit($: EngineInterface, model: string) {
 // subscription's usage for the model is spent. The refused attempt's error chunk
 // is held back, so the loop goes on as if the next model had answered.
 async function* claudeStep($: EngineInterface, e: StepInput, next: StepNext): AsyncGenerator<TurnStepChunk, TurnStepResult> {
-  if (!claudeChain.length || !isClaudeModel(e.model)) return yield* next(e)
-  await refreshClaudeLimits($)
-  const models = claudeCandidates(e.model, !!e.agentId)
-  for (let index = 0; ; index++) {
-    const model = models[index] ?? e.model
-    const following = models[index + 1]
+  if (!isClaudeModel(e.model)) return yield* next(e)
+  let model = e.model
+  if (claudeChain.length) {
+    await refreshClaudeLimits($)
+    model = claudeCandidates(e.model, !!e.agentId)[0] ?? model
+  }
+  const attempted: string[] = []
+  while (true) {
+    attempted.push(model)
     const run = next(model === e.model ? e : { ...e, model })
     const held: TurnStepChunk[] = []
     let isStreaming = false
@@ -663,13 +691,23 @@ async function* claudeStep($: EngineInterface, e: StepInput, next: StepNext): As
       }
     }
     const isRefused = !isStreaming && result.stopReason === null && !result.usage && !result.answer && !result.toolUses.length
-    if (!isRefused || following === undefined || next.signal.aborted || !await isClaudeLimit($, model)) {
+    let following: string | undefined
+    if (isRefused && !next.signal.aborted) {
+      await refreshSettings($)
+      if (claudeChain.length) {
+        await refreshClaudeLimits($)
+        following = claudeCandidates(e.model, !!e.agentId)
+          .find(candidate => !attempted.some(previous => limitKey(previous) === limitKey(candidate)))
+      }
+    }
+    if (following === undefined || next.signal.aborted || !await isClaudeLimit($, model)) {
       if (!isStreaming) for (const chunk of held) yield chunk
       return result
     }
     await markClaudeLimit($, model)
     debug($, { ev: 'claude.limit', agentId: e.agentId, model, next: following })
     $.ui.toast(`${claudeName(model)} usage is spent: ${e.agentId ? 'this agent goes on' : 'going on'} with ${claudeName(following)}.`)
+    model = following
   }
 }
 
@@ -711,7 +749,7 @@ async function restoreNative($: EngineInterface, id: string) {
 }
 
 // The routing state saveReport wrote for an agent, read back.
-const restoreFromReport = async ($: EngineInterface, id: string): Promise<Routed | undefined> => {
+const restoreFromReport = async ($: EngineInterface, id: string, settings = routingSettings): Promise<Routed | undefined> => {
   if (!reportDir || !/^[\w-]+$/.test(id)) return undefined
   let text: string
   try { text = await $.fs.read(`${reportDir}/${id}.md`) }
@@ -734,7 +772,8 @@ const restoreFromReport = async ($: EngineInterface, id: string): Promise<Routed
   if (sandbox && !['read-only', 'workspace-write', 'full access'].includes(sandbox)) throw new Error('Invalid report Sandbox field')
   const harness = field('Harness') ?? 'codex'
   if (harness !== 'codex' && !isFallbackHarness(harness)) throw new Error('Invalid report Harness field')
-  const fallback = harness !== 'codex' && (field('Fallback') === 'Codex exhausted' || harness !== 'copilot')
+  const reason = field('Fallback')
+  const fallback = harness !== 'codex' && (reason === 'Codex exhausted' || reason === CODEX_DISABLED || harness !== 'copilot')
   const thread = field(sessionFieldOf(harness))
   const cwd = field('Working directory')
   const agentType = field('Agent type') ?? 'general-purpose'
@@ -759,9 +798,10 @@ const restoreFromReport = async ($: EngineInterface, id: string): Promise<Routed
   return {
     id,
     harness,
+    settings,
     description: field('Task') ?? '',
     agentType,
-    isReadOnly: READ_ONLY_TYPES.has(agentType) || writeMode === 'read-only' || !field('Sandbox') || field('Sandbox') === 'read-only' || await definitionReadOnly($, agentType),
+    isReadOnly: READ_ONLY_TYPES.has(agentType) || settings.writeMode === 'read-only' || !sandbox || sandbox === 'read-only' || await definitionReadOnly($, agentType),
     isWorkflow: agentType === 'workflow-agent',
     cwd,
     isolation: field('Isolation') === 'worktree' ? 'worktree' : undefined,
@@ -775,6 +815,7 @@ const restoreFromReport = async ($: EngineInterface, id: string): Promise<Routed
     account,
     accountResets: field('Usage resets'),
     fallback,
+    fallbackReason: reason === CODEX_DISABLED || reason === 'Codex exhausted' ? reason : undefined,
     corrections: 0,
     noTool: new Set(),
   }
@@ -845,22 +886,20 @@ async function detectGateway($: EngineInterface) {
 // Where an agent goes once Codex and the CLI fallbacks are out: code writing to
 // Claude, the rest to the local model when the gateway serves one.
 const nativeFallbackRoute = (r: Routed): NativeRoute =>
-  r.isReadOnly && gatewayUrl ? { model: GATEWAY_LOCAL_MODEL } : { model: claudeFallbackModel }
+  r.isReadOnly && gatewayUrl ? { model: GATEWAY_LOCAL_MODEL } : { model: r.settings.claudeFallbackModel }
 
-async function configureFallbacks($: EngineInterface) {
-  const order = await $.env.get('CODEX_SUBAGENTS_FALLBACK')
+async function configureFallbacks($: EngineInterface, file: FileSettings) {
+  const order = await setting($, file, 'CODEX_SUBAGENTS_FALLBACK')
   const choices: readonly string[] = order === undefined ? [...FALLBACK_HARNESSES, 'claude']
     : order.toLowerCase().split(',').map(name => name.trim()).filter(Boolean)
   const unknown = choices.filter(name => !isFallbackHarness(name) && name !== 'claude')
   if (unknown.length) $.ui.toast(`Unknown CODEX_SUBAGENTS_FALLBACK entries: ${unknown.join(', ')}.`)
-  fallbackOrder = [...new Set(choices.filter(isFallbackHarness))]
-  nativeFallback = choices.includes('claude')
-  claudeFallbackModel = (await $.env.get('CODEX_SUBAGENTS_CLAUDE_MODEL'))?.trim() || DEFAULT_CLAUDE_MODEL
-  gatewayUrl = await detectGateway($)
-  localAppData = await $.env.get('LOCALAPPDATA')
-  isWindows = (await $.env.get('OS')) === 'Windows_NT'
-  copilotFallbackModel = (await $.env.get('CODEX_SUBAGENTS_COPILOT_MODEL'))?.trim() || 'auto'
-  if (fallbackOrder.includes('antigravity')) antigravityBin = await resolveAntigravity($)
+  return {
+    fallbackOrder: [...new Set(choices.filter(isFallbackHarness))],
+    nativeFallback: choices.includes('claude'),
+    claudeFallbackModel: (await setting($, file, 'CODEX_SUBAGENTS_CLAUDE_MODEL'))?.trim() || DEFAULT_CLAUDE_MODEL,
+    copilotFallbackModel: (await setting($, file, 'CODEX_SUBAGENTS_COPILOT_MODEL'))?.trim() || 'auto',
+  }
 }
 
 // The harness never sees a workflow agent's schema (the engine does not hand
@@ -952,7 +991,7 @@ async function supportedCodexFeatures($: EngineInterface, account: CodexAccount)
   return features
 }
 
-async function codexFeatureArgs($: EngineInterface, account: CodexAccount, hasProfile: boolean) {
+async function codexFeatureArgs($: EngineInterface, account: CodexAccount, hasProfile: boolean, cleanCodex: boolean) {
   if (!cleanCodex && !isWindows) return []
   const supported = await supportedCodexFeatures($, account)
   const args: string[] = []
@@ -986,18 +1025,16 @@ const EXHAUSTION_FALLBACK_MS = 1_800_000
 const RESET_METHOD = 'account/rateLimitResetCredit/consume'
 const inheritedAccount: CodexAccount = { name: '' }
 let inheritedCodexHome: string | undefined
-let accounts: CodexAccount[] = [inheritedAccount]
-let resetAccounts: string[] = []
-let accountConfigError: string | undefined
 let accountsPath: string | undefined
 let accountState = new Map<string, AccountState>()
 let pendingReset: Promise<void> | undefined
-const rateLimitProbes = new Map<string, { at: number; result: Promise<RateLimits | undefined> }>()
+let rateLimitProbes = new WeakMap<CodexAccount, { at: number; result: Promise<RateLimits | undefined> }>()
 
-async function configureAccounts($: EngineInterface, home: string | undefined) {
-  const configured = await $.env.get('CODEX_SUBAGENTS_ACCOUNTS')
-  accounts = [inheritedAccount]
-  accountConfigError = undefined
+async function configureAccounts($: EngineInterface, file: FileSettings) {
+  if (file.accountSettings) return file.accountSettings
+  const configured = await setting($, file, 'CODEX_SUBAGENTS_ACCOUNTS')
+  let accounts = [inheritedAccount]
+  let accountConfigError: string | undefined
   if (configured !== undefined) {
     const named = configured.split(';').map(entry => {
       const pair = /^([^=;\r\n\u2028\u2029]+)=([^;\r\n\u2028\u2029]+)$/.exec(entry.trim())
@@ -1010,21 +1047,17 @@ async function configureAccounts($: EngineInterface, home: string | undefined) {
       accounts = named
     }
   } else {
-    const local = await $.env.get('LOCALAPPDATA')
-    if (local) {
-      const root = local + '/ProfileStore/codex-homes'
+    if (localAppData) {
+      const root = localAppData + '/ProfileStore/codex-homes'
       const homes = [{ name: 'Main', home: root + '/account-2' }, { name: 'Second', home: root + '/second' }]
       const exists = await Promise.all(homes.map(async account =>
         (await $.fs.stat(account.home).catch(() => undefined))?.kind === 'dir'))
       if (exists.every(Boolean)) accounts = homes
     }
   }
-  resetAccounts = [...new Set(((await $.env.get('CODEX_SUBAGENTS_RESET_ACCOUNTS')) ?? 'Second')
+  const resetAccounts = [...new Set(((await setting($, file, 'CODEX_SUBAGENTS_RESET_ACCOUNTS')) ?? 'Second')
     .split(',').map(name => name.trim()).filter(Boolean))]
-  accountsPath = home ? home + '/.claude/codex-subagents/accounts.json' : undefined
-  accountState = new Map()
-  rateLimitProbes.clear()
-  await refreshAccounts($)
+  return { accounts, resetAccounts, accountConfigError }
 }
 
 const accountEnv = (account: CodexAccount) => account.home ? { ...HIDDEN_ENV, CODEX_HOME: account.home } : HIDDEN_ENV
@@ -1119,20 +1152,15 @@ async function updateAccounts($: EngineInterface, update: (saved: Map<string, Ac
 const isExhausted = (account: CodexAccount, saved = accountState) =>
   (saved.get(account.name)?.exhaustedUntil ?? 0) > Date.now()
 
-const resetAllowed = (account: CodexAccount) =>
-  !!account.home && account.name.toLowerCase() !== 'main' && resetAccounts.includes(account.name) && accounts.includes(account)
-
 async function appServerRequest(
   $: EngineInterface, account: CodexAccount, method: 'account/rateLimits/read' | typeof RESET_METHOD,
-  params: Record<string, string> | null, signal?: AbortSignal,
+  params: Record<string, string> | null, maySend?: () => boolean,
 ) {
   const argv = [...codexBin, 'app-server']
   const env = accountEnv(account)
   const initialize = { method: 'initialize', id: 1, params: { clientInfo: { name: 'subagents-on-codex', title: 'Subagents on Codex', version: '0.13.0' } } }
   const initialized = { method: 'initialized' }
   const call = { method, id: 2, params }
-  const maySend = () => method !== RESET_METHOD ||
-    (resetAllowed(account) && !signal?.aborted && accounts.every(candidate => isExhausted(candidate)))
   let timer: ReturnType<EngineInterface['clock']['after']> | undefined
   let child: Awaited<ReturnType<EngineInterface['process']['open']>> | undefined
   let closed = false
@@ -1167,7 +1195,7 @@ async function appServerRequest(
       if (!await receive(1) || closed) return undefined
       await send(initialized)
       // Check the allowlist at the point that can actually consume a credit.
-      if (closed || !maySend()) return undefined
+      if (closed || maySend && !maySend()) return undefined
       await send(call)
       return receive(2)
     }
@@ -1185,10 +1213,10 @@ async function appServerRequest(
 
 function readRateLimits($: EngineInterface, account: CodexAccount) {
   const now = Date.now()
-  const cached = rateLimitProbes.get(account.name)
+  const cached = rateLimitProbes.get(account)
   if (cached && now - cached.at < PROBE_CACHE_MS) return cached.result
   const result = appServerRequest($, account, 'account/rateLimits/read', null) as Promise<RateLimits | undefined>
-  rateLimitProbes.set(account.name, { at: now, result })
+  rateLimitProbes.set(account, { at: now, result })
   return result
 }
 
@@ -1223,7 +1251,7 @@ async function firstUsable($: EngineInterface, candidates: readonly CodexAccount
   for (const account of candidates) {
     if (isExhausted(account)) continue
     // A lapsed exhaustion means a new window: read it afresh.
-    if ((accountState.get(account.name)?.exhaustedUntil ?? Infinity) <= Date.now()) rateLimitProbes.delete(account.name)
+    if ((accountState.get(account.name)?.exhaustedUntil ?? Infinity) <= Date.now()) rateLimitProbes.delete(account)
     if (!await isUsedUp($, account)) return account
     await markExhausted($, account)
   }
@@ -1254,10 +1282,10 @@ function watchUsage($: EngineInterface, r: Routed, account: CodexAccount, signal
     if (isStopped) return
     timer = $.clock.after(USAGE_POLL_MS, async () => {
       if (watch.signal.aborted || isStopped) return
-      rateLimitProbes.delete(account.name)
+      rateLimitProbes.delete(account)
       if (await isUsedUp($, account)) {
         await markExhausted($, account)
-        if (accounts.every(candidate => isExhausted(candidate))) await resetOnce($, r, watch.signal)
+        if (r.settings.accounts.every(candidate => isExhausted(candidate))) await resetOnce($, r, watch.signal)
         if (isExhausted(account) && !watch.signal.aborted) {
           isSpent = true
           debug($, { ev: 'account.spent', account: account.name })
@@ -1276,28 +1304,30 @@ function watchUsage($: EngineInterface, r: Routed, account: CodexAccount, signal
   }
 }
 
-const canAttemptReset = (account: CodexAccount, saved = accountState) => {
+const canAttemptReset = (account: CodexAccount, accounts: CodexAccount[], saved = accountState) => {
   const attempt = saved.get(account.name)?.lastResetAttempt
   return accounts.every(candidate => isExhausted(candidate, saved)) &&
     (!attempt || Date.now() - attempt.at >= RESET_COOLDOWN_MS)
 }
 
 async function redeemReset($: EngineInterface, r: Routed, signal: AbortSignal) {
+  const { accounts, resetAccounts } = r.settings
   for (const name of resetAccounts) {
     const account = accounts.find(candidate => candidate.name === name)
-    if (!account || !resetAllowed(account) || !canAttemptReset(account) || signal.aborted) continue
+    if (!account?.home || name.toLowerCase() === 'main' || !canAttemptReset(account, accounts) || signal.aborted) continue
     const limits = await readRateLimits($, account)
     const availableCount = limits?.rateLimitResetCredits?.availableCount ?? 0
     if (!Number.isInteger(availableCount) || availableCount <= 0 || signal.aborted) continue
     const at = Date.now()
     const reserved = await updateAccounts($, saved => {
-      if (!canAttemptReset(account, saved)) return false
+      if (!canAttemptReset(account, accounts, saved)) return false
       saved.set(name, { ...saved.get(name), lastResetAttempt: { at, outcome: 'pending' } })
       return true
     })
     if (!reserved) continue
-    const response = await appServerRequest($, account, RESET_METHOD, { idempotencyKey: crypto.randomUUID() }, signal)
-    rateLimitProbes.delete(name)
+    const response = await appServerRequest($, account, RESET_METHOD, { idempotencyKey: crypto.randomUUID() },
+      () => !signal.aborted && accounts.every(candidate => isExhausted(candidate)))
+    rateLimitProbes.delete(account)
     const outcome = typeof response?.outcome === 'string' ? response.outcome : 'unknown'
     const cleared = outcome === 'reset' || outcome === 'alreadyRedeemed'
     const finish = (saved: Map<string, AccountState>) => {
@@ -1322,7 +1352,12 @@ class AccountsExhausted extends Error {
 // The harness CLI did not start at all: missing, or not an executable.
 class LaunchFailed extends Error {}
 
-function codexExhaustion() {
+const CODEX_DISABLED = 'Codex is turned off in the settings'
+const codexFallbackReason = (settings: RoutingSettings) => settings.accounts.length ? 'Codex exhausted' : CODEX_DISABLED
+
+function codexExhaustion(settings: RoutingSettings) {
+  const { accounts } = settings
+  if (!accounts.length) return CODEX_DISABLED + '.'
   const availability = accounts.map(account => {
     const until = accountState.get(account.name)?.exhaustedUntil
     return (account.name || 'the default Codex account') + (until ? ' (until ' + new Date(until).toISOString() + ')' : '')
@@ -1331,6 +1366,7 @@ function codexExhaustion() {
 }
 
 async function chooseAccount($: EngineInterface, r: Routed, preferred: CodexAccount | undefined, signal: AbortSignal) {
+  const { accounts, accountConfigError } = r.settings
   if (accountConfigError) throw new Error(accountConfigError)
   const candidates = preferred ? [preferred, ...accounts.filter(account => account !== preferred)] : accounts
   const available = () => candidates.find(account => !isExhausted(account))
@@ -1353,6 +1389,8 @@ function continuationPrompt(r: Routed, previousAnswer: string, message: string, 
 async function* runCodexWithAccounts(
   $: EngineInterface, r: Routed, task: string, signal: AbortSignal, onThread: () => Promise<void>,
 ): AsyncGenerator<string, HarnessRun, void> {
+  const { accounts } = r.settings
+  if (!accounts.length) return yield* runFallbacks($, r, task, signal, onThread)
   const originalThread = r.threadId
   const originalAccount = r.account
   const originalProfileMissingFor = r.profileMissingFor
@@ -1380,7 +1418,7 @@ async function* runCodexWithAccounts(
     r.account = originalAccount
     r.threadId = originalThread
     r.profileMissingFor = originalProfileMissingFor
-    rateLimitProbes.delete(account.name)
+    rateLimitProbes.delete(account)
     await markExhausted($, account)
   }
 }
@@ -1458,6 +1496,7 @@ async function requireWorktree($: EngineInterface, r: Routed) {
 async function* runFallbacks(
   $: EngineInterface, r: Routed, task: string, signal: AbortSignal, onThread: () => Promise<void>, previousAnswer = r.lastAnswer,
 ): AsyncGenerator<string, HarnessRun, void> {
+  const { fallbackOrder, nativeFallback, copilotFallbackModel } = r.settings
   const original = { harness: r.harness, model: r.model, account: r.account, threadId: r.threadId, fallback: r.fallback }
   const start = original.harness === 'codex' ? 0 : Math.max(0, fallbackOrder.indexOf(original.harness))
   // The gateway's local model replaces Copilot's for everyone; writers go to Claude instead.
@@ -1529,7 +1568,7 @@ async function* runFallbacks(
       return `${name} (unavailable, retry time unknown)`
     })
     const summary = availability.length ? ' Fallbacks: ' + availability.join(', ') + '.' : ''
-    throw new AccountsExhausted(codexExhaustion() + summary, previousAnswer)
+    throw new AccountsExhausted(codexExhaustion(r.settings) + summary, previousAnswer)
   } finally {
     if (!keepRoute) {
       const changed = r.harness !== original.harness
@@ -1554,10 +1593,11 @@ type Progress = { activity?: string; note?: string }
 
 // Runs Codex for one message, yielding progress lines while it works.
 async function* runCodex($: EngineInterface, r: Routed, account: CodexAccount, text: string, signal: AbortSignal, onThread: () => void): AsyncGenerator<string, HarnessRun, void> {
+  const { writeMode, pinned, cleanCodex } = r.settings
   const isBypass = !r.isReadOnly && writeMode === 'full-access'
   const sandbox = r.isReadOnly ? 'read-only' : 'workspace-write'
   const profile = r.profile !== STANDARD_PROFILE && !r.profileMissingFor ? r.profile : undefined
-  const common = ['--json', '--skip-git-repo-check', ...await codexFeatureArgs($, account, !!profile)]
+  const common = ['--json', '--skip-git-repo-check', ...await codexFeatureArgs($, account, !!profile, cleanCodex)]
   // workspace-write keeps .git read-only (Codex's own protection): sandboxed
   // agents edit files, and commits are left to the orchestrator.
   if (isBypass) common.push('--dangerously-bypass-approvals-and-sandbox')
@@ -1696,7 +1736,7 @@ async function* runCopilot($: EngineInterface, r: Routed, text: string, signal: 
     '--no-custom-instructions', '--model', model, '-C', r.cwd, r.threadId ? '--resume' : '--session-id', sessionId]
   if (effort) argv.push('--reasoning-effort', effort)
   if (r.isReadOnly) argv.push('--deny-tool', 'write')
-  else if (r.fallback || writeMode === 'full-access') argv.push('--allow-all')
+  else if (r.fallback || r.settings.writeMode === 'full-access') argv.push('--allow-all')
   else argv.push('--allow-all-tools', '--sandbox')
   const input = r.threadId ? r.fallback && r.isReadOnly ? READ_ONLY_INSTRUCTION + '\n\n' + text : text : wrapPrompt(r, text)
   if (input.length > COPILOT_PROMPT_LIMIT) {
@@ -2097,14 +2137,16 @@ async function worktreeOf($: EngineInterface, agentId: string): Promise<string |
 
 // Built from the settings, so it names only the routes and fallbacks this session has.
 const nativeGuide = () => {
+  const { accounts, fallbackOrder, nativeFallback, claudeFallbackModel } = routingSettings
   const local = !!gatewayUrl || fallbackOrder.includes('local')
-  const names = ['Codex', ...fallbackOrder.filter(harness => harness !== 'local').map(harnessName)]
+  const names = [...(accounts.length ? ['Codex'] : []), ...fallbackOrder.filter(harness => harness !== 'local').map(harnessName)]
   const spent = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)} are` : `${names[0]} is`
+  const when = names.length ? `When ${spent} out of usage` : 'With Codex turned off in the settings'
   return [
     '# Subagents in this session',
     'Besides the Codex models, `[model: sonnet]` (or another Claude model) runs a subagent in this Claude Code session' +
       (gatewayUrl ? ', and `[model: local]` runs it on the local model on this PC: free, fast, and more error-prone.' : '.'),
-    ...(nativeFallback ? [`When ${spent} out of usage, ` + (local
+    ...(nativeFallback ? [`${when}, ` + (local
       ? `code-writing subagents run on ${claudeFallbackModel} and read-only ones on the local model.`
       : `subagents run on ${claudeFallbackModel}.`)] : []),
     ...(local ? [
@@ -2116,11 +2158,198 @@ const nativeGuide = () => {
   ].join('\n\n')
 }
 
+type FileSettings = {
+  values: Map<SettingName, string>
+  accountSettings?: Pick<RoutingSettings, 'accounts' | 'resetAccounts' | 'accountConfigError'>
+}
+
+type SettingName =
+  | 'CODEX_SUBAGENTS'
+  | 'CODEX_SUBAGENTS_SANDBOX'
+  | 'CODEX_SUBAGENTS_MODEL'
+  | 'CODEX_SUBAGENTS_EFFORT'
+  | 'CODEX_SUBAGENTS_CLEAN'
+  | 'CODEX_SUBAGENTS_ACCOUNTS'
+  | 'CODEX_SUBAGENTS_RESET_ACCOUNTS'
+  | 'CODEX_SUBAGENTS_FALLBACK'
+  | 'CODEX_SUBAGENTS_COPILOT_MODEL'
+  | 'CODEX_SUBAGENTS_CLAUDE_MODEL'
+  | 'CODEX_SUBAGENTS_CLAUDE_CHAIN'
+
+// Each $.env.get call keeps a literal name so the hook loader can list read variables.
+const envSetting = ($: EngineInterface, name: SettingName) => {
+  switch (name) {
+    case 'CODEX_SUBAGENTS': return $.env.get('CODEX_SUBAGENTS')
+    case 'CODEX_SUBAGENTS_SANDBOX': return $.env.get('CODEX_SUBAGENTS_SANDBOX')
+    case 'CODEX_SUBAGENTS_MODEL': return $.env.get('CODEX_SUBAGENTS_MODEL')
+    case 'CODEX_SUBAGENTS_EFFORT': return $.env.get('CODEX_SUBAGENTS_EFFORT')
+    case 'CODEX_SUBAGENTS_CLEAN': return $.env.get('CODEX_SUBAGENTS_CLEAN')
+    case 'CODEX_SUBAGENTS_ACCOUNTS': return $.env.get('CODEX_SUBAGENTS_ACCOUNTS')
+    case 'CODEX_SUBAGENTS_RESET_ACCOUNTS': return $.env.get('CODEX_SUBAGENTS_RESET_ACCOUNTS')
+    case 'CODEX_SUBAGENTS_FALLBACK': return $.env.get('CODEX_SUBAGENTS_FALLBACK')
+    case 'CODEX_SUBAGENTS_COPILOT_MODEL': return $.env.get('CODEX_SUBAGENTS_COPILOT_MODEL')
+    case 'CODEX_SUBAGENTS_CLAUDE_MODEL': return $.env.get('CODEX_SUBAGENTS_CLAUDE_MODEL')
+    case 'CODEX_SUBAGENTS_CLAUDE_CHAIN': return $.env.get('CODEX_SUBAGENTS_CLAUDE_CHAIN')
+  }
+}
+
+const setting = ($: EngineInterface, file: FileSettings, name: SettingName) =>
+  file.values.get(name) ?? envSetting($, name)
+
+const isSettingsObject = (value: unknown): value is Record<string, unknown> =>
+  !!value && typeof value === 'object' && !Array.isArray(value)
+
+const isSettingsEntry = (value: unknown): value is Record<string, unknown> =>
+  isSettingsObject(value) && (value.off === undefined || typeof value.off === 'boolean')
+
+const warnedSettingsFiles = new Set<string>()
+const warnedSandboxModes = new Set<string>()
+let settingsText: string | undefined
+let settingsQueue = Promise.resolve()
+
+function parseSettingsFile($: EngineInterface, path: string, text: string | undefined): FileSettings {
+  const file: FileSettings = { values: new Map() }
+  if (text === undefined) return file
+  const warn = (problem: string) => {
+    if (warnedSettingsFiles.has(text)) return
+    warnedSettingsFiles.add(text)
+    $.ui.toast(`${path}: ${problem}`)
+  }
+  let config: unknown
+  try { config = JSON.parse(text.replace(/^\uFEFF/, '')) }
+  catch { warn('Invalid JSON.'); return file }
+  if (!isSettingsObject(config)) {
+    warn('Expected a JSON object.')
+    return file
+  }
+  if ('version' in config && config.version !== 1) {
+    warn('Expected settings version 1.')
+    return file
+  }
+
+  const ignored: string[] = []
+  const stringSetting = (source: Record<string, unknown>, key: string, name: SettingName, label = key) => {
+    if (!(key in source)) return
+    const value = source[key]
+    if (typeof value === 'string') file.values.set(name, value)
+    else ignored.push(label)
+  }
+  const booleanSetting = (source: Record<string, unknown>, key: string, name: SettingName, on: string, off: string, label = key) => {
+    if (!(key in source)) return
+    const value = source[key]
+    if (typeof value === 'boolean') file.values.set(name, value ? on : off)
+    else ignored.push(label)
+  }
+  booleanSetting(config, 'enabled', 'CODEX_SUBAGENTS', 'on', 'off')
+  stringSetting(config, 'sandbox', 'CODEX_SUBAGENTS_SANDBOX')
+  if (isSettingsObject(config.codex)) {
+    const codex = config.codex
+    stringSetting(codex, 'model', 'CODEX_SUBAGENTS_MODEL', 'codex.model')
+    stringSetting(codex, 'effort', 'CODEX_SUBAGENTS_EFFORT', 'codex.effort')
+    booleanSetting(codex, 'clean', 'CODEX_SUBAGENTS_CLEAN', '1', '0', 'codex.clean')
+    if ('accounts' in codex) {
+      const entries: unknown = codex.accounts
+      if (Array.isArray(entries) && entries.every((entry): entry is { name: string; home: string; off?: boolean; resets?: boolean } =>
+        isSettingsEntry(entry) && typeof entry.name === 'string' && !!entry.name.trim() && !/[=\r\n\u2028\u2029]/.test(entry.name) &&
+        typeof entry.home === 'string' && !!entry.home.trim() && (entry.resets === undefined || typeof entry.resets === 'boolean')) &&
+        new Set(entries.map(entry => entry.name.trim().toLowerCase())).size === entries.length) {
+        const enabled = entries.filter(entry => !entry.off)
+        // Keep homes and names intact when they contain separators used by the environment syntax.
+        file.accountSettings = {
+          accounts: enabled.map(({ name, home }) => ({ name: name.trim(), home: home.trim() })),
+          resetAccounts: enabled.filter(entry => entry.resets).map(entry => entry.name.trim()),
+        }
+      } else ignored.push('codex.accounts')
+    }
+  } else if ('codex' in config) ignored.push('codex')
+
+  if ('fallback' in config) {
+    const entries: unknown = config.fallback
+    if (Array.isArray(entries) && entries.every((entry): entry is { id: string; off?: boolean; model?: string } =>
+      isSettingsEntry(entry) && typeof entry.id === 'string' && (isFallbackHarness(entry.id) || entry.id === 'claude') &&
+      (entry.model === undefined || typeof entry.model === 'string'))) {
+      const enabled = entries.filter(entry => !entry.off)
+      file.values.set('CODEX_SUBAGENTS_FALLBACK', enabled.map(entry => entry.id).join(','))
+      const fallbackModels: readonly [FallbackHarness | 'claude', SettingName][] = [
+        ['copilot', 'CODEX_SUBAGENTS_COPILOT_MODEL'],
+        ['claude', 'CODEX_SUBAGENTS_CLAUDE_MODEL'],
+      ]
+      for (const [id, name] of fallbackModels) {
+        const model = enabled.find(entry => entry.id === id && entry.model !== undefined)?.model
+        if (model !== undefined) file.values.set(name, model)
+      }
+    } else ignored.push('fallback')
+  }
+
+  if ('claudeChain' in config) {
+    const entries: unknown = config.claudeChain
+    if (Array.isArray(entries) && entries.every((entry): entry is { model: string; off?: boolean } =>
+      isSettingsEntry(entry) && typeof entry.model === 'string' && !!entry.model.trim())) {
+      file.values.set('CODEX_SUBAGENTS_CLAUDE_CHAIN', entries.filter(entry => !entry.off).map(entry => entry.model).join(',') || 'off')
+    } else ignored.push('claudeChain')
+  }
+  if (ignored.length) warn(`Ignored invalid settings: ${ignored.join(', ')}.`)
+  return file
+}
+
+async function applySettings($: EngineInterface, path: string, text: string | undefined) {
+  const file = parseSettingsFile($, path, text)
+  const enabled = (await setting($, file, 'CODEX_SUBAGENTS')) !== 'off'
+  const chain = parseClaudeChain(await setting($, file, 'CODEX_SUBAGENTS_CLAUDE_CHAIN'))
+  const pinned = await readPinned($, file)
+  const mode = (await setting($, file, 'CODEX_SUBAGENTS_SANDBOX'))?.trim()
+  const writeMode = mode === 'full-access' || mode === 'bypass' || mode === 'danger-full-access' ? 'full-access'
+    : mode === 'read-only' ? 'read-only' : 'workspace-write'
+  if (mode !== undefined && !['workspace-write', 'full-access', 'bypass', 'danger-full-access', 'read-only'].includes(mode) &&
+      !warnedSandboxModes.has(mode)) {
+    warnedSandboxModes.add(mode)
+    $.ui.toast(`Unknown CODEX_SUBAGENTS_SANDBOX value ${JSON.stringify(mode)}; falling back to workspace-write.`)
+    debug($, { ev: 'sandbox.fallback', value: mode, fallback: 'workspace-write' })
+  }
+  const cleanCodex = (await setting($, file, 'CODEX_SUBAGENTS_CLEAN')) !== '0'
+  const accountSettings = await configureAccounts($, file)
+  const fallbackSettings = await configureFallbacks($, file)
+  const modelDefaults = async (home: string | undefined) => {
+    const config = await readCodexModel($, home)
+    return { model: pinned.model || config.model, effort: pinned.effort || config.effort }
+  }
+  const codexModel = await modelDefaults(inheritedCodexHome)
+  const codexModelsByAccount = new Map(await Promise.all(accountSettings.accounts.filter(account => account.home).map(async account =>
+    [account.name, await modelDefaults(account.home)] as const)))
+  routingSettings = { pinned, writeMode, cleanCodex, ...accountSettings, ...fallbackSettings, codexModel, codexModelsByAccount }
+  claudeChain = chain
+  isEnabled = enabled
+}
+
+function refreshSettings($: EngineInterface, initial = false) {
+  // Serialize application so concurrent spawns cannot overwrite newer settings with an older read.
+  const refresh = settingsQueue.then(async () => {
+    const path = configDir ? `${configDir}/codex-subagents/config.json` : ''
+    let text: string | undefined
+    if (path) {
+      try { text = await $.fs.read(path) }
+      catch (error) {
+        if (!/ENOENT|not found/i.test(String(error))) {
+          debug($, { ev: 'settings.readFailed', path, error: clip(String(error)) })
+          if (!initial) return
+        }
+      }
+    }
+    if (!initial && text === settingsText) return
+    await applySettings($, path, text)
+    settingsText = text
+    if (!initial) {
+      debug($, { ev: 'settings.reapplied', path, isEnabled })
+      $.ui.invalidate('ui.render')
+    }
+  })
+  settingsQueue = refresh.catch(() => {})
+  return refresh
+}
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    isEnabled = (await $.env.get('CODEX_SUBAGENTS')) !== 'off'
-    claudeChain = parseClaudeChain(await $.env.get('CODEX_SUBAGENTS_CLAUDE_CHAIN'))
     const debugOn = await $.env.get('CODEX_SUBAGENTS_DEBUG')
     const home = (await $.env.get('USERPROFILE')) ?? (await $.env.get('HOME'))
     sessionCwd = started.cwd
@@ -2128,6 +2357,8 @@ export const register: Register = on => {
     definitionCache.clear()
     unknownModels.clear()
     profileWarnings.clear()
+    warnedSettingsFiles.clear()
+    warnedSandboxModes.clear()
     const gapSetting = (await $.env.get('CODEX_SUBAGENTS_PROGRESS_MS'))?.trim()
     const gap = gapSetting ? Number(gapSetting) : NaN
     progressGapMs = Number.isFinite(gap) && gap >= 0 ? gap : HEARTBEAT_MS
@@ -2138,36 +2369,35 @@ export const register: Register = on => {
     tasksDir = home ? `${home}/.claude/codex-subagents/tasks` : undefined
     codexBin = await resolveCodex($)
     copilotBin = await resolveCopilot($)
-    pinned = await readPinned($)
-    const mode = (await $.env.get('CODEX_SUBAGENTS_SANDBOX'))?.trim()
-    writeMode = mode === 'full-access' || mode === 'bypass' || mode === 'danger-full-access' ? 'full-access'
-      : mode === 'read-only' ? 'read-only' : 'workspace-write'
-    if (mode !== undefined && !['workspace-write', 'full-access', 'bypass', 'danger-full-access', 'read-only'].includes(mode)) {
-      $.ui.toast(`Unknown CODEX_SUBAGENTS_SANDBOX value ${JSON.stringify(mode)}; falling back to workspace-write.`)
-      debug($, { ev: 'sandbox.fallback', value: mode, fallback: 'workspace-write' })
-    }
-    cleanCodex = (await $.env.get('CODEX_SUBAGENTS_CLEAN')) !== '0'
-    await configureAccounts($, home)
-    await configureFallbacks($)
+    gatewayUrl = await detectGateway($)
+    localAppData = await $.env.get('LOCALAPPDATA')
+    isWindows = (await $.env.get('OS')) === 'Windows_NT'
+    antigravityBin = await resolveAntigravity($)
     inheritedCodexHome = (await $.env.get('CODEX_HOME')) || (home ? `${home}/.codex` : undefined)
-    const fromConfig = await readCodexModel($, inheritedCodexHome)
-    codexModel = { model: pinned.model || fromConfig.model, effort: pinned.effort || fromConfig.effort }
-    codexModelsByAccount = new Map(await Promise.all(accounts.filter(account => account.home).map(async account => {
-      const config = await readCodexModel($, account.home)
-      return [account.name, { model: pinned.model || config.model, effort: pinned.effort || config.effort }] as const
-    })))
+    accountsPath = home ? `${home}/.claude/codex-subagents/accounts.json` : undefined
+    accountState = new Map()
+    rateLimitProbes = new WeakMap()
+    await refreshAccounts($)
     modelLevels = await readModelLevels($, home)
     copilotModels = await readCopilotModels($, home)
+    await refreshSettings($, true)
+    const { codexModel } = routingSettings
     debug($, { ev: 'session.start', codexBin, copilotBin, codexModel, modelLevels: modelLevels.get(codexModel.model.toLowerCase()) ?? [], isEnabled })
     return started
   })
 
   // Record every real subagent spawn so its steps can be routed.
   on('agent.spawn', async ($, e, next) => {
-    if (!isEnabled) return next(e)
+    if (!e.resume) await refreshSettings($)
     // A resumed loop may step before next resolves; its restriction must be
     // in place before the engine wakes it, even when we already know its id.
     const resumed = e.resume ? routed.get(e.resume.agentId) : undefined
+    if (!isEnabled && !resumed && !(e.resume && native.has(e.resume.agentId))) {
+      agentCallIsolation.delete(e.tool_use_id)
+      agentCallEffort.delete(e.tool_use_id)
+      return next(e)
+    }
+    const settings = resumed?.settings ?? routingSettings
     if (resumed && e.permissionMode === 'plan') {
       resumed.isReadOnly = true
       $.ui.invalidate('ui.render')
@@ -2210,7 +2440,7 @@ export const register: Register = on => {
       let restoreError: string | undefined
       let restored: Routed | undefined
       if (id && !result.deny && !routed.has(id) && e.resume) {
-        try { restored = await restoreFromReport($, id) }
+        try { restored = await restoreFromReport($, id, settings) }
         catch (error) { restoreError = String(error) }
       }
       if (restored) routed.set(restored.id, restored)
@@ -2221,9 +2451,10 @@ export const register: Register = on => {
         routed.set(id, {
           id,
           harness: selected?.harness ?? 'codex',
+          settings,
           description: e.description,
           agentType: e.workflow ? 'workflow-agent' : e.subagentType,
-          isReadOnly: READ_ONLY_TYPES.has(e.subagentType) || e.permissionMode === 'plan' || writeMode === 'read-only' || definitionReader,
+          isReadOnly: READ_ONLY_TYPES.has(e.subagentType) || e.permissionMode === 'plan' || settings.writeMode === 'read-only' || definitionReader,
           isWorkflow: e.workflow !== undefined,
           cwd: e.cwd ?? (await $.session.cwd()),
           isolation: agentCallIsolation.get(e.tool_use_id),
@@ -2245,7 +2476,7 @@ export const register: Register = on => {
         } else {
           agentsByCall.set(e.tool_use_id, agent.id)
         }
-        agent.isReadOnly ||= e.permissionMode === 'plan' || writeMode === 'read-only' || definitionReader
+        agent.isReadOnly ||= e.permissionMode === 'plan' || agent.settings.writeMode === 'read-only' || definitionReader
         $.ui.invalidate('ui.render')
         // On disk before the first step, so a reload never loses the agent.
         if (!agent.initializationError) await saveReport($, agent, 'running')
@@ -2262,7 +2493,7 @@ export const register: Register = on => {
   // The orchestrator learns the Claude Code routes and how to brief local agents.
   on('prompt.compose', async ($, e, next) => {
     const composed = await next(e)
-    if (!isEnabled || !nativeFallback && !gatewayUrl || !e.tools.includes('Agent')) return composed
+    if (!isEnabled || !routingSettings.nativeFallback && !gatewayUrl || !e.tools.includes('Agent')) return composed
     return { sections: [...composed.sections, { id: 'subagents-on-codex:native-agents', text: nativeGuide(), scope: 'session' as const }] }
   })
 
@@ -2277,8 +2508,9 @@ export const register: Register = on => {
   on('turn.step', async function* ($, e, next) {
     const id = e.agentId
     if (!id && e.effort !== undefined) sessionEffort = String(e.effort)
-    if (!id || !isEnabled) return yield* claudeStep($, e, next)
+    if (!id) return yield* claudeStep($, e, next)
     if (!routed.has(id) && inFlight.size) await Promise.all([...inFlight])
+    if (!isEnabled && !routed.has(id) && !native.has(id)) return yield* claudeStep($, e, next)
     const nativeRoute = native.get(id) ?? (!routed.has(id) && !notCodex.has(id) && await restoreNative($, id) ? native.get(id) : undefined)
     if (nativeRoute) return yield* claudeStep($, nativeStep(e, nativeRoute), next)
     if (!routed.has(id) && !notCodex.has(id)) {
@@ -2293,7 +2525,7 @@ export const register: Register = on => {
       } catch (error) {
         // A report that exists but cannot be read must not send a routed agent to Claude.
         routed.set(id, {
-          id, harness: 'codex', description: id, agentType: 'general-purpose', isReadOnly: true,
+          id, harness: 'codex', settings: routingSettings, description: id, agentType: 'general-purpose', isReadOnly: true,
           isWorkflow: false, cwd: sessionCwd, prompt: '', lastAnswer: '', profile: STANDARD_PROFILE,
           corrections: 0, noTool: new Set(), initializationError: String(error),
         })
@@ -2457,7 +2689,7 @@ export const register: Register = on => {
       }
     } catch (error) {
       if (next.signal.aborted) return
-      if (error instanceof AccountsExhausted && nativeFallback && e.index === 0 && !r.isWorkflow) {
+      if (error instanceof AccountsExhausted && r.settings.nativeFallback && e.index === 0 && !r.isWorkflow) {
         const route = nativeFallbackRoute(r)
         routed.delete(id)
         native.set(id, route)
@@ -2467,7 +2699,7 @@ export const register: Register = on => {
         return yield* claudeStep($, nativeStep(e, route), next)
       }
       const why = error instanceof Error ? error.message : String(error)
-      const answer = error instanceof AccountsExhausted || accountConfigError === why ? `Codex subagent failed: ${why}`
+      const answer = error instanceof AccountsExhausted || r.settings.accountConfigError === why ? `Codex subagent failed: ${why}`
         : !(error instanceof LaunchFailed) ? `${harnessName(r.harness)} subagent failed: ${why}`
           : r.harness === 'copilot' ? `Copilot subagent failed: ${why}\nInstall GitHub Copilot CLI or set CODEX_SUBAGENTS_COPILOT_BIN to its executable.`
             : r.harness === 'codex' ? `Codex subagent failed: ${why}\nInstall the Codex CLI and run \`codex login\`, or set CODEX_SUBAGENTS_BIN to its executable.`
@@ -2500,14 +2732,14 @@ export const register: Register = on => {
   })
 
   on('tool.call', async ($, e, next) => {
-    if (e.tool === 'Agent' && isEnabled) {
+    if (e.tool === 'Agent') {
       const level = e.effort
       if (level) agentCallEffort.set(e.tool_use_id, level)
       if (e.isolation) agentCallIsolation.set(e.tool_use_id, e.isolation)
     }
-    if (e.tool === 'Workflow' && isEnabled) {
+    if (e.tool === 'Workflow') {
       const result = await next(e)
-      if (result.deny === undefined && (result as { isError?: boolean }).isError !== true) {
+      if (isEnabled && result.deny === undefined && (result as { isError?: boolean }).isError !== true) {
         const text = (result as { text?: string }).text ??
           (typeof result.result === 'string' ? result.result : JSON.stringify(result.result)) ?? ''
         const runId = /\bwf_[a-z0-9-]{6,}(?![\w-])/.exec(text)?.[0]
@@ -2540,11 +2772,12 @@ export const register: Register = on => {
   // A line under each Agent and Workflow row showing the routing.
   on('ui.render', { component: 'ToolUse' }, async ($, e, next) => {
     const tool = e.props.tool
-    if (!isEnabled || (tool !== 'Agent' && tool !== 'Workflow')) return next(e)
-    const row = await next(e)
-    const input = (e.props.input ?? {}) as { subagent_type?: string; effort?: string; prompt?: string }
+    if (tool !== 'Agent' && tool !== 'Workflow') return next(e)
     const agentId = tool === 'Agent' ? agentsByCall.get(e.props.tool_use_id) : undefined
     const agent = agentId ? routed.get(agentId) : undefined
+    if (!isEnabled && !agent) return next(e)
+    const row = await next(e)
+    const input = (e.props.input ?? {}) as { subagent_type?: string; effort?: string; prompt?: string }
     const tagged = !agent && tool === 'Agent' && typeof input.prompt === 'string' ? readRoutingTags(input.prompt) : undefined
     const label = tool === 'Workflow'
       ? workflowLabel(e.props.tool_use_id)

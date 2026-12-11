@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.18.0 — 2026-12-11
+
+- Read settings from `<config dir>/codex-subagents/config.json` (`CLAUDE_CONFIG_DIR` or `~/.claude`), overriding matching environment variables while keeping omitted keys from the environment. Ignore entries marked `"off": true`, ignore invalid files or individual bad keys with a single toast per distinct content, and treat a missing file silently.
+- Re-read the settings file before each new agent spawn and before the Claude chain moves a refused step to another model, so changes take effect without restarting the session while already-routed agents keep their original harness, account, model and sandbox.
+- Turn Codex off when `codex.accounts` is present with an empty list or every account marked `"off": true`: untagged agents go straight to the fallback chain without probing or launching Codex, and reports and failure messages state that Codex is turned off in the settings.
+
 ## 0.17.0 — 2026-12-09
 
 - Copy the default Codex home's `AGENTS.md` into an account home before each run there, so subagents in the ProfileStore homes get the global instructions. A copy carries a marker line and follows the original; an `AGENTS.md` written into the home by hand stays.

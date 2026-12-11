@@ -212,7 +212,46 @@ Agent-tool tasks show their harness, such as `Copilot · <description>`. Agent r
 
 Before an Agent call spawns an agent, its row estimates model, effort and sandbox from the call. After spawn, the row shows the agent's current settings. A profile other than `standard` appears after the model and effort on Agent and Workflow rows. The interface reads model and effort defaults from Codex's config when the environment leaves them unset.
 
+## Settings file
+
+The mod reads `<config dir>/codex-subagents/config.json` (`CLAUDE_CONFIG_DIR` or `~/.claude`), and never writes it. Every key is optional:
+
+```json
+{
+  "version": 1,
+  "enabled": true,
+  "sandbox": "full-access",
+  "codex": {
+    "model": "gpt-6.2-sol",
+    "effort": "xhigh",
+    "clean": true,
+    "accounts": [
+      { "name": "Second", "home": "C:\\Users\\me\\AppData\\Local\\ProfileStore\\codex-homes\\second", "resets": true },
+      { "name": "Main", "home": "C:\\Users\\me\\AppData\\Local\\ProfileStore\\codex-homes\\account-2", "off": true }
+    ]
+  },
+  "fallback": [
+    { "id": "antigravity" },
+    { "id": "copilot", "model": "auto" },
+    { "id": "local", "off": true },
+    { "id": "claude", "model": "claude-sonnet-5-5" }
+  ],
+  "claudeChain": [
+    { "model": "claude-fable-5-2" },
+    { "model": "claude-opus-5-5" },
+    { "model": "claude-sonnet-5-5" },
+    { "model": "claude-haiku-5-5", "off": true }
+  ]
+}
+```
+
+A key present in the file overrides its environment variable, which overrides the built-in default; keys the file omits keep coming from the environment. An entry with `"off": true` is ignored, as if absent, so a UI can keep its place in the list. When `codex.accounts` is empty or every entry is off, Codex is turned off: untagged agents go straight to the fallback chain without probing or starting Codex, or fail explicitly when no fallback is available.
+
+The file is read at session start, before each new agent spawn (not on resumes) and before the Claude chain moves a refused step to another model. When its contents change, new agents use the updated settings while already-routed agents keep their original harness, account, model and sandbox. A missing file is silent; invalid JSON, a non-object or a `version` other than `1` ignores the file with one toast, and a key with the wrong type ignores only that key with a toast.
+
 ## Environment variables
+
+Where a setting also exists in the settings file above, the file takes precedence over the environment variable.
 
 | Variable | Effect |
 | --- | --- |

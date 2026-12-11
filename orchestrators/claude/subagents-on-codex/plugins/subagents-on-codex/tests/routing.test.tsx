@@ -2090,3 +2090,262 @@ check('Unicode report separators cannot forge sandbox or working directory', asy
   }
   expect(f.calls.length).toBe(3)
 })
+
+const configPath = (f: Fixture) => `${f.root}/config/codex-subagents/config.json`
+
+check('settings file overrides environment for accounts, resets, model, effort, sandbox and fallback', async (_, f) => {
+  const { main, second, statePath } = testAccounts(f)
+  f.put(configPath(f), JSON.stringify({
+    version: 1,
+    sandbox: 'full-access',
+    codex: {
+      model: 'gpt-6.2-sol',
+      effort: 'xhigh',
+      accounts: [
+        { name: 'Second', home: second, resets: true },
+        { name: 'Main', home: main },
+      ],
+    },
+    fallback: [
+      { id: 'copilot', model: 'gpt-file' },
+      { id: 'antigravity' },
+    ],
+  }))
+  f.rpcHandler = (_, method) => method === consumeReset
+    ? { outcome: 'denied' }
+    : { rateLimitResetCredits: { availableCount: 1 } }
+  await f.start({
+    CODEX_SUBAGENTS_SANDBOX: 'read-only',
+    CODEX_SUBAGENTS_MODEL: 'gpt-env',
+    CODEX_SUBAGENTS_EFFORT: 'low',
+    CODEX_SUBAGENTS_ACCOUNTS: `Main=${main};Second=${second}`,
+    CODEX_SUBAGENTS_RESET_ACCOUNTS: 'Main',
+    CODEX_SUBAGENTS_FALLBACK: 'antigravity',
+    CODEX_SUBAGENTS_COPILOT_MODEL: 'gpt-env-copilot',
+  })
+  await f.spawn({}, 'agent-1')
+  await f.step(0, 'agent-1')
+  expect(f.calls[0]!.env?.CODEX_HOME).toBe(second)
+  expect(option(f.calls[0]!.argv, '-m')).toBe('gpt-6.2-sol')
+  expect(f.calls[0]!.argv).toContain('model_reasoning_effort="xhigh"')
+  expect(f.calls[0]!.argv).toContain('--dangerously-bypass-approvals-and-sandbox')
+
+  // Exhaust both accounts: Second attempts a reset (from file resets: true), then Copilot runs with the file's model.
+  const until = Date.now() + 120_000
+  f.put(statePath, JSON.stringify({ Main: { exhaustedUntil: until }, Second: { exhaustedUntil: until } }))
+  f.rpcCalls.length = 0
+  await f.spawn({}, 'agent-2')
+  await f.step(0, 'agent-2')
+  expect(f.rpcCalls.map(({ home, method }) => ({ home, method }))).toEqual([{ home: second, method: consumeReset }])
+  expect(f.calls[1]!.argv[0]).toBe('fake-copilot')
+  expect(option(f.calls[1]!.argv, '--model')).toBe('gpt-file')
+})
+
+check('off entries in the settings file are skipped for accounts and fallbacks', async (_, f) => {
+  const { main, second, statePath } = testAccounts(f)
+  f.put(configPath(f), JSON.stringify({
+    version: 1,
+    codex: {
+      accounts: [
+        { name: 'Main', home: main, off: true },
+        { name: 'Second', home: second },
+      ],
+    },
+    fallback: [
+      { id: 'antigravity', off: true },
+      { id: 'copilot', model: 'gpt-sub' },
+      { id: 'claude', off: true },
+    ],
+  }))
+  await f.start()
+  await f.spawn({}, 'agent-1')
+  await f.step(0, 'agent-1')
+  expect(f.rpcCalls.map(call => call.home)).toEqual([second])
+  expect(f.calls[0]!.env?.CODEX_HOME).toBe(second)
+
+  f.put(statePath, JSON.stringify({ Second: { exhaustedUntil: Date.now() + 120_000 } }))
+  await f.spawn({}, 'agent-2')
+  await f.step(0, 'agent-2')
+  expect(f.supportCalls).toEqual([])
+  expect(f.calls[1]!.argv[0]).toBe('fake-copilot')
+  expect(option(f.calls[1]!.argv, '--model')).toBe('gpt-sub')
+})
+
+check('all Codex accounts off routes straight to fallback or fails without probing Codex', async (_, f) => {
+  const { main, second } = testAccounts(f)
+  f.put(configPath(f), JSON.stringify({
+    version: 1,
+    codex: {
+      accounts: [
+        { name: 'Main', home: main, off: true },
+        { name: 'Second', home: second, off: true },
+      ],
+    },
+    fallback: [{ id: 'copilot', model: 'auto' }],
+  }))
+  await f.start()
+  await f.spawn({}, 'agent-1')
+  await f.step(0, 'agent-1')
+  expect(f.rpcCalls).toEqual([])
+  expect(f.calls.map(call => call.argv[0])).toEqual(['fake-copilot'])
+  expect(f.report('agent-1')).toContain('- Fallback: Codex is turned off in the settings\n')
+
+  f.put(configPath(f), JSON.stringify({
+    version: 1,
+    codex: { accounts: [] },
+    fallback: [],
+  }))
+  await f.spawn({}, 'agent-2')
+  const failed = f.input((await f.step(0, 'agent-2')).chunks).message as string
+  expect(f.rpcCalls).toEqual([])
+  expect(f.calls).toHaveLength(1)
+  expect(failed).toContain('Codex is turned off in the settings')
+  expect(failed).not.toContain('Codex usage is exhausted')
+})
+
+check('changing the settings file mid-session updates new agents while existing agents keep their route', async ($, f) => {
+  const { main, second } = testAccounts(f)
+  f.put(configPath(f), JSON.stringify({
+    version: 1,
+    sandbox: 'workspace-write',
+    codex: {
+      model: 'gpt-first',
+      effort: 'low',
+      accounts: [{ name: 'Main', home: main }],
+    },
+  }))
+  await f.start({ CODEX_SUBAGENTS_DEBUG: '1' })
+  await f.spawn({}, 'agent-1')
+  await f.step(0, 'agent-1')
+  expect(f.calls[0]!.env?.CODEX_HOME).toBe(main)
+  expect(option(f.calls[0]!.argv, '-m')).toBe('gpt-first')
+  expect(f.calls[0]!.argv).toContain('model_reasoning_effort="low"')
+  sandbox(f.calls[0]!.argv, 'workspace-write')
+
+  f.put(configPath(f), JSON.stringify({
+    version: 1,
+    sandbox: 'full-access',
+    codex: {
+      model: 'gpt-second',
+      effort: 'xhigh',
+      accounts: [{ name: 'Second', home: second }],
+    },
+  }))
+  await f.spawn({}, 'agent-2')
+  await f.step(0, 'agent-2')
+  expect(f.calls[1]!.env?.CODEX_HOME).toBe(second)
+  expect(option(f.calls[1]!.argv, '-m')).toBe('gpt-second')
+  expect(f.calls[1]!.argv).toContain('model_reasoning_effort="xhigh"')
+  expect(f.calls[1]!.argv).toContain('--dangerously-bypass-approvals-and-sandbox')
+
+  // Later messages and resumes for agent-1 keep its original account, model, effort and sandbox.
+  await f.spawn({ resume: { agentId: 'agent-1' }, prompt: 'follow up' }, 'agent-1')
+  await $.turn.start({ agentId: 'agent-1', turnId: 'turn-2', text: 'follow up' })
+  await f.step(0, 'agent-1', 'turn-2')
+  expect(f.calls[2]!.env?.CODEX_HOME).toBe(main)
+  expect(f.calls[2]!.argv).toContain('resume')
+  expect(option(f.calls[2]!.argv, '-m')).toBe('gpt-first')
+  expect(f.calls[2]!.argv).toContain('model_reasoning_effort="low"')
+  sandbox(f.calls[2]!.argv, 'workspace-write')
+
+  const debugLog = f.files.get(`${f.root}/.claude/codex-subagents-debug.jsonl`) ?? ''
+  expect(debugLog).toContain('"ev":"settings.reapplied"')
+})
+
+check('enabled in the settings file toggles routing on and off between agents', async ($, f) => {
+  f.put(configPath(f), JSON.stringify({ version: 1, enabled: false }))
+  await f.start()
+  await f.spawn({ description: 'first' }, 'agent-1')
+  expect((await f.step(0, 'agent-1')).result.answer).toBe('CLAUDE')
+  expect(f.calls).toHaveLength(0)
+  expect(f.spawns[0]!.description).toBe('first')
+
+  f.put(configPath(f), JSON.stringify({ version: 1, enabled: true }))
+  await f.spawn({ description: 'second' }, 'agent-2')
+  await f.step(0, 'agent-2')
+  expect(f.calls).toHaveLength(1)
+  expect(f.spawns[1]!.description).toBe('Codex · second')
+
+  // Turning routing off again passes new agents through while keeping agent-2 routed.
+  f.put(configPath(f), JSON.stringify({ version: 1, enabled: false }))
+  await f.spawn({ description: 'third' }, 'agent-3')
+  expect((await f.step(0, 'agent-3')).result.answer).toBe('CLAUDE')
+  expect(f.calls).toHaveLength(1)
+
+  await f.spawn({ resume: { agentId: 'agent-2' }, prompt: 'more' }, 'agent-2')
+  await $.turn.start({ agentId: 'agent-2', turnId: 'turn-2', text: 'more' })
+  await f.step(0, 'agent-2', 'turn-2')
+  expect(f.calls).toHaveLength(2)
+  expect(f.calls[1]!.argv).toContain('resume')
+})
+
+check('invalid settings files and bad keys toast once and fall back to the environment', async (_, f) => {
+  const { main, second } = testAccounts(f)
+  const path = configPath(f)
+  f.put(path, '{ invalid json')
+  await f.start({ CODEX_SUBAGENTS_MODEL: 'gpt-env', CODEX_SUBAGENTS_SANDBOX: 'full-access' })
+  await f.spawn({}, 'agent-1')
+  await f.step(0, 'agent-1')
+  await f.spawn({}, 'agent-2')
+  await f.step(0, 'agent-2')
+  expect(option(f.calls[0]!.argv, '-m')).toBe('gpt-env')
+  expect(f.calls[0]!.argv).toContain('--dangerously-bypass-approvals-and-sandbox')
+  expect(f.toasts).toHaveLength(1)
+  expect(f.toasts[0]).toContain(path)
+
+  f.put(path, JSON.stringify({ version: 2, sandbox: 'read-only' }))
+  await f.spawn({}, 'agent-3')
+  await f.step(0, 'agent-3')
+  expect(f.calls[2]!.argv).toContain('--dangerously-bypass-approvals-and-sandbox')
+  expect(f.toasts).toHaveLength(2)
+  expect(f.toasts[1]).toContain('version 1')
+
+  f.put(path, JSON.stringify({
+    version: 1,
+    sandbox: 'workspace-write',
+    codex: {
+      model: 'gpt-good',
+      accounts: [
+        { name: 'Dup', home: main },
+        { name: 'dup', home: second },
+      ],
+    },
+    fallback: 'not-an-array',
+  }))
+  await f.spawn({}, 'agent-4')
+  await f.step(0, 'agent-4')
+  expect(option(f.calls[3]!.argv, '-m')).toBe('gpt-good')
+  sandbox(f.calls[3]!.argv, 'workspace-write')
+  expect(f.toasts).toHaveLength(3)
+  expect(f.toasts[2]).toContain('codex.accounts')
+  expect(f.toasts[2]).toContain('fallback')
+})
+
+check('claudeChain from the settings file is re-read before moving a refused step', async (_, f) => {
+  await f.start({ CODEX_SUBAGENTS_CLAUDE_CHAIN: 'off' })
+  f.put(configPath(f), JSON.stringify({
+    version: 1,
+    claudeChain: [
+      { model: 'claude-fable-5-2' },
+      { model: 'claude-opus-5-5', off: true },
+      { model: 'claude-sonnet-5-5' },
+    ],
+  }))
+  f.refusedModels.add('claude-fable-5-2')
+  f.spentModels.add('claude-fable-5-2')
+  const moved = await f.modelStep('claude-fable-5-2')
+  expect(moved.result.answer).toBe('CLAUDE')
+  expect(f.engineSteps.map(step => step.model)).toEqual(['claude-fable-5-2', 'claude-sonnet-5-5'])
+
+  // Turning every entry off in the file disables the chain for the next refusal.
+  f.put(configPath(f), JSON.stringify({
+    version: 1,
+    claudeChain: [{ model: 'claude-sonnet-5-5', off: true }],
+  }))
+  f.refusedModels.add('claude-sonnet-5-5')
+  f.spentModels.add('claude-sonnet-5-5')
+  const probes = f.probes.length
+  const stopped = await f.modelStep('claude-sonnet-5-5')
+  expect(stopped.result.stopReason).toBeNull()
+  expect(f.probes).toHaveLength(probes)
+})
