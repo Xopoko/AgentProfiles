@@ -1,0 +1,499 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { applyOrchestrators } from './apply.mjs';
+import { accountIdFromCodexAuth } from './seed.mjs';
+import { createContext, readJsonFile, writeFileAtomic } from './paths.mjs';
+import { seedScheme } from './seed.mjs';
+
+export const SOURCE_KINDS = new Set(['subscription', 'api', 'local']);
+export const SANDBOX_MODES = new Set(['workspace-write', 'full-access', 'read-only']);
+export const TASK_SCOPES = new Set(['all', 'writers', 'read-only']);
+export const EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'config']);
+
+const KNOWN_TOP_KEYS = new Set(['version', 'sources', 'orchestrators', 'subagents', 'rules']);
+
+function isPlainObject(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isNonEmptyString(value) {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+/**
+ * Sources signed in to Main's ChatGPT account: the Main source itself, and any other
+ * Codex home logged in to the same account. Main is the source named or id'd main, or,
+ * without one, the ProfileStore `account-2` home. Such sources must never be reset.
+ * @param {object} scheme
+ * @param {ReturnType<typeof createContext>} ctx
+ * @returns {Promise<{ main: Set<string>, unknown: Set<string> }>}
+ */
+export async function mainAccountSources(scheme, ctx) {
+  const sources = (Array.isArray(scheme?.sources) ? scheme.sources : []).filter(
+    (s) => isPlainObject(s) && s.vendor === 'openai' && typeof s.id === 'string',
+  );
+  const homeOf = (s) => (typeof s.home === 'string' && s.home.trim() ? s.home.trim() : ctx.codexHome);
+  const ids = new Map(await Promise.all(sources.map(async (s) => [s.id, await accountIdFromCodexAuth(homeOf(s))])));
+  const named = sources.filter((s) => isMainSource(s));
+  const mainIds = new Set(named.map((s) => ids.get(s.id)).filter(Boolean));
+  if (named.length === 0) {
+    const fallback = await accountIdFromCodexAuth(path.join(ctx.profileStoreHomesDir, 'account-2'));
+    if (fallback) mainIds.add(fallback);
+  }
+  const main = new Set(named.map((s) => s.id));
+  const unknown = new Set();
+  for (const s of sources) {
+    const id = ids.get(s.id);
+    if (!id) unknown.add(s.id);
+    else if (mainIds.has(id)) main.add(s.id);
+  }
+  return { main, unknown };
+}
+
+/**
+ * Determine whether a source represents the protected `Main` OpenAI account
+ * which must never have `resets: true`.
+ * @param {Record<string, unknown>} source
+ */
+export function isMainSource(source) {
+  if (typeof source.name === 'string' && source.name.trim().toLowerCase() === 'main') {
+    return true;
+  }
+  if (typeof source.id === 'string') {
+    const id = source.id.trim().toLowerCase();
+    if (id === 'main') return true;
+    if (!source.name && /(?:^|-)main$/.test(id)) return true;
+  }
+  return false;
+}
+
+/**
+ * Validate a v2 orchestration scheme. Returns an array of Russian error messages
+ * (empty when valid). Unknown keys are allowed and ignored.
+ *
+ * @param {unknown} scheme
+ * @returns {string[]}
+ */
+export function validateScheme(scheme) {
+  if (!isPlainObject(scheme) || scheme.version !== 2) {
+    return ['Схема должна быть объектом с version = 2.'];
+  }
+
+  /** @type {string[]} */
+  const problems = [];
+  const sourceIds = new Set();
+
+  // sources
+  if (scheme.sources !== undefined) {
+    if (!Array.isArray(scheme.sources)) {
+      problems.push('Раздел sources должен быть списком.');
+    } else {
+      for (const src of scheme.sources) {
+        if (!isPlainObject(src) || !isNonEmptyString(src.id)) {
+          problems.push('У каждого источника должен быть непустой строковый id.');
+          continue;
+        }
+        const id = src.id.trim();
+        if (sourceIds.has(id)) {
+          problems.push(`Повторяющийся id источника: ${id}.`);
+        }
+        sourceIds.add(id);
+
+        if (src.kind !== undefined && (!isNonEmptyString(src.kind) || !SOURCE_KINDS.has(src.kind))) {
+          problems.push(`Неизвестный тип источника (kind) у ${id}.`);
+        }
+        if (src.vendor !== undefined && !isNonEmptyString(src.vendor)) {
+          problems.push(`Некорректный vendor у источника ${id}.`);
+        }
+        if (src.name !== undefined && typeof src.name !== 'string') {
+          problems.push(`Имя источника ${id} должно быть строкой.`);
+        }
+        if (src.home !== undefined && (!isNonEmptyString(src.home) || /[;\r\n]/.test(src.home))) {
+          problems.push(`Некорректный путь home у источника ${id}.`);
+        }
+        if (src.url !== undefined && !isNonEmptyString(src.url)) {
+          problems.push(`Некорректный url у источника ${id}.`);
+        }
+        if (src.keyEnv !== undefined && !isNonEmptyString(src.keyEnv)) {
+          problems.push(`Некорректный keyEnv у источника ${id}.`);
+        }
+        if (src.off !== undefined && typeof src.off !== 'boolean') {
+          problems.push(`Флаг off у источника ${id} должен быть true или false.`);
+        }
+        if (src.resets !== undefined && typeof src.resets !== 'boolean') {
+          problems.push(`Флаг resets у источника ${id} должен быть true или false.`);
+        }
+        if (src.resets === true && isMainSource(src)) {
+          problems.push('Источник Main нельзя включать в автосброс (resets).');
+        }
+      }
+    }
+  } else {
+    problems.push('Нет раздела sources.');
+  }
+
+  // orchestrators
+  if (scheme.orchestrators !== undefined) {
+    if (!Array.isArray(scheme.orchestrators)) {
+      problems.push('Раздел orchestrators должен быть списком.');
+    } else {
+      const orchIds = new Set();
+      for (const orch of scheme.orchestrators) {
+        if (!isPlainObject(orch) || !isNonEmptyString(orch.id)) {
+          problems.push('У каждого оркестратора должен быть непустой id.');
+          continue;
+        }
+        const id = orch.id.trim();
+        if (orchIds.has(id)) {
+          problems.push(`Повторяющийся id оркестратора: ${id}.`);
+        }
+        orchIds.add(id);
+
+        if (!isNonEmptyString(orch.agent)) {
+          problems.push(`У оркестратора ${id} не задан agent.`);
+        }
+        if (!isNonEmptyString(orch.source)) {
+          problems.push(`У оркестратора ${id} не задан source.`);
+        } else if (sourceIds.size > 0 && !sourceIds.has(orch.source.trim())) {
+          problems.push(`Оркестратор ${id} ссылается на неизвестный источник ${orch.source}.`);
+        }
+        if (orch.off !== undefined && typeof orch.off !== 'boolean') {
+          problems.push(`Флаг off у оркестратора ${id} должен быть true или false.`);
+        }
+        if (orch.models !== undefined) {
+          if (!Array.isArray(orch.models)) {
+            problems.push(`Поле models у оркестратора ${id} должно быть списком.`);
+          } else {
+            for (const entry of orch.models) {
+              if (!isPlainObject(entry) || !isNonEmptyString(entry.model)) {
+                problems.push(`Некорректная запись модели у оркестратора ${id}.`);
+                continue;
+              }
+              if (entry.effort !== undefined && (!isNonEmptyString(entry.effort) || !EFFORTS.has(entry.effort))) {
+                problems.push(`Неизвестный effort у оркестратора ${id} (${entry.model}).`);
+              }
+              if (entry.off !== undefined && typeof entry.off !== 'boolean') {
+                problems.push(`Флаг off у модели ${entry.model} оркестратора ${id} должен быть true или false.`);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // subagents
+  if (scheme.subagents !== undefined) {
+    if (!isPlainObject(scheme.subagents)) {
+      problems.push('Раздел subagents должен быть объектом.');
+    } else {
+      const sub = scheme.subagents;
+      if (sub.enabled !== undefined && typeof sub.enabled !== 'boolean') {
+        problems.push('subagents.enabled должен быть true или false.');
+      }
+      if (sub.sandbox !== undefined && (!isNonEmptyString(sub.sandbox) || !SANDBOX_MODES.has(sub.sandbox))) {
+        problems.push('Неизвестный режим доступа subagents.sandbox.');
+      }
+      if (sub.levels !== undefined) {
+        if (!Array.isArray(sub.levels)) {
+          problems.push('subagents.levels должен быть списком.');
+        } else {
+          const levelIds = new Set();
+          const execIds = new Set();
+          for (const level of sub.levels) {
+            if (!isPlainObject(level) || !isNonEmptyString(level.id)) {
+              problems.push('У каждого уровня в subagents.levels должен быть непустой id.');
+              continue;
+            }
+            const lid = level.id.trim();
+            if (levelIds.has(lid)) {
+              problems.push(`Повторяющийся id уровня: ${lid}.`);
+            }
+            levelIds.add(lid);
+
+            if (!Array.isArray(level.executors)) {
+              problems.push(`Поле executors у уровня ${lid} должно быть списком.`);
+              continue;
+            }
+            for (const exec of level.executors) {
+              if (!isPlainObject(exec) || !isNonEmptyString(exec.id)) {
+                problems.push(`У каждого исполнителя на уровне ${lid} должен быть непустой id.`);
+                continue;
+              }
+              const eid = exec.id.trim();
+              if (execIds.has(eid)) {
+                problems.push(`Повторяющийся id исполнителя: ${eid}.`);
+              }
+              execIds.add(eid);
+
+              if (!isNonEmptyString(exec.agent)) {
+                problems.push(`У исполнителя ${eid} не задан agent.`);
+              }
+              if (!isNonEmptyString(exec.source)) {
+                problems.push(`У исполнителя ${eid} не задан source.`);
+              } else if (sourceIds.size > 0 && !sourceIds.has(exec.source.trim())) {
+                problems.push(`Исполнитель ${eid} ссылается на неизвестный источник ${exec.source}.`);
+              }
+              if (!isNonEmptyString(exec.model)) {
+                problems.push(`У исполнителя ${eid} не задана модель (model).`);
+              }
+              if (exec.effort !== undefined && (!isNonEmptyString(exec.effort) || !EFFORTS.has(exec.effort))) {
+                problems.push(`Неизвестный effort у исполнителя ${eid}.`);
+              }
+              if (exec.tasks !== undefined && (!isNonEmptyString(exec.tasks) || !TASK_SCOPES.has(exec.tasks))) {
+                problems.push(`Неизвестный фильтр задач (tasks) у исполнителя ${eid}.`);
+              }
+              if (exec.models !== undefined) {
+                if (!Array.isArray(exec.models) || !exec.models.every(isNonEmptyString)) {
+                  problems.push(`Поле models у исполнителя ${eid} должно быть списком непустых строк.`);
+                }
+              }
+              if (exec.clean !== undefined && typeof exec.clean !== 'boolean') {
+                problems.push(`Флаг clean у исполнителя ${eid} должен быть true или false.`);
+              }
+              if (exec.off !== undefined && typeof exec.off !== 'boolean') {
+                problems.push(`Флаг off у исполнителя ${eid} должен быть true или false.`);
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // rules
+  if (scheme.rules !== undefined) {
+    if (!isPlainObject(scheme.rules)) {
+      problems.push('Раздел rules должен быть объектом.');
+    } else {
+      if (scheme.rules.guide !== undefined && typeof scheme.rules.guide !== 'string') {
+        problems.push('rules.guide должен быть строкой.');
+      }
+      if (scheme.rules.models !== undefined) {
+        if (!Array.isArray(scheme.rules.models)) {
+          problems.push('rules.models должен быть списком.');
+        } else {
+          for (const rule of scheme.rules.models) {
+            if (!isPlainObject(rule) || !isNonEmptyString(rule.model)) {
+              problems.push('Каждое правило в rules.models должно содержать непустую строку model.');
+              continue;
+            }
+            if (rule.effort !== undefined && (!isNonEmptyString(rule.effort) || !EFFORTS.has(rule.effort))) {
+              problems.push(`Неизвестный effort в правиле для модели ${rule.model}.`);
+            }
+            if (rule.when !== undefined && typeof rule.when !== 'string') {
+              problems.push(`Поле when в правиле для модели ${rule.model} должно быть строкой.`);
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return problems;
+}
+
+/**
+ * Compute SHA-1 etag for file text, or 'none' if absent.
+ * @param {string | null | undefined} text
+ */
+export function etagOf(text) {
+  if (text === null || text === undefined) return 'none';
+  return crypto.createHash('sha1').update(text, 'utf8').digest('hex');
+}
+
+async function readSchemeText(ctx) {
+  try {
+    return await fs.readFile(ctx.schemePath, 'utf8');
+  } catch (err) {
+    if (err?.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+/**
+ * Load scheme from ~/.orchestration/scheme.json, or seed from current settings
+ * when the file does not exist.
+ *
+ * @param {import('./paths.mjs').CoreContextOptions} [envOpts]
+ * @returns {Promise<{ scheme: object, source: 'file' | 'seed', problems: string[], etag: string }>}
+ */
+export async function loadScheme(envOpts) {
+  const ctx = createContext(envOpts);
+  const text = await readSchemeText(ctx);
+  if (text === null) {
+    return {
+      scheme: await seedScheme(ctx),
+      source: 'seed',
+      problems: [],
+      etag: 'none',
+    };
+  }
+
+  const etag = etagOf(text);
+  let parsed;
+  try {
+    parsed = JSON.parse(text.replace(/^\uFEFF/, ''));
+  } catch (err) {
+    return {
+      scheme: await seedScheme(ctx),
+      source: 'seed',
+      problems: [`Файл схемы не читается как JSON: ${err.message}.`],
+      etag,
+    };
+  }
+
+  const problems = validateScheme(parsed);
+  if (!isPlainObject(parsed) || parsed.version !== 2) {
+    return {
+      scheme: await seedScheme(ctx),
+      source: 'seed',
+      problems,
+      etag,
+    };
+  }
+
+  return {
+    scheme: parsed,
+    source: 'file',
+    problems,
+    etag,
+  };
+}
+
+/**
+ * Validate, check optimistic concurrency etag, preserve unknown keys, write
+ * scheme.json atomically, and apply orchestrator settings.
+ *
+ * @param {unknown} scheme
+ * @param {string} etag
+ * @param {import('./paths.mjs').CoreContextOptions} [envOpts]
+ * @returns {Promise<{ status: 200 | 400 | 409, [key: string]: unknown }>}
+ */
+export async function saveScheme(scheme, etag, envOpts) {
+  const ctx = createContext(envOpts);
+  const problems = validateScheme(scheme);
+  if (problems.length === 0) {
+    const { main, unknown } = await mainAccountSources(scheme, ctx);
+    for (const s of scheme.sources.filter((src) => src.resets === true && !src.off)) {
+      if (main.has(s.id) && !isMainSource(s)) problems.push(`Источник «${s.name ?? s.id}» вошёл в тот же аккаунт, что Main: ресеты для него запрещены.`);
+      else if (s.vendor === 'openai' && unknown.has(s.id)) problems.push(`Не удалось узнать аккаунт источника «${s.name ?? s.id}»: ресеты для него нельзя включить.`);
+    }
+  }
+  if (problems.length > 0) {
+    return {
+      status: 400,
+      problems,
+      error: problems.join(' '),
+    };
+  }
+
+  const currentText = await readSchemeText(ctx);
+  if (etag !== etagOf(currentText)) {
+    const fresh = await loadScheme(ctx);
+    return {
+      status: 409,
+      error: 'Файл схемы изменился снаружи. Загружена актуальная версия.',
+      ...fresh,
+    };
+  }
+
+  // Preserve any unknown top-level keys from the existing file while keeping all
+  // unknown keys already present on the incoming scheme object and its children.
+  let preservedUnknowns = {};
+  if (currentText !== null) {
+    try {
+      const existing = JSON.parse(currentText.replace(/^\uFEFF/, ''));
+      if (isPlainObject(existing)) {
+        for (const [key, value] of Object.entries(existing)) {
+          if (!KNOWN_TOP_KEYS.has(key) && !(key in scheme)) {
+            preservedUnknowns[key] = value;
+          }
+        }
+      }
+    } catch {
+      // Ignore corrupt prior file; we are overwriting with a valid scheme.
+    }
+  }
+
+  const previous = (await loadScheme(ctx)).scheme;
+  const merged = { ...preservedUnknowns, ...scheme };
+  const serialized = JSON.stringify(merged, null, 2) + '\n';
+  await writeFileAtomic(ctx.schemePath, serialized);
+
+  const applied = await applyOrchestrators(merged, ctx, previous);
+  const loaded = await loadScheme(ctx);
+
+  return {
+    status: 200,
+    ...loaded,
+    applied,
+  };
+}
+
+const LOCK_STALE_MS = 10_000;
+
+/**
+ * Read ~/.orchestration/usage.json, returning `{ sources: {}, models: {} }` when absent.
+ * @param {import('./paths.mjs').CoreContextOptions} [envOpts]
+ */
+export async function readUsage(envOpts) {
+  const ctx = createContext(envOpts);
+  const data = await readJsonFile(ctx.usagePath);
+  return {
+    sources: isPlainObject(data?.sources) ? data.sources : {},
+    models: isPlainObject(data?.models) ? data.models : {},
+  };
+}
+
+/**
+ * Update ~/.orchestration/usage.json under an exclusive lockfile (`usage.json.lock`).
+ * Locks older than 10 seconds are treated as abandoned and removed.
+ *
+ * @param {(usage: { sources: Record<string, any>, models: Record<string, any> }) => unknown} updater
+ * @param {import('./paths.mjs').CoreContextOptions} [envOpts]
+ */
+export async function updateUsage(updater, envOpts) {
+  const ctx = createContext(envOpts);
+  await fs.mkdir(path.dirname(ctx.usageLockPath), { recursive: true });
+
+  let lockHandle = null;
+  const deadline = Date.now() + 12_000;
+
+  while (!lockHandle) {
+    try {
+      lockHandle = await fs.open(ctx.usageLockPath, 'wx');
+      await lockHandle.writeFile(`${process.pid}\n${ctx.now()}\n`, 'utf8');
+    } catch (err) {
+      if (err?.code !== 'EEXIST') throw err;
+      try {
+        const st = await fs.stat(ctx.usageLockPath);
+        if (ctx.now() - st.mtimeMs > LOCK_STALE_MS) {
+          await fs.unlink(ctx.usageLockPath).catch(() => {});
+          continue;
+        }
+      } catch (statErr) {
+        if (statErr?.code === 'ENOENT') continue;
+      }
+      if (Date.now() > deadline) {
+        throw new Error(`Timed out waiting for lock ${ctx.usageLockPath}`);
+      }
+      await new Promise((r) => setTimeout(r, 40));
+    }
+  }
+
+  try {
+    const current = await readUsage(ctx);
+    const next = (await updater(current)) ?? current;
+    const output = {
+      sources: isPlainObject(next?.sources) ? next.sources : {},
+      models: isPlainObject(next?.models) ? next.models : {},
+    };
+    await writeFileAtomic(ctx.usagePath, JSON.stringify(output, null, 2) + '\n');
+    return output;
+  } finally {
+    await lockHandle.close().catch(() => {});
+    await fs.unlink(ctx.usageLockPath).catch(() => {});
+  }
+}

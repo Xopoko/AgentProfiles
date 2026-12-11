@@ -1,0 +1,772 @@
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { resolveAgentBinary } from './catalog.mjs';
+import {
+  HIDDEN_ENV,
+  createContext,
+  isDir,
+  readJsonFile,
+} from './paths.mjs';
+import { loadScheme, mainAccountSources, readUsage } from './scheme.mjs';
+import { DEFAULT_STRATA_URL, planFromCodexAuth, slugify } from './seed.mjs';
+
+const PROBE_TIMEOUT_MS = 15_000;
+const PROBE_CACHE_MS = 60_000;
+const RUNNING_STALE_MS = 30 * 60_000;
+
+/** @type {Map<string, { at: number, value: any }>} */
+const probeCache = new Map();
+
+export function clearStatusCache() {
+  probeCache.clear();
+}
+
+function roundPct(val) {
+  const clamped = Math.max(0, Math.min(100, val));
+  return Math.round(clamped * 100) / 100;
+}
+
+function capitalize(str) {
+  if (typeof str !== 'string' || !str.trim()) return null;
+  const s = str.trim();
+  return s.charAt(0).toUpperCase() + s.slice(1).toLowerCase();
+}
+
+function toIsoFromEpoch(ts) {
+  if (typeof ts !== 'number' || !Number.isFinite(ts) || ts <= 0) return null;
+  const ms = ts > 1e12 ? ts : ts * 1000;
+  if (ms > 8.64e15) return null;
+  return new Date(ms).toISOString();
+}
+
+/**
+ * Map a Codex rate limit window's duration (in minutes) to `5h`, `week`, or `month`.
+ * @param {object} win
+ * @param {'primary' | 'secondary'} slot
+ * @param {number} nowMs
+ */
+export function codexWindowName(win, slot, nowMs) {
+  const mins =
+    win.windowDurationMins ?? win.window_duration_mins ?? win.windowMinutes ?? win.durationMins;
+  if (typeof mins === 'number' && Number.isFinite(mins) && mins > 0) {
+    if (mins <= 600) return '5h';
+    if (mins <= 15_000) return 'week';
+    return 'month';
+  }
+  if (typeof win.resetsAt === 'number' && Number.isFinite(win.resetsAt)) {
+    const ms = win.resetsAt > 1e12 ? win.resetsAt : win.resetsAt * 1000;
+    const diffHours = (ms - nowMs) / 3_600_000;
+    if (diffHours <= 8) return '5h';
+    if (diffHours <= 200) return 'week';
+    return 'month';
+  }
+  return slot === 'primary' ? '5h' : 'week';
+}
+
+/**
+ * Map the raw `account/rateLimits/read` JSON-RPC result into status source format.
+ * @param {any} result
+ * @param {{ plan?: string | null, now?: number }} [opts]
+ */
+export function mapCodexRateLimits(result, opts = {}) {
+  const now = opts.now ?? Date.now();
+  const rl = result?.rateLimits;
+  const windows = [];
+  for (const [slot, win] of [
+    ['primary', rl?.primary],
+    ['secondary', rl?.secondary],
+  ]) {
+    if (!win || typeof win !== 'object') continue;
+    windows.push({
+      name: codexWindowName(win, slot, now),
+      usedPercent: roundPct(Number(win.usedPercent ?? 0)),
+      resetsAt: toIsoFromEpoch(win.resetsAt),
+    });
+  }
+
+  const order = { '5h': 0, week: 1, month: 2 };
+  windows.sort((a, b) => (order[a.name] ?? 9) - (order[b.name] ?? 9));
+
+  const plan = opts.plan ?? capitalize(rl?.planType) ?? null;
+  const resetCredits =
+    typeof result?.rateLimitResetCredits?.availableCount === 'number'
+      ? result.rateLimitResetCredits.availableCount
+      : 0;
+
+  return {
+    ok: true,
+    ...(plan ? { plan } : {}),
+    windows,
+    resetCredits,
+  };
+}
+
+/**
+ * Read-only JSON-RPC probe of `codex app-server`:
+ * initialize -> initialized -> account/rateLimits/read ONLY.
+ * NEVER calls `account/rateLimitResetCredit/consume` or any mutating RPC.
+ *
+ * @param {ReturnType<typeof createContext>} ctx
+ * @param {string} codexBin
+ * @param {string} codexHome
+ */
+async function probeCodexRateLimitsRpc(ctx, codexBin, codexHome) {
+  const isWin = ctx.platform === 'win32';
+  const needsShell = isWin && /\.(?:cmd|bat)$/i.test(codexBin);
+  const spawnCmd = needsShell ? (ctx.env.ComSpec || 'cmd.exe') : codexBin;
+  const spawnArgs = needsShell ? ['/d', '/s', '/c', codexBin, 'app-server'] : ['app-server'];
+
+  const env = { ...ctx.env, ...HIDDEN_ENV, CODEX_HOME: codexHome };
+  const child = ctx.spawn(spawnCmd, spawnArgs, {
+    env,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let buf = '';
+    let stderr = '';
+
+    const finish = (fn, val) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        child.stdin?.end();
+      } catch {}
+      try {
+        child.kill();
+      } catch {}
+      fn(val);
+    };
+
+    const timer = setTimeout(() => {
+      finish(reject, new Error('Таймаут опроса codex app-server (15 с).'));
+    }, PROBE_TIMEOUT_MS);
+
+    child.on?.('error', (err) => {
+      finish(reject, err);
+    });
+
+    child.on?.('exit', (code) => {
+      if (!settled) {
+        const msg = stderr.trim() || `codex app-server завершился с кодом ${code}`;
+        finish(reject, new Error(msg));
+      }
+    });
+
+    child.stderr?.on('data', (chunk) => {
+      stderr = (stderr + chunk.toString('utf8')).slice(-1000);
+    });
+
+    child.stdout?.on('data', (chunk) => {
+      buf += chunk.toString('utf8');
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        let msg;
+        try {
+          msg = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (msg?.id === 1) {
+          if (msg.error) {
+            finish(reject, new Error(msg.error.message || 'Ошибка initialize'));
+            return;
+          }
+          try {
+            child.stdin.write(JSON.stringify({ method: 'initialized' }) + '\n');
+            child.stdin.write(
+              JSON.stringify({ method: 'account/rateLimits/read', id: 2, params: null }) + '\n',
+            );
+          } catch (err) {
+            finish(reject, err);
+            return;
+          }
+        } else if (msg?.id === 2) {
+          if (msg.error) {
+            finish(reject, new Error(msg.error.message || 'Ошибка чтения лимитов'));
+            return;
+          }
+          finish(resolve, msg.result);
+          return;
+        }
+      }
+    });
+
+    try {
+      child.stdin.write(
+        JSON.stringify({
+          method: 'initialize',
+          id: 1,
+          params: {
+            clientInfo: {
+              name: 'orchestration',
+              title: 'Orchestration',
+              version: '0.1.0',
+            },
+          },
+        }) + '\n',
+      );
+    } catch (err) {
+      finish(reject, err);
+    }
+  });
+}
+
+/**
+ * Parse `agy usage` tab-separated output into `{ ok: true, windows }`.
+ * Lines like:
+ *   Gemini Models\tWeekly Limit Remaining\t77%\t2026-12-14T22:37:51Z
+ *   Claude and GPT models\tFive Hour Limit Remaining\t100%\t
+ *
+ * @param {string} stdout
+ */
+export function parseAgyUsage(stdout) {
+  const primary = [];
+  const extra = [];
+
+  for (const rawLine of (stdout || '').split(/\r?\n/)) {
+    if (!rawLine.includes('\t')) continue;
+    const parts = rawLine.split('\t').map((p) => p.trim());
+    const [group, label, pctStr, resetStr] = parts;
+    if (!group || !label || !pctStr) continue;
+    const pctMatch = /^(\d+(?:\.\d+)?)%$/.exec(pctStr);
+    if (!pctMatch) continue;
+
+    const remaining = parseFloat(pctMatch[1]);
+    const usedPercent = roundPct(100 - remaining);
+    let name;
+    if (/five\s*hour|5\s*h/i.test(label)) name = '5h';
+    else if (/week/i.test(label)) name = 'week';
+    else if (/month/i.test(label)) name = 'month';
+    else name = label.toLowerCase();
+
+    const resetsAt = resetStr ? resetStr : null;
+    if (group.toLowerCase() === 'gemini models') {
+      primary.push({ name, usedPercent, resetsAt });
+    } else {
+      extra.push({ name, group, usedPercent, resetsAt });
+    }
+  }
+
+  const order = { '5h': 0, week: 1, month: 2 };
+  primary.sort((a, b) => (order[a.name] ?? 9) - (order[b.name] ?? 9));
+  extra.sort((a, b) => a.group.localeCompare(b.group) || (order[a.name] ?? 9) - (order[b.name] ?? 9));
+
+  const windows = [...primary, ...extra];
+  if (windows.length === 0) {
+    return { ok: false, error: 'Не удалось разобрать вывод agy usage.' };
+  }
+  return { ok: true, windows };
+}
+
+/**
+ * Parse `gh api copilot_internal/user` JSON response, tolerating missing fields.
+ * @param {any} data
+ */
+export function parseCopilotUserQuota(data) {
+  if (!data || typeof data !== 'object') {
+    return { ok: false, error: 'Пустой ответ copilot_internal/user.' };
+  }
+
+  const plan = capitalize(data.copilot_plan);
+  const resetsAt =
+    typeof data.quota_reset_date_utc === 'string' && data.quota_reset_date_utc.trim()
+      ? data.quota_reset_date_utc.trim()
+      : typeof data.quota_reset_date === 'string' && data.quota_reset_date.trim()
+        ? `${data.quota_reset_date.trim()}T00:00:00Z`
+        : null;
+
+  const windows = [];
+  const pi = data.quota_snapshots?.premium_interactions;
+  if (pi && typeof pi === 'object') {
+    if (pi.unlimited === true) {
+      windows.push({ name: 'month', usedPercent: 0, resetsAt, unlimited: true });
+    } else if (typeof pi.percent_remaining === 'number' && Number.isFinite(pi.percent_remaining)) {
+      const win = {
+        name: 'month',
+        usedPercent: roundPct(100 - pi.percent_remaining),
+        resetsAt,
+      };
+      if (typeof pi.entitlement === 'number') win.entitlement = pi.entitlement;
+      if (typeof pi.remaining === 'number') win.remaining = pi.remaining;
+      else if (typeof pi.quota_remaining === 'number') win.remaining = pi.quota_remaining;
+      if (pi.has_quota === false) win.hasQuota = false;
+      windows.push(win);
+    }
+  }
+
+  return {
+    ok: true,
+    ...(plan ? { plan } : {}),
+    windows,
+  };
+}
+
+/**
+ * Resolve active `exhaustedUntil` (ISO string or null) for each source from
+ * usage.json or legacy ~/.claude/codex-subagents/accounts.json.
+ */
+async function readExhaustionMap(ctx, sources, now) {
+  const usage = await readUsage(ctx);
+  const legacyAccounts = await readJsonFile(ctx.legacyAccountsPath);
+  const legacyByLower = new Map();
+  if (legacyAccounts && typeof legacyAccounts === 'object') {
+    for (const [key, val] of Object.entries(legacyAccounts)) {
+      if (val && typeof val === 'object') {
+        legacyByLower.set(key.toLowerCase(), val);
+      }
+    }
+  }
+
+  const bySourceId = new Map();
+  for (const src of sources) {
+    let entry = usage.sources?.[src.id];
+    if (!entry) {
+      if (src.vendor === 'openai' && typeof src.name === 'string') {
+        entry = legacyByLower.get(src.name.toLowerCase());
+      } else if (src.vendor === 'google') {
+        entry = legacyByLower.get('fallback=antigravity');
+      } else if (src.vendor === 'github') {
+        entry = legacyByLower.get('fallback=copilot');
+      } else if (src.vendor === 'strata') {
+        entry = legacyByLower.get('fallback=local');
+      }
+    }
+    const untilMs = typeof entry?.exhaustedUntil === 'number' ? entry.exhaustedUntil : 0;
+    const exhaustedUntil = untilMs > now && untilMs <= 8.64e15 ? new Date(untilMs).toISOString() : null;
+    bySourceId.set(src.id, {
+      exhaustedUntil,
+      lastResetAttempt: entry?.lastResetAttempt ?? null,
+    });
+  }
+
+  // Per-model Claude limits: prefer usage.json `models`, fallback to legacy claude-limits.json
+  const claudeLimits = {};
+  const rawModels =
+    usage.models && Object.keys(usage.models).length > 0
+      ? usage.models
+      : await readJsonFile(ctx.legacyClaudeLimitsPath);
+  if (rawModels && typeof rawModels === 'object') {
+    for (const [modelId, val] of Object.entries(rawModels)) {
+      const untilMs =
+        typeof val === 'number'
+          ? val
+          : typeof val?.exhaustedUntil === 'number'
+            ? val.exhaustedUntil
+            : 0;
+      if (untilMs > now && untilMs <= 8.64e15) {
+        claudeLimits[modelId] = { exhaustedUntil: new Date(untilMs).toISOString() };
+      }
+    }
+  }
+
+  return { bySourceId, claudeLimits };
+}
+
+async function fetchJson(ctx, url, timeoutMs = PROBE_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await ctx.fetch(url, { signal: controller.signal });
+    if (!res.ok) return { ok: false, status: res.status };
+    const data = await res.json();
+    return { ok: true, data };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function cachedProbe(ctx, key, fn) {
+  const useCache = !ctx.isCustom && !ctx.bypassCache;
+  const now = ctx.now();
+  if (useCache) {
+    const hit = probeCache.get(key);
+    if (hit && now - hit.at < PROBE_CACHE_MS) {
+      return hit.value;
+    }
+  }
+  const value = await fn();
+  if (useCache) {
+    probeCache.set(key, { at: now, value });
+  }
+  return value;
+}
+
+/**
+ * Parse the bullet header of a report file (first ~4KB) for running agent detection.
+ * @param {string} headerText
+ */
+function parseReportHeaderQuick(headerText) {
+  const taskIdx = headerText.indexOf('\n## Task');
+  const head = taskIdx >= 0 ? headerText.slice(0, taskIdx) : headerText;
+  const fields = new Map();
+  let titleAgent = null;
+  let titleId = null;
+
+  for (const rawLine of head.split(/\r?\n/)) {
+    if (!titleAgent) {
+      const h = /^#\s+(.+?)\s+subagent\s+(\S+)\s*$/i.exec(rawLine);
+      if (h) {
+        titleAgent = h[1].trim();
+        titleId = h[2].trim();
+        continue;
+      }
+    }
+    const m = /^-\s+([^:]+):\s*(.*)$/.exec(rawLine);
+    if (m) {
+      fields.set(m[1].trim(), m[2].trim());
+    }
+  }
+  return { titleAgent, titleId, fields };
+}
+
+function normalizeAgentFromReport(harness, titleAgent) {
+  const h = (harness || '').toLowerCase();
+  if (h === 'codex') return 'codex';
+  if (h === 'antigravity') return 'antigravity';
+  if (h === 'copilot' || h === 'local') return 'copilot';
+  if (h === 'native' || h === 'claude-code' || h === 'claude') return 'claude-code';
+  const t = (titleAgent || '').toLowerCase();
+  if (t === 'gemini') return 'antigravity';
+  if (t === 'copilot' || t === 'local') return 'copilot';
+  if (t === 'claude') return 'claude-code';
+  return 'codex';
+}
+
+function inferExecutorId(fields, agent) {
+  const explicit = fields.get('Executor');
+  if (explicit) return explicit;
+  const harness = (fields.get('Harness') || '').toLowerCase();
+  if (harness === 'local') return 'qwen';
+  if (agent === 'codex') {
+    const account = fields.get('Account');
+    return account ? `codex-${slugify(account)}` : 'codex';
+  }
+  if (agent === 'antigravity') return 'agy';
+  if (agent === 'copilot') return 'copilot';
+  if (agent === 'claude-code') return 'claude';
+  return agent;
+}
+
+function cleanModelValue(raw) {
+  if (!raw) return null;
+  return raw.replace(/\s*\(default\)\s*$/i, '').trim() || null;
+}
+
+/**
+ * Scan both report directories for agents with `Status: running` whose `Updated`
+ * timestamp is within the last 30 minutes.
+ *
+ * @param {ReturnType<typeof createContext>} ctx
+ * @param {number} now
+ */
+async function findRunningAgents(ctx, now) {
+  const dirs = [
+    { dir: ctx.claudeReportsDir, defaultOrch: 'claude' },
+    { dir: ctx.orchestrationReportsDir, defaultOrch: 'codex' },
+  ];
+
+  const files = [];
+  for (const { dir, defaultOrch } of dirs) {
+    let names;
+    try {
+      names = await fs.readdir(dir);
+    } catch {
+      continue;
+    }
+    for (const name of names) {
+      if (name.endsWith('.md')) {
+        files.push({ filePath: path.join(dir, name), id: name.slice(0, -3), defaultOrch });
+      }
+    }
+  }
+
+  const running = [];
+  const CONCURRENCY = 64;
+  let cursor = 0;
+
+  async function worker() {
+    const buf = Buffer.alloc(4096);
+    while (cursor < files.length) {
+      const item = files[cursor++];
+      let fh;
+      try {
+        // Quick mtime filter: a file not modified in > 35 min cannot be recently updated running
+        const st = await fs.stat(item.filePath);
+        if (now - st.mtimeMs > RUNNING_STALE_MS + 5 * 60_000) continue;
+
+        fh = await fs.open(item.filePath, 'r');
+        const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
+        const header = buf.toString('utf8', 0, bytesRead);
+        if (!/^- Status:\s*running\s*$/m.test(header)) continue;
+
+        const { titleAgent, titleId, fields } = parseReportHeaderQuick(header);
+        if ((fields.get('Status') || '').toLowerCase() !== 'running') continue;
+
+        const updatedStr = fields.get('Updated');
+        const updatedMs = updatedStr ? Date.parse(updatedStr) : NaN;
+        if (!Number.isFinite(updatedMs)) continue;
+        if (now - updatedMs > RUNNING_STALE_MS) continue;
+
+        const startedStr = fields.get('Started');
+        const startedMs = startedStr ? Date.parse(startedStr) : NaN;
+        const startedAt = Number.isFinite(startedMs)
+          ? new Date(startedMs).toISOString()
+          : st.birthtimeMs > 0 && st.birthtimeMs <= updatedMs
+            ? new Date(st.birthtimeMs).toISOString()
+            : new Date(updatedMs).toISOString();
+
+        const agent = normalizeAgentFromReport(fields.get('Harness'), titleAgent);
+        running.push({
+          id: titleId || item.id,
+          orchestrator: fields.get('Orchestrator') || item.defaultOrch,
+          executor: inferExecutorId(fields, agent),
+          agent,
+          model: cleanModelValue(fields.get('Model')),
+          task: fields.get('Task') || '',
+          cwd: fields.get('Working directory') || '',
+          startedAt,
+        });
+      } catch {
+        // Skip unreadable or vanished files.
+      } finally {
+        await fh?.close().catch(() => {});
+      }
+    }
+  }
+
+  await Promise.all(
+    Array.from({ length: Math.min(CONCURRENCY, files.length) }, () => worker()),
+  );
+
+  running.sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
+  return running;
+}
+
+/**
+ * Probe live usage, resets, services, and running agents.
+ * Read-only, parallel probes, 15s timeout per probe, 60s probe cache.
+ *
+ * @param {import('./paths.mjs').CoreContextOptions & { scheme?: object }} [envOpts]
+ */
+export async function status(envOpts = {}) {
+  const ctx = createContext(envOpts);
+  const now = ctx.now();
+  const scheme = envOpts?.scheme ?? (await loadScheme(ctx)).scheme;
+  const schemeSources = Array.isArray(scheme?.sources) ? scheme.sources : [];
+
+  const [{ bySourceId, claudeLimits }, running] = await Promise.all([
+    readExhaustionMap(ctx, schemeSources, now),
+    findRunningAgents(ctx, now),
+  ]);
+
+  // Resolve binaries needed for probes once
+  const needCodex = schemeSources.some((s) => s?.vendor === 'openai' && s?.kind === 'subscription');
+  const needAgy = schemeSources.some((s) => s?.vendor === 'google');
+  const [codexBin, agyBin] = await Promise.all([
+    needCodex ? resolveAgentBinary(ctx, 'codex') : Promise.resolve(null),
+    needAgy ? resolveAgentBinary(ctx, 'antigravity') : Promise.resolve(null),
+  ]);
+
+  const mainAccounts = await mainAccountSources(scheme, ctx).catch(() => ({ main: new Set(), unknown: new Set() }));
+  // Probe each source in parallel
+  const sourceEntries = await Promise.all(
+    schemeSources.map(async (src) => {
+      const exh = bySourceId.get(src.id) ?? { exhaustedUntil: null, lastResetAttempt: null };
+
+      if (src.vendor === 'openai' && src.kind === 'subscription') {
+        const home = typeof src.home === 'string' && src.home.trim() ? src.home.trim() : ctx.codexHome;
+        const result = await cachedProbe(ctx, `openai:${home}`, async () => {
+          const plan = await planFromCodexAuth(home);
+          if (!(await isDir(home))) {
+            return { ok: false, ...(plan ? { plan } : {}), error: 'Папка аккаунта не найдена.' };
+          }
+          if (!codexBin) {
+            return { ok: false, ...(plan ? { plan } : {}), error: 'Codex CLI не найден.' };
+          }
+          try {
+            const rpcRes = await probeCodexRateLimitsRpc(ctx, codexBin, home);
+            return mapCodexRateLimits(rpcRes, { plan, now });
+          } catch (err) {
+            return {
+              ok: false,
+              ...(plan ? { plan } : {}),
+              error: err instanceof Error ? err.message : String(err),
+            };
+          }
+        });
+        return [src.id, { ...result, exhaustedUntil: exh.exhaustedUntil, ...(mainAccounts.main.has(src.id) ? { mainAccount: true } : {}) }];
+      }
+
+      if (src.vendor === 'google') {
+        const result = await cachedProbe(ctx, 'google:agy', async () => {
+          if (!agyBin) return { ok: false, error: 'agy CLI не найден.' };
+          try {
+            const res = await ctx.runCommand(agyBin, ['usage'], {
+              env: { ...ctx.env, ...HIDDEN_ENV },
+              timeoutMs: PROBE_TIMEOUT_MS,
+            });
+            if (res.exitCode !== 0) {
+              return { ok: false, error: res.stderr.trim() || `agy usage вернул код ${res.exitCode}` };
+            }
+            return parseAgyUsage(res.stdout);
+          } catch (err) {
+            return { ok: false, error: err instanceof Error ? err.message : String(err) };
+          }
+        });
+        return [src.id, { ...result, exhaustedUntil: exh.exhaustedUntil }];
+      }
+
+      if (src.vendor === 'github') {
+        const result = await cachedProbe(ctx, 'github:copilot', async () => {
+          try {
+            const res = await ctx.runCommand('gh', ['api', 'copilot_internal/user'], {
+              env: { ...ctx.env, ...HIDDEN_ENV },
+              timeoutMs: PROBE_TIMEOUT_MS,
+            });
+            if (res.exitCode !== 0) {
+              return { ok: false, error: res.stderr.trim() || `gh api вернул код ${res.exitCode}` };
+            }
+            const parsed = JSON.parse(res.stdout);
+            return parseCopilotUserQuota(parsed);
+          } catch (err) {
+            return { ok: false, error: err instanceof Error ? err.message : String(err) };
+          }
+        });
+        return [src.id, { ...result, exhaustedUntil: exh.exhaustedUntil }];
+      }
+
+      if (src.vendor === 'anthropic') {
+        const claudeUsage = await readJsonFile(ctx.claudeUsagePath);
+        const hasLimits = Object.keys(claudeLimits).length > 0;
+        if (claudeUsage && typeof claudeUsage === 'object') {
+          return [
+            src.id,
+            {
+              ok: claudeUsage.ok !== false,
+              ...claudeUsage,
+              ...(hasLimits ? { models: claudeLimits } : {}),
+            },
+          ];
+        }
+        return [
+          src.id,
+          {
+            ok: false,
+            error: 'нет данных',
+            ...(hasLimits ? { models: claudeLimits } : {}),
+          },
+        ];
+      }
+
+      if (src.vendor === 'strata') {
+        const url = (typeof src.url === 'string' && src.url.trim() ? src.url.trim() : DEFAULT_STRATA_URL).replace(/\/+$/, '');
+        const result = await cachedProbe(ctx, `strata:${url}`, async () => {
+          const resp = await fetchJson(ctx, `${url}/health`, 5000);
+          if (!resp.ok || !resp.data || typeof resp.data !== 'object') {
+            return { ok: false, error: resp.error || `HTTP ${resp.status ?? 'error'}` };
+          }
+          const d = resp.data;
+          return {
+            ok: d.loaded !== false && d.status !== 'error',
+            ...(typeof d.model === 'string' ? { model: d.model } : {}),
+            ...(typeof d.family === 'string' ? { family: d.family } : {}),
+            ...(typeof d.loaded === 'boolean' ? { loaded: d.loaded } : {}),
+          };
+        });
+        return [src.id, result];
+      }
+
+      if (src.vendor === 'ollama') {
+        const url = (typeof src.url === 'string' && src.url.trim() ? src.url.trim() : 'http://127.0.0.1:11434').replace(/\/+$/, '');
+        const result = await cachedProbe(ctx, `ollama:${url}`, async () => {
+          const resp = await fetchJson(ctx, `${url}/api/tags`, 3000);
+          if (!resp.ok || !resp.data || !Array.isArray(resp.data.models)) {
+            return { ok: false, error: resp.error || 'не отвечает' };
+          }
+          return {
+            ok: true,
+            models: resp.data.models.map((m) => m.name).filter(Boolean),
+          };
+        });
+        return [src.id, result];
+      }
+
+      // API or other unknown source
+      if (src.kind === 'api' && typeof src.keyEnv === 'string') {
+        const keyVal = await ctx.setting(src.keyEnv);
+        return [
+          src.id,
+          {
+            ok: false,
+            error: keyVal ? 'нет данных' : `не задана переменная ${src.keyEnv}`,
+          },
+        ];
+      }
+
+      return [src.id, { ok: false, error: 'нет данных' }];
+    }),
+  );
+
+  const sourcesStatus = Object.fromEntries(sourceEntries);
+
+  // Services: gateway & strata
+  const gatewayBaseRaw = (await ctx.setting('ANTHROPIC_BASE_URL'))?.trim().replace(/\/+$/, '');
+  const gatewayBase =
+    gatewayBaseRaw && /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(gatewayBaseRaw)
+      ? gatewayBaseRaw
+      : 'http://127.0.0.1:8796';
+
+  const gatewayStatus = await cachedProbe(ctx, `service:gateway:${gatewayBase}`, async () => {
+    const resp = await fetchJson(ctx, `${gatewayBase}/gateway/health`, 4000);
+    if (!resp.ok || !resp.data || resp.data.ok !== true) {
+      return { up: false };
+    }
+    const { ok: _ok, ...rest } = resp.data;
+    return { up: true, ...rest };
+  });
+
+  // Reuse strata source probe if present, otherwise probe default URL directly.
+  const strataSource = schemeSources.find((s) => s?.vendor === 'strata');
+  let strataService;
+  if (strataSource && sourcesStatus[strataSource.id]) {
+    const st = sourcesStatus[strataSource.id];
+    strataService = st.ok
+      ? {
+          up: true,
+          ...(st.model ? { model: st.model } : {}),
+          ...(st.family ? { family: st.family } : {}),
+        }
+      : { up: false };
+  } else {
+    strataService = await cachedProbe(ctx, `service:strata:${DEFAULT_STRATA_URL}`, async () => {
+      const resp = await fetchJson(ctx, `${DEFAULT_STRATA_URL}/health`, 4000);
+      if (!resp.ok || !resp.data || resp.data.status === 'error') {
+        return { up: false };
+      }
+      return {
+        up: resp.data.loaded !== false,
+        ...(typeof resp.data.model === 'string' ? { model: resp.data.model } : {}),
+        ...(typeof resp.data.family === 'string' ? { family: resp.data.family } : {}),
+      };
+    });
+  }
+
+  return {
+    at: new Date(now).toISOString(),
+    sources: sourcesStatus,
+    services: {
+      gateway: gatewayStatus,
+      strata: strataService,
+    },
+    running,
+  };
+}

@@ -1,0 +1,850 @@
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { createContext } from '../core/paths.mjs';
+import {
+  buildOrchestratorGuidance,
+  loadRoutingModelData,
+  readRoutingTags,
+  routeNext,
+  routeTask,
+} from '../core/route.mjs';
+import { loadScheme, updateUsage } from '../core/scheme.mjs';
+import { probeAntigravityExhaustion, runAntigravity } from './antigravity.mjs';
+import { runClaudeCode } from './claude-code.mjs';
+import { checkCodexPreRun, runCodex } from './codex.mjs';
+import {
+  EXHAUSTION_FALLBACK_MS,
+  LaunchFailed,
+  agentDisplayName,
+  continuationPrompt,
+  saveOrchestrationReport,
+} from './common.mjs';
+import { runCopilot } from './copilot.mjs';
+
+export {
+  EXHAUSTION_FALLBACK_MS,
+  LaunchFailed,
+  agentDisplayName,
+  continuationPrompt,
+  saveOrchestrationReport,
+} from './common.mjs';
+export { checkCodexPreRun, clearCodexFeatureCache, probeCodexRateLimits, runCodex } from './codex.mjs';
+export { probeAntigravityExhaustion, runAntigravity } from './antigravity.mjs';
+export { COPILOT_PROMPT_LIMIT, runCopilot } from './copilot.mjs';
+export { runClaudeCode } from './claude-code.mjs';
+
+/**
+ * Dispatch a single turn to the runner corresponding to `route.agent`.
+ */
+export async function runAgentTurn(ctx, route, opts) {
+  const runnerOpts = {
+    source: route.sourceConfig,
+    executor: route.executorConfig,
+    model: route.model,
+    cliModel: route.cliModel,
+    effort: route.effort,
+    profile: opts.profile,
+    sandbox: opts.sandbox,
+    readOnly: opts.readOnly,
+    cwd: opts.cwd,
+    prompt: opts.prompt,
+    threadId: opts.threadId,
+    isFollowUp: opts.isFollowUp,
+    role: opts.role,
+    agentId: opts.agentId,
+    skipUsageWatch: opts.skipUsageWatch,
+    signal: opts.signal,
+    onProgress: opts.onProgress,
+  };
+
+  if (typeof opts.customRunner === 'function') {
+    return await opts.customRunner(route, runnerOpts, ctx);
+  }
+
+  switch (route.agent) {
+    case 'codex':
+      return await runCodex(ctx, runnerOpts);
+    case 'antigravity':
+      return await runAntigravity(ctx, runnerOpts);
+    case 'copilot':
+      return await runCopilot(ctx, runnerOpts);
+    case 'claude-code':
+      return await runClaudeCode(ctx, runnerOpts);
+    default:
+      throw new LaunchFailed(`Unsupported agent: ${route.agent}`);
+  }
+}
+
+/**
+ * Record source exhaustion in `~/.orchestration/usage.json` under the core lock.
+ * NEVER consumes any reset credit.
+ */
+export async function markSourceExhausted(ctx, route, untilMs) {
+  const safeUntil =
+    typeof untilMs === 'number' && Number.isFinite(untilMs) && untilMs > ctx.now() && untilMs <= 8.64e15
+      ? Math.round(untilMs)
+      : ctx.now() + EXHAUSTION_FALLBACK_MS;
+
+  await updateUsage((u) => {
+    const srcId = route.source;
+    const prev = u.sources[srcId] && typeof u.sources[srcId] === 'object' ? u.sources[srcId] : {};
+    const prevUntil = typeof prev.exhaustedUntil === 'number' ? prev.exhaustedUntil : 0;
+    u.sources[srcId] = {
+      ...prev,
+      exhaustedUntil: Math.max(prevUntil, safeUntil),
+    };
+
+    if (route.agent === 'claude-code' && route.sourceConfig?.vendor === 'anthropic' && route.model) {
+      const key = route.model.toLowerCase();
+      const prevModel = u.models[key] && typeof u.models[key] === 'object' ? u.models[key] : {};
+      const prevModelUntil =
+        typeof prevModel.exhaustedUntil === 'number'
+          ? prevModel.exhaustedUntil
+          : typeof u.models[key] === 'number'
+            ? u.models[key]
+            : 0;
+      u.models[key] = {
+        ...prevModel,
+        exhaustedUntil: Math.max(prevModelUntil, safeUntil),
+      };
+    }
+
+    return u;
+  }, ctx);
+
+  return safeUntil;
+}
+
+async function checkPreRunExhaustion(ctx, route, skipPreRunProbe) {
+  if (skipPreRunProbe) return { exhausted: false };
+  if (route.agent === 'codex') {
+    return await checkCodexPreRun(ctx, route.sourceConfig);
+  }
+  if (route.agent === 'antigravity') {
+    const until = await probeAntigravityExhaustion(ctx);
+    return until ? { exhausted: true, exhaustedUntil: until } : { exhausted: false };
+  }
+  return { exhausted: false };
+}
+
+function formatProgressNote(agent, nowMs) {
+  const startedMs = Date.parse(agent.startedAt);
+  const mins = Number.isFinite(startedMs) ? Math.max(0, Math.floor((nowMs - startedMs) / 60_000)) : 0;
+  const name = agentDisplayName(agent.route.agent);
+  const parts = [
+    `${name} (${agent.route.executor}) working`,
+    `${mins} min`,
+    `${agent.commands} commands`,
+    `${agent.files.length} files`,
+    agent.activity || 'running',
+  ];
+  if (agent.queue.length > 0) {
+    parts.push(`${agent.queue.length} queued`);
+  }
+  return parts.join(' · ');
+}
+
+/**
+ * Manages background subagents, routing, mid-run exhaustion migration,
+ * follow-up message queues, reports, and wait notifications.
+ */
+export class AgentManager {
+  /**
+   * @param {import('../core/paths.mjs').CoreContextOptions & {
+   *   orchestrator?: string,
+   *   defaultCwd?: string,
+   *   scheme?: object,
+   *   gatewayUp?: boolean,
+   *   codexModelsByHome?: any,
+   *   copilotProviders?: any,
+   *   agyModels?: any,
+   *   skipPreRunProbe?: boolean,
+   *   customRunner?: Function,
+   * }} [opts]
+   */
+  constructor(opts = {}) {
+    this.opts = opts;
+    this.ctx = createContext(opts);
+    this.orchestrator = opts.orchestrator || 'codex';
+    this.defaultCwd = opts.defaultCwd || process.cwd();
+    /** @type {Map<string, any>} */
+    this.agents = new Map();
+    /** @type {Set<() => void>} */
+    this.waiters = new Set();
+  }
+
+  _notifyWaiters() {
+    for (const fn of [...this.waiters]) {
+      try {
+        fn();
+      } catch {}
+    }
+  }
+
+  _routeOpts(schemeOverride) {
+    return {
+      ...this.opts,
+      ...(schemeOverride ? { scheme: schemeOverride } : {}),
+    };
+  }
+
+  /**
+   * Load the latest scheme + model data and build orchestrator guidance.
+   */
+  async loadGuidance() {
+    const scheme = this.opts.scheme ?? (await loadScheme(this.ctx)).scheme;
+    const modelData = await loadRoutingModelData(scheme, this.ctx, {
+      ...this.opts,
+      skipGatewayProbe: this.opts.gatewayUp === undefined,
+    });
+    return {
+      scheme,
+      modelData,
+      ...buildOrchestratorGuidance(scheme, modelData),
+    };
+  }
+
+  /**
+   * Start a subagent in the background and return routing metadata immediately.
+   *
+   * @param {{
+   *   task: string,
+   *   name?: string,
+   *   model?: string,
+   *   effort?: string,
+   *   profile?: string,
+   *   read_only?: boolean,
+   *   readOnly?: boolean,
+   *   cwd?: string,
+   * }} params
+   */
+  async start(params) {
+    if (!params || typeof params.task !== 'string' || !params.task.trim()) {
+      throw new Error('Parameter "task" is required and must be a non-empty string.');
+    }
+
+    const tagged = readRoutingTags(params.task);
+    const taskText = tagged.text.trim() || params.task.trim();
+    const requestedModel =
+      typeof params.model === 'string' && params.model.trim()
+        ? params.model.trim()
+        : tagged.model;
+    const requestedEffort =
+      typeof params.effort === 'string' && params.effort.trim()
+        ? params.effort.trim().toLowerCase()
+        : tagged.effort;
+    const profile =
+      typeof params.profile === 'string' && params.profile.trim()
+        ? params.profile.trim()
+        : tagged.profile;
+    const readOnly = Boolean(params.read_only ?? params.readOnly);
+    const cwd =
+      typeof params.cwd === 'string' && params.cwd.trim()
+        ? path.resolve(this.defaultCwd, params.cwd.trim())
+        : this.defaultCwd;
+
+    // Re-read scheme before each agent_start so scheme changes apply to new agents
+    // while already-running agents keep their snapshot.
+    const scheme = this.opts.scheme ?? (await loadScheme(this.ctx)).scheme;
+    const route = await routeTask(
+      { model: requestedModel, effort: requestedEffort, readOnly },
+      this._routeOpts(scheme),
+    );
+
+    if (!route.ok) {
+      throw new Error(route.error || 'Could not route task to any executor.');
+    }
+
+    const id = crypto.randomBytes(4).toString('hex');
+    const startedAt = new Date(this.ctx.now()).toISOString();
+    const name =
+      typeof params.name === 'string' && params.name.trim()
+        ? params.name.trim()
+        : taskText.split(/\r?\n/)[0].trim().slice(0, 80);
+
+    const agent = {
+      id,
+      name,
+      task: taskText,
+      cwd,
+      readOnly,
+      requestedModel,
+      requestedEffort,
+      profile,
+      profileMissingFor: undefined,
+      schemeSnapshot: scheme,
+      sandbox: scheme.subagents?.sandbox || 'workspace-write',
+      route,
+      status: 'running',
+      startedAt,
+      updatedAt: startedAt,
+      finishedAt: null,
+      threadId: null,
+      lastAnswer: '',
+      error: null,
+      files: [],
+      commands: 0,
+      activity: 'starting',
+      fallbackReason: route.substituted
+        ? `model ${requestedModel} exhausted; substituted with ${route.executor}`
+        : null,
+      triedExecutors: new Set([route.executor]),
+      queue: [],
+      abortController: null,
+      turnPromise: null,
+      stoppedByUser: false,
+      delivered: false,
+      reportPath: path.join(this.ctx.orchestrationReportsDir, `${id}.md`),
+    };
+
+    this.agents.set(id, agent);
+    await this._writeReport(agent);
+
+    agent.turnPromise = this._runLoop(agent, taskText, false).catch((err) => {
+      agent.status = 'failed';
+      agent.error = err instanceof Error ? err.message : String(err);
+      agent.finishedAt = new Date(this.ctx.now()).toISOString();
+      return this._writeReport(agent).catch(() => {});
+    }).finally(() => {
+      agent.turnPromise = null;
+      this._notifyWaiters();
+    });
+
+    return {
+      id: agent.id,
+      name: agent.name,
+      executor: route.executor,
+      agent: route.agent,
+      source: route.source,
+      model: route.model,
+      effort: route.effort || undefined,
+      level: route.level,
+      ...(route.substituted ? { substituted: true } : {}),
+    };
+  }
+
+  async _writeReport(agent) {
+    agent.updatedAt = new Date(this.ctx.now()).toISOString();
+    agent.reportPath = await saveOrchestrationReport(this.ctx, {
+      id: agent.id,
+      orchestrator: this.orchestrator,
+      name: agent.name,
+      task: agent.task,
+      cwd: agent.cwd,
+      executor: agent.route.executor,
+      source: agent.route.source,
+      sourceName: agent.route.sourceConfig?.name,
+      level: agent.route.level,
+      agent: agent.route.agent,
+      model: agent.route.model,
+      effort: agent.route.effort,
+      profile: agent.profile,
+      profileMissingFor: agent.profileMissingFor,
+      sandbox: agent.sandbox,
+      readOnly: agent.readOnly,
+      status: agent.status,
+      startedAt: agent.startedAt,
+      updatedAt: agent.updatedAt,
+      threadId: agent.threadId,
+      fallbackReason: agent.fallbackReason,
+      files: agent.files,
+      error: agent.error,
+      answer: agent.lastAnswer,
+    });
+  }
+
+  async _runLoop(agent, firstMessage, firstIsFollowUp) {
+    let currentMessage = firstMessage;
+    let isFollowUp = firstIsFollowUp;
+
+    while (true) {
+      if (agent.stoppedByUser) {
+        agent.status = 'cut off';
+        agent.finishedAt = new Date(this.ctx.now()).toISOString();
+        await this._writeReport(agent);
+        return;
+      }
+
+      const outcome = await this._runTurnWithMigration(agent, currentMessage, isFollowUp);
+
+      if (agent.stoppedByUser) {
+        agent.status = 'cut off';
+        agent.finishedAt = new Date(this.ctx.now()).toISOString();
+        await this._writeReport(agent);
+        return;
+      }
+
+      if (!outcome.ok) {
+        agent.status = outcome.cutOff ? 'cut off' : 'failed';
+        agent.error = outcome.error || null;
+        agent.finishedAt = new Date(this.ctx.now()).toISOString();
+        await this._writeReport(agent);
+        return;
+      }
+
+      // Check for queued follow-up messages before completing
+      if (agent.queue.length > 0) {
+        currentMessage = agent.queue.shift();
+        isFollowUp = true;
+        agent.activity = 'continuing with queued message';
+        await this._writeReport(agent);
+        this._notifyWaiters();
+        continue;
+      }
+
+      agent.status = 'completed';
+      agent.error = null;
+      agent.finishedAt = new Date(this.ctx.now()).toISOString();
+      await this._writeReport(agent);
+      return;
+    }
+  }
+
+  async _runTurnWithMigration(agent, message, isFollowUp) {
+    let promptForTurn = message;
+    let turnIsFollowUp = isFollowUp;
+    let previousAnswer = agent.lastAnswer;
+    let previousAgent = agent.route.agent;
+
+    while (true) {
+      if (agent.stoppedByUser) {
+        return { ok: false, cutOff: true };
+      }
+
+      const controller = new AbortController();
+      agent.abortController = controller;
+      agent.activity = 'starting';
+
+      try {
+        // Pre-run exhaustion check (e.g. Codex account already at 100% window)
+        const preCheck = await checkPreRunExhaustion(
+          this.ctx,
+          agent.route,
+          Boolean(this.opts.skipPreRunProbe || this.opts.customRunner),
+        );
+        if (agent.stoppedByUser || controller.signal.aborted) {
+          return { ok: false, cutOff: true };
+        }
+        if (preCheck.exhausted) {
+          const migrated = await this._handleExhaustion(
+            agent,
+            preCheck.exhaustedUntil,
+            previousAnswer,
+            message,
+            previousAgent,
+          );
+          if (!migrated.ok) return migrated;
+          promptForTurn = migrated.prompt;
+          turnIsFollowUp = false;
+          previousAgent = agent.route.agent;
+          continue;
+        }
+
+        const result = await runAgentTurn(this.ctx, agent.route, {
+          prompt: promptForTurn,
+          threadId: agent.threadId,
+          isFollowUp: turnIsFollowUp,
+          profile: agent.profile,
+          sandbox: agent.sandbox,
+          readOnly: agent.readOnly,
+          cwd: agent.cwd,
+          agentId: agent.id,
+          role: agent.readOnly ? 'Explore' : 'general-purpose',
+          signal: controller.signal,
+          customRunner: this.opts.customRunner,
+          onProgress: (info) => {
+            if (info.activity) agent.activity = info.activity;
+            if (typeof info.commands === 'number') agent.commands = info.commands;
+            if (Array.isArray(info.files)) {
+              for (const f of info.files) {
+                if (!agent.files.includes(f)) agent.files.push(f);
+              }
+            }
+            if (info.threadId && agent.threadId !== info.threadId) {
+              agent.threadId = info.threadId;
+              void this._writeReport(agent).catch(() => {});
+            }
+          },
+        });
+
+        if (result.threadId) agent.threadId = result.threadId;
+        if (result.profile) agent.profile = result.profile;
+        if (result.profileMissingFor) agent.profileMissingFor = result.profileMissingFor;
+        if (typeof result.commands === 'number') agent.commands = result.commands;
+        if (Array.isArray(result.files)) {
+          for (const f of result.files) {
+            if (!agent.files.includes(f)) agent.files.push(f);
+          }
+        }
+        if (result.answer) {
+          agent.lastAnswer = result.answer;
+          previousAnswer = result.answer;
+        }
+
+        if (agent.stoppedByUser || controller.signal.aborted) {
+          return { ok: false, cutOff: true };
+        }
+
+        if (result.exhausted) {
+          const prevAgentBeforeMove = agent.route.agent;
+          const migrated = await this._handleExhaustion(
+            agent,
+            result.resetAt,
+            previousAnswer,
+            message,
+            prevAgentBeforeMove,
+          );
+          if (!migrated.ok) return migrated;
+          promptForTurn = migrated.prompt;
+          turnIsFollowUp = false;
+          previousAgent = agent.route.agent;
+          continue;
+        }
+
+        if (result.isComplete && !result.error) {
+          return { ok: true };
+        }
+
+        if (!result.isComplete && result.answer) {
+          return {
+            ok: false,
+            cutOff: true,
+            error: result.error || `${agentDisplayName(agent.route.agent)} was cut off before finishing.`,
+          };
+        }
+
+        return {
+          ok: false,
+          cutOff: false,
+          error:
+            result.error ||
+            `${agentDisplayName(agent.route.agent)} subagent failed to produce an answer.`,
+        };
+      } catch (err) {
+        if (agent.stoppedByUser || controller.signal.aborted) {
+          return { ok: false, cutOff: true };
+        }
+        const msg = err instanceof Error ? err.message : String(err);
+        return {
+          ok: false,
+          cutOff: false,
+          error: `${agentDisplayName(agent.route.agent)} subagent failed: ${msg}`,
+        };
+      } finally {
+        if (agent.abortController === controller) {
+          agent.abortController = null;
+        }
+      }
+    }
+  }
+
+  async _handleExhaustion(agent, resetAt, previousAnswer, message, previousAgent) {
+    const failedExecutor = agent.route.executor;
+    const failedSource = agent.route.source;
+    await markSourceExhausted(this.ctx, agent.route, resetAt);
+
+    const next = await routeNext(
+      {
+        model: agent.requestedModel,
+        effort: agent.requestedEffort,
+        readOnly: agent.readOnly,
+      },
+      {
+        currentExecutorId: failedExecutor,
+        triedExecutorIds: agent.triedExecutors,
+        substituted: agent.route.substituted,
+      },
+      this._routeOpts(agent.schemeSnapshot),
+    );
+
+    if (!next.ok) {
+      return {
+        ok: false,
+        cutOff: false,
+        error: next.error || `Source ${failedSource} exhausted and no fallback executors remain.`,
+      };
+    }
+
+    agent.triedExecutors.add(next.executor);
+    const hadSessionOrWork = Boolean(agent.threadId || previousAnswer);
+    agent.route = next;
+    agent.threadId = null;
+    agent.fallbackReason = `${failedExecutor} exhausted`;
+    agent.activity = `migrating to ${next.executor}`;
+    await this._writeReport(agent);
+    this._notifyWaiters();
+
+    const prompt = hadSessionOrWork
+      ? continuationPrompt({
+          originalTask: agent.task,
+          previousAnswer,
+          message,
+          previousAgent,
+        })
+      : message;
+
+    return { ok: true, prompt };
+  }
+
+  /**
+   * Send a follow-up message to a finished or running agent (queued if running).
+   * Returns immediately.
+   */
+  async message({ id, message }) {
+    const agent = this.agents.get(id);
+    if (!agent) {
+      throw new Error(`Unknown agent id: ${id}`);
+    }
+    if (typeof message !== 'string' || !message.trim()) {
+      throw new Error('Parameter "message" is required and must be a non-empty string.');
+    }
+
+    const text = message.trim();
+    if (agent.status === 'running') {
+      agent.queue.push(text);
+      this._notifyWaiters();
+      return {
+        id: agent.id,
+        status: 'queued',
+        queued: agent.queue.length,
+        executor: agent.route.executor,
+        agent: agent.route.agent,
+        model: agent.route.model,
+      };
+    }
+
+    agent.status = 'running';
+    agent.error = null;
+    agent.finishedAt = null;
+    agent.stoppedByUser = false;
+    agent.delivered = false;
+    agent.activity = 'resuming';
+    await this._writeReport(agent);
+
+    agent.turnPromise = this._runLoop(agent, text, true)
+      .catch((err) => {
+        agent.status = 'failed';
+        agent.error = err instanceof Error ? err.message : String(err);
+        agent.finishedAt = new Date(this.ctx.now()).toISOString();
+        return this._writeReport(agent).catch(() => {});
+      })
+      .finally(() => {
+        agent.turnPromise = null;
+        this._notifyWaiters();
+      });
+
+    return {
+      id: agent.id,
+      status: 'running',
+      resumed: Boolean(agent.threadId),
+      executor: agent.route.executor,
+      agent: agent.route.agent,
+      model: agent.route.model,
+      thread_id: agent.threadId,
+    };
+  }
+
+  /**
+   * Wait for target agents to finish (`mode: 'all' | 'any'`, `timeout_sec` default 600, max 3000).
+   */
+  async wait({ ids, mode = 'all', timeout_sec = 600, signal } = {}) {
+    const waitMode = mode === 'any' ? 'any' : 'all';
+    const rawTimeout = typeof timeout_sec === 'number' && Number.isFinite(timeout_sec) ? timeout_sec : 600;
+    const clampedSec = Math.max(0, Math.min(3000, rawTimeout));
+    const timeoutMs = clampedSec * 1000;
+
+    const explicitIds = Array.isArray(ids) && ids.length > 0;
+    const unknownIds = [];
+    /** @type {any[]} */
+    let targets;
+
+    if (explicitIds) {
+      targets = [];
+      for (const id of ids) {
+        const found = this.agents.get(id);
+        if (found) targets.push(found);
+        else unknownIds.push(id);
+      }
+    } else {
+      const all = [...this.agents.values()];
+      const activeOrUndelivered = all.filter((a) => a.status === 'running' || !a.delivered);
+      targets = activeOrUndelivered.length > 0 ? activeOrUndelivered : all;
+    }
+
+    const isSatisfied = () => {
+      if (targets.length === 0) return true;
+      if (waitMode === 'any') {
+        return targets.some((a) => a.status !== 'running');
+      }
+      return targets.every((a) => a.status !== 'running');
+    };
+
+    let timedOut = false;
+
+    if (!isSatisfied() && timeoutMs > 0) {
+      await new Promise((resolve) => {
+        let done = false;
+        let timer = null;
+
+        const finish = () => {
+          if (done) return;
+          done = true;
+          if (timer) clearTimeout(timer);
+          this.waiters.delete(check);
+          signal?.removeEventListener('abort', onAbort);
+          resolve();
+        };
+
+        const check = () => {
+          if (isSatisfied()) finish();
+        };
+
+        const onAbort = () => finish();
+
+        this.waiters.add(check);
+        if (signal) {
+          if (signal.aborted) {
+            finish();
+            return;
+          }
+          signal.addEventListener('abort', onAbort, { once: true });
+        }
+
+        timer = setTimeout(() => {
+          timedOut = !isSatisfied();
+          finish();
+        }, timeoutMs);
+        timer.unref?.();
+
+        check();
+      });
+    } else if (!isSatisfied()) {
+      timedOut = true;
+    }
+
+    const nowMs = this.ctx.now();
+    const results = targets.map((a) => {
+      if (a.status !== 'running') a.delivered = true;
+      return this._formatWaitItem(a, nowMs);
+    });
+
+    return {
+      mode: waitMode,
+      timed_out: timedOut,
+      agents: results,
+      ...(unknownIds.length > 0 ? { unknown_ids: unknownIds } : {}),
+    };
+  }
+
+  _formatWaitItem(agent, nowMs) {
+    const startedMs = Date.parse(agent.startedAt);
+    const endMs = agent.finishedAt ? Date.parse(agent.finishedAt) : nowMs;
+    const elapsedSec =
+      Number.isFinite(startedMs) && Number.isFinite(endMs)
+        ? Math.max(0, Math.round((endMs - startedMs) / 1000))
+        : 0;
+
+    const base = {
+      id: agent.id,
+      name: agent.name,
+      status: agent.status,
+      executor: agent.route.executor,
+      agent: agent.route.agent,
+      source: agent.route.source,
+      model: agent.route.model,
+      effort: agent.route.effort || undefined,
+      level: agent.route.level,
+      thread_id: agent.threadId,
+      elapsed_sec: elapsedSec,
+      report: agent.reportPath,
+    };
+
+    if (agent.status === 'running') {
+      return {
+        ...base,
+        progress: formatProgressNote(agent, nowMs),
+        ...(agent.queue.length > 0 ? { queued_messages: agent.queue.length } : {}),
+      };
+    }
+
+    return {
+      ...base,
+      answer: agent.lastAnswer,
+      ...(agent.error ? { error: agent.error } : {}),
+      ...(agent.files.length > 0 ? { files: [...agent.files] } : {}),
+      commands: agent.commands,
+      ...(agent.fallbackReason ? { fallback: agent.fallbackReason } : {}),
+    };
+  }
+
+  /**
+   * List all tracked agents with their current status and progress.
+   */
+  list() {
+    const nowMs = this.ctx.now();
+    return {
+      agents: [...this.agents.values()].map((a) => {
+        const startedMs = Date.parse(a.startedAt);
+        const endMs = a.finishedAt ? Date.parse(a.finishedAt) : nowMs;
+        const elapsedSec =
+          Number.isFinite(startedMs) && Number.isFinite(endMs)
+            ? Math.max(0, Math.round((endMs - startedMs) / 1000))
+            : 0;
+        return {
+          id: a.id,
+          name: a.name,
+          status: a.status,
+          executor: a.route.executor,
+          agent: a.route.agent,
+          source: a.route.source,
+          model: a.route.model,
+          effort: a.route.effort || undefined,
+          level: a.route.level,
+          thread_id: a.threadId,
+          elapsed_sec: elapsedSec,
+          ...(a.status === 'running' ? { progress: formatProgressNote(a, nowMs) } : {}),
+          ...(a.queue.length > 0 ? { queued_messages: a.queue.length } : {}),
+          report: a.reportPath,
+        };
+      }),
+    };
+  }
+
+  /**
+   * Stop a running agent and mark its report cut off.
+   */
+  async stop(id) {
+    const agent = this.agents.get(id);
+    if (!agent) {
+      throw new Error(`Unknown agent id: ${id}`);
+    }
+    agent.queue.length = 0;
+    if (agent.status !== 'running') {
+      return { id: agent.id, status: agent.status, stopped: false };
+    }
+    agent.stoppedByUser = true;
+    agent.status = 'cut off';
+    agent.finishedAt = new Date(this.ctx.now()).toISOString();
+    agent.abortController?.abort();
+    await this._writeReport(agent);
+    this._notifyWaiters();
+    return { id: agent.id, status: 'cut off', stopped: true };
+  }
+
+  /**
+   * Stop all running agents (e.g. on MCP server shutdown).
+   */
+  async stopAll() {
+    const running = [...this.agents.values()].filter((a) => a.status === 'running');
+    await Promise.all(running.map((a) => this.stop(a.id).catch(() => {})));
+  }
+
+  /**
+   * Convenience for `cli.mjs run`: start one agent and wait for completion.
+   */
+  async runOnce(params, timeoutSec = 1800) {
+    const started = await this.start(params);
+    const waited = await this.wait({ ids: [started.id], mode: 'all', timeout_sec: timeoutSec });
+    return waited.agents[0];
+  }
+}

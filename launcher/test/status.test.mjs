@@ -1,0 +1,372 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { PassThrough } from 'node:stream';
+import { describe, it } from 'node:test';
+import {
+  mapCodexRateLimits,
+  parseAgyUsage,
+  parseCopilotUserQuota,
+  status,
+} from '../core/index.mjs';
+
+function makeFakeJwt(claims) {
+  const header = Buffer.from(JSON.stringify({ alg: 'none' })).toString('base64url');
+  const body = Buffer.from(JSON.stringify(claims)).toString('base64url');
+  return `${header}.${body}.sig`;
+}
+
+function makeFakeCodexRpcProcess(rpcResponse, seenMethods) {
+  const proc = new EventEmitter();
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const stderr = new PassThrough();
+  proc.stdin = stdin;
+  proc.stdout = stdout;
+  proc.stderr = stderr;
+  proc.kill = () => {
+    proc.emit('exit', 0);
+  };
+
+  let buf = '';
+  stdin.on('data', (chunk) => {
+    buf += chunk.toString('utf8');
+    let nl;
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (!line) continue;
+      const msg = JSON.parse(line);
+      seenMethods.push(msg.method);
+      if (msg.method === 'initialize') {
+        stdout.write(JSON.stringify({ id: msg.id, result: { ok: true } }) + '\n');
+      } else if (msg.method === 'account/rateLimits/read') {
+        stdout.write(JSON.stringify({ id: msg.id, result: rpcResponse }) + '\n');
+      }
+    }
+  });
+  return proc;
+}
+
+describe('status probes, mapping, and running agents', () => {
+  it('parses agy usage (including Claude and GPT models group) and copilot user quota', () => {
+    const agyOut = [
+      'Gemini Models\tWeekly Limit Remaining\t77%\t2026-12-14T22:37:51Z',
+      'Gemini Models\tFive Hour Limit Remaining\t92%\t2026-12-11T16:28:18Z',
+      'Claude and GPT models\tWeekly Limit Remaining\t100%\t',
+      'Claude and GPT models\tFive Hour Limit Remaining\t80%\t2026-12-11T17:00:00Z',
+    ].join('\n');
+
+    const google = parseAgyUsage(agyOut);
+    assert.equal(google.ok, true);
+    assert.deepEqual(google.windows, [
+      { name: '5h', usedPercent: 8, resetsAt: '2026-12-11T16:28:18Z' },
+      { name: 'week', usedPercent: 23, resetsAt: '2026-12-14T22:37:51Z' },
+      { name: '5h', group: 'Claude and GPT models', usedPercent: 20, resetsAt: '2026-12-11T17:00:00Z' },
+      { name: 'week', group: 'Claude and GPT models', usedPercent: 0, resetsAt: null },
+    ]);
+
+    const ghFull = parseCopilotUserQuota({
+      copilot_plan: 'pro',
+      quota_reset_date_utc: '2027-01-01T00:00:00.000Z',
+      quota_snapshots: {
+        premium_interactions: { percent_remaining: 65.5, entitlement: 300, remaining: 196 },
+      },
+    });
+    assert.equal(ghFull.ok, true);
+    assert.equal(ghFull.plan, 'Pro');
+    assert.equal(ghFull.windows[0].name, 'month');
+    assert.equal(ghFull.windows[0].usedPercent, 34.5);
+    assert.equal(ghFull.windows[0].resetsAt, '2027-01-01T00:00:00.000Z');
+
+    // Missing quota_snapshots tolerated
+    const ghPartial = parseCopilotUserQuota({ copilot_plan: 'individual' });
+    assert.equal(ghPartial.ok, true);
+    assert.deepEqual(ghPartial.windows, []);
+
+    // Codex window duration mapping
+    const codexMapped = mapCodexRateLimits(
+      {
+        rateLimits: {
+          primary: { usedPercent: 40, windowDurationMins: 300, resetsAt: 1797100000 },
+          secondary: { usedPercent: 99, windowDurationMins: 10080, resetsAt: 1797515176 },
+          planType: 'plus',
+        },
+        rateLimitResetCredits: { availableCount: 2 },
+      },
+      { now: 1797090000000 },
+    );
+    assert.equal(codexMapped.plan, 'Plus');
+    assert.equal(codexMapped.resetCredits, 2);
+    assert.deepEqual(
+      codexMapped.windows.map((w) => [w.name, w.usedPercent]),
+      [
+        ['5h', 40],
+        ['week', 99],
+      ],
+    );
+  });
+
+  it('probes all sources in parallel, maps legacy exhaustion, and filters stale running reports', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-status-'));
+    const now = Date.parse('2026-12-11T12:00:00.000Z');
+    try {
+      const secondHome = path.join(dir, 'codex-second');
+      const claudeReports = path.join(dir, '.claude', 'codex-subagents', 'reports');
+      const orchReports = path.join(dir, '.orchestration', 'reports');
+      await Promise.all([
+        fs.mkdir(secondHome, { recursive: true }),
+        fs.mkdir(claudeReports, { recursive: true }),
+        fs.mkdir(orchReports, { recursive: true }),
+      ]);
+
+      await fs.writeFile(
+        path.join(secondHome, 'auth.json'),
+        JSON.stringify({
+          tokens: {
+            id_token: makeFakeJwt({ 'https://api.openai.com/auth': { chatgpt_plan_type: 'plus' } }),
+          },
+        }),
+        'utf8',
+      );
+
+      // Legacy accounts.json + claude-limits.json
+      await fs.writeFile(
+        path.join(dir, '.claude', 'codex-subagents', 'accounts.json'),
+        JSON.stringify({
+          Second: { exhaustedUntil: now + 3_600_000 },
+          'fallback=antigravity': { exhaustedUntil: now - 1000 }, // already expired -> null
+        }),
+        'utf8',
+      );
+      await fs.writeFile(
+        path.join(dir, '.claude', 'codex-subagents', 'claude-limits.json'),
+        JSON.stringify({ 'claude-opus-5-5': now + 600_000 }),
+        'utf8',
+      );
+
+      // Fresh running report in claude reports (10 min ago)
+      const freshPath = path.join(claudeReports, 'fresh1.md');
+      await fs.writeFile(
+        freshPath,
+        [
+          '# Codex subagent fresh1',
+          '',
+          '- Task: Active task',
+          '- Status: running',
+          '- Updated: 2026-12-11T11:50:00.000Z',
+          '- Started: 2026-12-11T11:45:00.000Z',
+          '- Working directory: D:\\Repo',
+          '- Harness: codex',
+          '- Model: gpt-6.2-sol (default)',
+          '- Account: Second',
+          '',
+          '## Task',
+          'Do stuff.',
+        ].join('\n'),
+        'utf8',
+      );
+      await fs.utimes(freshPath, new Date(now - 600_000), new Date(now - 600_000));
+
+      // Stale running report (2 hours ago) -> must be excluded
+      const stalePath = path.join(claudeReports, 'stale1.md');
+      await fs.writeFile(
+        stalePath,
+        '# Codex subagent stale1\n\n- Task: Old\n- Status: running\n- Updated: 2026-12-11T10:00:00.000Z\n',
+        'utf8',
+      );
+      await fs.utimes(stalePath, new Date(now - 7_200_000), new Date(now - 7_200_000));
+
+      // Fresh running report from Codex orchestrator folder
+      const codexRunPath = path.join(orchReports, 'codex1.md');
+      await fs.writeFile(
+        codexRunPath,
+        [
+          '# Gemini subagent codex1',
+          '',
+          '- Task: From codex orch',
+          '- Status: running',
+          '- Orchestrator: codex',
+          '- Executor: agy',
+          '- Updated: 2026-12-11T11:58:00.000Z',
+          '- Started: 2026-12-11T11:55:00.000Z',
+          '- Working directory: D:\\Repo2',
+          '- Harness: antigravity',
+          '- Model: gemini-4-neon-high',
+        ].join('\n'),
+        'utf8',
+      );
+      await fs.utimes(codexRunPath, new Date(now - 120_000), new Date(now - 120_000));
+
+      const seenRpcMethods = [];
+      const fakeSpawn = () =>
+        makeFakeCodexRpcProcess(
+          {
+            rateLimits: {
+              primary: { usedPercent: 99, windowDurationMins: 10080, resetsAt: Math.floor((now + 86_400_000) / 1000) },
+              secondary: null,
+            },
+            rateLimitResetCredits: { availableCount: 0 },
+          },
+          seenRpcMethods,
+        );
+
+      const fakeRunCommand = async (cmd, args) => {
+        if (cmd === 'where.exe') {
+          if (args[0] === 'codex') return { stdout: 'C:\\tools\\codex.exe\n', stderr: '', exitCode: 0 };
+          if (args[0] === 'agy') return { stdout: 'C:\\tools\\agy.exe\n', stderr: '', exitCode: 0 };
+        }
+        if (cmd.includes('agy') && args[0] === 'usage') {
+          return {
+            stdout: 'Gemini Models\tFive Hour Limit Remaining\t95%\t2026-12-11T15:00:00Z\n',
+            stderr: '',
+            exitCode: 0,
+          };
+        }
+        if (cmd === 'gh' && args[0] === 'api') {
+          return {
+            stdout: JSON.stringify({
+              copilot_plan: 'individual',
+              quota_reset_date_utc: '2027-01-01T00:00:00Z',
+              quota_snapshots: { premium_interactions: { percent_remaining: 80 } },
+            }),
+            stderr: '',
+            exitCode: 0,
+          };
+        }
+        return { stdout: '', stderr: 'not found', exitCode: 1 };
+      };
+
+      const fakeFetch = async (url) => {
+        if (url === 'http://127.0.0.1:8081/health') {
+          return { ok: true, json: async () => ({ status: 'ok', model: 'local-model-35b', family: 'qwen4', loaded: true }) };
+        }
+        if (url === 'http://127.0.0.1:8796/gateway/health') {
+          return {
+            ok: true,
+            json: async () => ({ ok: true, requests: { anthropic: 10, moved: 1, local: 2 }, local: { running: false } }),
+          };
+        }
+        throw new Error(`Unexpected fetch ${url}`);
+      };
+
+      const scheme = {
+        version: 2,
+        sources: [
+          { id: 'openai-second', kind: 'subscription', vendor: 'openai', name: 'Second', home: secondHome, resets: true },
+          { id: 'google', kind: 'subscription', vendor: 'google', name: 'Google AI' },
+          { id: 'github', kind: 'subscription', vendor: 'github', name: 'Copilot' },
+          { id: 'anthropic', kind: 'subscription', vendor: 'anthropic', name: 'Claude' },
+          { id: 'strata', kind: 'local', vendor: 'strata', name: 'Strata', url: 'http://127.0.0.1:8081' },
+        ],
+      };
+
+      const st = await status({
+        home: dir,
+        platform: 'win32',
+        env: { USERPROFILE: dir },
+        userEnv: {},
+        now: () => now,
+        spawn: fakeSpawn,
+        runCommand: fakeRunCommand,
+        fetch: fakeFetch,
+        scheme,
+      });
+
+      assert.equal(st.at, '2026-12-11T12:00:00.000Z');
+      // Only read-only RPC methods sent
+      assert.deepEqual(seenRpcMethods, ['initialize', 'initialized', 'account/rateLimits/read']);
+
+      assert.equal(st.sources['openai-second'].ok, true);
+      assert.equal(st.sources['openai-second'].plan, 'Plus');
+      assert.equal(st.sources['openai-second'].windows[0].name, 'week');
+      assert.equal(st.sources['openai-second'].windows[0].usedPercent, 99);
+      assert.equal(st.sources['openai-second'].exhaustedUntil, new Date(now + 3_600_000).toISOString());
+
+      assert.equal(st.sources.google.ok, true);
+      assert.equal(st.sources.google.windows[0].usedPercent, 5);
+      assert.equal(st.sources.google.exhaustedUntil, null);
+
+      assert.equal(st.sources.github.ok, true);
+      assert.equal(st.sources.github.windows[0].usedPercent, 20);
+
+      assert.equal(st.sources.anthropic.ok, false);
+      assert.equal(st.sources.anthropic.error, 'нет данных');
+      assert.ok(st.sources.anthropic.models['claude-opus-5-5']);
+
+      assert.equal(st.sources.strata.ok, true);
+      assert.equal(st.sources.strata.model, 'local-model-35b');
+
+      assert.equal(st.services.gateway.up, true);
+      assert.equal(st.services.gateway.requests.anthropic, 10);
+      assert.equal(st.services.strata.up, true);
+
+      // Running agents: only the two fresh ones, sorted newest first
+      assert.equal(st.running.length, 2);
+      assert.equal(st.running[0].id, 'codex1');
+      assert.equal(st.running[0].orchestrator, 'codex');
+      assert.equal(st.running[0].executor, 'agy');
+      assert.equal(st.running[1].id, 'fresh1');
+      assert.equal(st.running[1].orchestrator, 'claude');
+      assert.equal(st.running[1].executor, 'codex-second');
+      assert.equal(st.running[1].model, 'gpt-6.2-sol');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('reads claude-usage.json and usage.json overrides, and isolates failed probes', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-status-claude-'));
+    const now = Date.parse('2026-12-11T12:00:00.000Z');
+    try {
+      const orchDir = path.join(dir, '.orchestration');
+      await fs.mkdir(orchDir, { recursive: true });
+      await fs.writeFile(
+        path.join(orchDir, 'claude-usage.json'),
+        JSON.stringify({ windows: [{ name: '5h', usedPercent: 12, resetsAt: '2026-12-11T15:00:00Z' }] }),
+        'utf8',
+      );
+      await fs.writeFile(
+        path.join(orchDir, 'usage.json'),
+        JSON.stringify({
+          sources: { google: { exhaustedUntil: now + 900_000 } },
+          models: { 'claude-fable-5-2': { exhaustedUntil: now + 1_200_000 } },
+        }),
+        'utf8',
+      );
+
+      const st = await status({
+        home: dir,
+        platform: 'win32',
+        env: { USERPROFILE: dir },
+        userEnv: {},
+        now: () => now,
+        runCommand: async () => ({ stdout: '', stderr: 'cli failed', exitCode: 1 }),
+        fetch: async () => {
+          throw new Error('ECONNREFUSED');
+        },
+        scheme: {
+          version: 2,
+          sources: [
+            { id: 'anthropic', kind: 'subscription', vendor: 'anthropic', name: 'Claude' },
+            { id: 'google', kind: 'subscription', vendor: 'google', name: 'Google AI' },
+            { id: 'strata', kind: 'local', vendor: 'strata', name: 'Strata', url: 'http://127.0.0.1:8081' },
+          ],
+        },
+      });
+
+      assert.equal(st.sources.anthropic.ok, true);
+      assert.equal(st.sources.anthropic.windows[0].usedPercent, 12);
+      assert.ok(st.sources.anthropic.models['claude-fable-5-2']);
+      assert.equal(st.sources.google.ok, false);
+      assert.equal(st.sources.google.exhaustedUntil, new Date(now + 900_000).toISOString());
+      assert.equal(st.sources.strata.ok, false);
+      assert.equal(st.services.gateway.up, false);
+      assert.equal(st.services.strata.up, false);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});

@@ -1,0 +1,442 @@
+import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { PassThrough } from 'node:stream';
+import { describe, it } from 'node:test';
+import { history, readUsage } from '../core/index.mjs';
+import {
+  AgentManager,
+  COPILOT_PROMPT_LIMIT,
+  runAntigravity,
+  runClaudeCode,
+  runCodex,
+  runCopilot,
+} from '../runners/index.mjs';
+
+function makeFakeChild({ stdoutLines = [], stderr = '', exitCode = 0, delayMs = 5, onStdin }) {
+  const child = new EventEmitter();
+  const stdin = new PassThrough();
+  const stdout = new PassThrough();
+  const stderrStream = new PassThrough();
+  child.stdin = stdin;
+  child.stdout = stdout;
+  child.stderr = stderrStream;
+
+  let stdinBuf = '';
+  stdin.on('data', (chunk) => {
+    stdinBuf += chunk.toString('utf8');
+  });
+
+  let finished = false;
+  const finish = (code) => {
+    if (finished) return;
+    finished = true;
+    stdout.end();
+    stderrStream.end();
+    child.emit('exit', code);
+    child.emit('close', code);
+  };
+
+  child.kill = () => {
+    finish(null);
+  };
+
+  const emitAll = () => {
+    if (finished) return;
+    onStdin?.(stdinBuf);
+    for (const line of stdoutLines) {
+      stdout.write((typeof line === 'string' ? line : JSON.stringify(line)) + '\n');
+    }
+    if (stderr) stderrStream.write(stderr);
+    finish(exitCode);
+  };
+
+  setTimeout(emitAll, delayMs);
+  return child;
+}
+
+describe('agent runners and exhaustion migration', () => {
+  it('runs codex with clean flags, .agent-profile lookup, HIDDEN_ENV, ORCHESTRATION_DEPTH=1, and resume', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-run-codex-'));
+    try {
+      const codexHome = path.join(dir, 'codex-second');
+      const projectDir = path.join(dir, 'repo', 'sub');
+      await Promise.all([
+        fs.mkdir(codexHome, { recursive: true }),
+        fs.mkdir(projectDir, { recursive: true }),
+      ]);
+      await fs.writeFile(path.join(dir, 'repo', '.agent-profile'), 'custom-pack\n', 'utf8');
+      await fs.writeFile(path.join(codexHome, 'custom-pack.config.toml'), 'model = "gpt-6.2-sol"\n', 'utf8');
+
+      const spawns = [];
+      const ctx = {
+        _isContext: true,
+        isCustom: true,
+        platform: 'win32',
+        home: dir,
+        codexHome: path.join(dir, '.codex'),
+        env: {
+          USERPROFILE: dir,
+          CLAUDECODE: '1',
+          ANTHROPIC_API_KEY: 'secret-key',
+          CODEX_SUBAGENTS_BIN: 'C:\\fake\\codex.exe',
+        },
+        now: () => 1_700_000_000_000,
+        runCommand: async (cmd, args) => {
+          if (args[0] === 'features' && args[1] === 'list') {
+            return {
+              stdout: 'apps stable true\nplugins beta true\nprefer_mxc experimental false\n',
+              stderr: '',
+              exitCode: 0,
+            };
+          }
+          return { stdout: '', stderr: '', exitCode: 1 };
+        },
+        spawn: (cmd, args, opts) => {
+          let receivedStdin = '';
+          const child = makeFakeChild({
+            stdoutLines: [
+              { type: 'thread.started', thread_id: 'thr_1234567890abcdef' },
+              { type: 'item.completed', item: { type: 'file_change', changes: [{ path: 'a.js' }] } },
+              { type: 'item.completed', item: { type: 'agent_message', text: 'Done from codex' } },
+              { type: 'turn.completed' },
+            ],
+            onStdin: (s) => {
+              receivedStdin = s;
+            },
+          });
+          spawns.push({ cmd, args, opts, getStdin: () => receivedStdin });
+          return child;
+        },
+      };
+
+      const res = await runCodex(ctx, {
+        source: { id: 'openai-second', name: 'Second', home: codexHome },
+        executor: { id: 'codex-second', clean: true },
+        model: 'gpt-6.2-sol',
+        effort: 'xhigh',
+        sandbox: 'full-access',
+        readOnly: false,
+        cwd: projectDir,
+        prompt: 'Implement X',
+        skipUsageWatch: true,
+      });
+
+      assert.equal(res.isComplete, true);
+      assert.equal(res.answer, 'Done from codex');
+      assert.equal(res.threadId, 'thr_1234567890abcdef');
+      assert.deepEqual(res.files, ['a.js']);
+      assert.equal(res.profile, 'custom-pack');
+
+      const first = spawns[0];
+      assert.equal(first.opts.windowsHide, true);
+      assert.equal(first.opts.env.CODEX_HOME, codexHome);
+      assert.equal(first.opts.env.CLAUDECODE, '');
+      assert.equal(first.opts.env.ANTHROPIC_API_KEY, '');
+      assert.equal(first.opts.env.ORCHESTRATION_DEPTH, '1');
+      assert.ok(first.args.includes('-p') && first.args.includes('custom-pack'));
+      assert.ok(first.args.includes('--disable') && first.args.includes('apps'));
+      assert.ok(!first.args.includes('plugins')); // kept when profile is active
+      assert.ok(first.args.includes('--enable') && first.args.includes('prefer_mxc'));
+      assert.ok(first.args.includes('--dangerously-bypass-approvals-and-sandbox'));
+      assert.ok(first.getStdin().includes('TASK:\nImplement X'));
+
+      // Resume call uses `exec -p custom-pack resume ... <threadId> -`
+      await runCodex(ctx, {
+        source: { id: 'openai-second', name: 'Second', home: codexHome },
+        executor: { id: 'codex-second', clean: true },
+        model: 'gpt-6.2-sol',
+        effort: 'high',
+        profile: 'custom-pack',
+        sandbox: 'workspace-write',
+        readOnly: true,
+        cwd: projectDir,
+        prompt: 'Follow up',
+        threadId: 'thr_1234567890abcdef',
+        isFollowUp: true,
+        skipUsageWatch: true,
+      });
+
+      const second = spawns[1];
+      assert.ok(second.args.includes('resume'));
+      assert.ok(second.args.includes('thr_1234567890abcdef'));
+      assert.ok(second.args.includes('sandbox_mode="read-only"'));
+      assert.equal(second.getStdin(), 'Follow up');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('builds correct argv/env for claude-code (permissions + local gateway), copilot (BYOK + prompt limit), and antigravity', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-run-others-'));
+    try {
+      const spawns = [];
+      const baseCtx = {
+        _isContext: true,
+        isCustom: true,
+        platform: 'win32',
+        home: dir,
+        orchestrationHome: path.join(dir, '.orchestration'),
+        orchestrationTasksDir: path.join(dir, '.orchestration', 'tasks'),
+        copilotProvidersPath: path.join(dir, '.copilot', 'providers.json'),
+        localAppData: path.join(dir, 'AppData', 'Local'),
+        env: {
+          USERPROFILE: dir,
+          CLAUDECODE: '1',
+          CODEX_SUBAGENTS_COPILOT_BIN: 'C:\\fake\\copilot.exe',
+        },
+        now: () => 1_700_000_000_000,
+        runCommand: async (cmd, args) => {
+          if (cmd === 'where.exe' && args[0] === 'claude') {
+            return { stdout: 'C:\\fake\\claude.exe\n', stderr: '', exitCode: 0 };
+          }
+          if (cmd === 'where.exe' && args[0] === 'agy') {
+            return { stdout: 'C:\\fake\\agy.exe\n', stderr: '', exitCode: 0 };
+          }
+          return { stdout: '', stderr: '', exitCode: 1 };
+        },
+        spawn: (cmd, args, opts) => {
+          spawns.push({ cmd, args, opts });
+          if (cmd.includes('claude')) {
+            return makeFakeChild({
+              stdoutLines: [
+                { type: 'system', subtype: 'init', session_id: 'sess-claude-1' },
+                { type: 'result', subtype: 'success', is_error: false, result: 'Claude OK', session_id: 'sess-claude-1' },
+              ],
+            });
+          }
+          if (cmd.includes('copilot')) {
+            return makeFakeChild({
+              stdoutLines: [
+                { type: 'session.start' },
+                { type: 'assistant.message', data: { content: 'Copilot OK' } },
+                { type: 'result', exitCode: 0 },
+              ],
+            });
+          }
+          return makeFakeChild({
+            stdoutLines: [
+              { event: 'init', conversation_id: 'conv-agy-1' },
+              { event: 'result', result: { status: 'SUCCESS', conversation_id: 'conv-agy-1', response: 'Gemini OK' } },
+            ],
+          });
+        },
+      };
+
+      // 1. Claude Code read-only local -> --permission-mode plan, --model local, ANTHROPIC_BASE_URL=http://127.0.0.1:8796
+      const cLocal = await runClaudeCode(baseCtx, {
+        source: { id: 'strata', vendor: 'strata', kind: 'local' },
+        model: 'local',
+        sandbox: 'full-access',
+        readOnly: true,
+        cwd: dir,
+        prompt: 'Inspect',
+      });
+      assert.equal(cLocal.answer, 'Claude OK');
+      assert.equal(cLocal.threadId, 'sess-claude-1');
+      assert.equal(spawns[0].opts.env.ANTHROPIC_BASE_URL, 'http://127.0.0.1:8796');
+      assert.equal(spawns[0].opts.env.CODEX_SUBAGENTS, 'off');
+      assert.equal(spawns[0].opts.env.ORCHESTRATION_DEPTH, '1');
+      assert.ok(spawns[0].args.includes('--permission-mode') && spawns[0].args.includes('plan'));
+      assert.ok(spawns[0].args.includes('--model') && spawns[0].args.includes('local'));
+
+      // 2. Claude Code workspace-write writer -> --permission-mode acceptEdits + --resume
+      await runClaudeCode(baseCtx, {
+        source: { id: 'anthropic', vendor: 'anthropic', kind: 'subscription' },
+        model: 'claude-sonnet-5-5',
+        effort: 'high',
+        sandbox: 'workspace-write',
+        readOnly: false,
+        cwd: dir,
+        prompt: 'Edit',
+        threadId: 'sess-claude-1',
+      });
+      assert.ok(spawns[1].args.includes('acceptEdits'));
+      assert.ok(spawns[1].args.includes('--resume') && spawns[1].args.includes('sess-claude-1'));
+
+      // 3. Claude Code full-access writer -> --dangerously-skip-permissions
+      await runClaudeCode(baseCtx, {
+        source: { id: 'anthropic', vendor: 'anthropic', kind: 'subscription' },
+        model: 'claude-sonnet-5-5',
+        sandbox: 'full-access',
+        readOnly: false,
+        cwd: dir,
+        prompt: 'Full edit',
+      });
+      assert.ok(spawns[2].args.includes('--dangerously-skip-permissions'));
+
+      // 4. Copilot BYOK read-only with long prompt -> writes task file, uses --deny-tool write & strata/qwen4
+      const longTask = 'x'.repeat(COPILOT_PROMPT_LIMIT + 100);
+      const cop = await runCopilot(baseCtx, {
+        source: { id: 'strata', vendor: 'strata', kind: 'local' },
+        model: 'qwen4',
+        cliModel: 'strata/qwen4',
+        sandbox: 'full-access',
+        readOnly: true,
+        cwd: dir,
+        prompt: longTask,
+        agentId: 'ag01',
+      });
+      assert.equal(cop.answer, 'Copilot OK');
+      assert.ok(spawns[3].args.includes('--model') && spawns[3].args.includes('strata/qwen4'));
+      assert.ok(spawns[3].args.includes('--deny-tool') && spawns[3].args.includes('write'));
+      assert.ok(spawns[3].args.includes('--add-dir'));
+
+      // 5. Antigravity happy path
+      const agy = await runAntigravity(baseCtx, {
+        source: { id: 'google', vendor: 'google', kind: 'subscription' },
+        model: 'gemini-4-neon-high',
+        effort: 'high',
+        sandbox: 'full-access',
+        readOnly: false,
+        cwd: dir,
+        prompt: 'Build',
+      });
+      assert.equal(agy.answer, 'Gemini OK');
+      assert.equal(agy.threadId, 'conv-agy-1');
+      assert.ok(spawns[4].args.includes('--model') && spawns[4].args.includes('gemini-4-neon-high'));
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('migrates to next executor with continuation prompt on mid-run exhaustion, updates usage.json, and writes report', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-migrate-'));
+    try {
+      const now = Date.parse('2026-12-11T12:00:00.000Z');
+      const resetAt = now + 7_200_000;
+      const scheme = {
+        version: 2,
+        sources: [
+          { id: 'openai-second', kind: 'subscription', vendor: 'openai', name: 'Second', home: path.join(dir, 'second') },
+          { id: 'google', kind: 'subscription', vendor: 'google', name: 'Google AI' },
+        ],
+        subagents: {
+          enabled: true,
+          sandbox: 'full-access',
+          levels: [
+            { id: 'l1', executors: [{ id: 'codex-second', agent: 'codex', source: 'openai-second', model: 'gpt-6.2-sol', effort: 'high' }] },
+            { id: 'l2', executors: [{ id: 'agy', agent: 'antigravity', source: 'google', model: 'gemini-4-neon-high' }] },
+          ],
+        },
+      };
+
+      const calls = [];
+      const manager = new AgentManager({
+        home: dir,
+        env: { USERPROFILE: dir },
+        userEnv: {},
+        now: () => now,
+        scheme,
+        defaultCwd: dir,
+        skipPreRunProbe: true,
+        customRunner: async (route, runnerOpts) => {
+          calls.push({ executor: route.executor, agent: route.agent, prompt: runnerOpts.prompt, threadId: runnerOpts.threadId });
+          if (route.executor === 'codex-second') {
+            return {
+              answer: 'Partial findings from Codex',
+              threadId: 'thr-1',
+              files: [],
+              commands: 2,
+              isComplete: false,
+              exhausted: true,
+              resetAt,
+            };
+          }
+          return {
+            answer: 'Final answer from Gemini',
+            threadId: 'conv-2',
+            files: ['changed.txt'],
+            commands: 1,
+            isComplete: true,
+            exhausted: false,
+          };
+        },
+      });
+
+      const started = await manager.start({ task: 'Fix bug #42', name: 'bug-42' });
+      assert.equal(started.executor, 'codex-second');
+      assert.equal(started.level, 1);
+
+      const waited = await manager.wait({ ids: [started.id], mode: 'all', timeout_sec: 10 });
+      assert.equal(waited.timed_out, false);
+      const res = waited.agents[0];
+      assert.equal(res.status, 'completed');
+      assert.equal(res.executor, 'agy');
+      assert.equal(res.agent, 'antigravity');
+      assert.equal(res.level, 2);
+      assert.equal(res.answer, 'Final answer from Gemini');
+
+      // Continuation prompt carries original task & partial answer
+      assert.equal(calls.length, 2);
+      assert.ok(calls[1].prompt.includes('continues earlier work from another Codex session'));
+      assert.ok(calls[1].prompt.includes('Fix bug #42'));
+      assert.ok(calls[1].prompt.includes('Partial findings from Codex'));
+
+      // usage.json updated under lock with resetAt
+      const usage = await readUsage({ home: dir, env: { USERPROFILE: dir } });
+      assert.equal(usage.sources['openai-second'].exhaustedUntil, resetAt);
+
+      // Report written in mod format with new orchestration fields and readable by history()
+      const reportText = await fs.readFile(res.report, 'utf8');
+      assert.ok(reportText.includes('- Orchestrator: codex'));
+      assert.ok(reportText.includes('- Executor: agy'));
+      assert.ok(reportText.includes('- Source: google'));
+      assert.ok(reportText.includes('- Level: 2'));
+      assert.ok(reportText.includes('- Started: 2026-12-11T12:00:00.000Z'));
+      assert.ok(reportText.includes('- Status: completed'));
+      assert.ok(reportText.includes('## Task\n\nFix bug #42'));
+      assert.ok(reportText.includes('## Answer\n\nFinal answer from Gemini'));
+
+      const stats = await history({ days: 7 }, { home: dir, env: { USERPROFILE: dir }, now: () => now });
+      assert.equal(stats.total, 1);
+      assert.equal(stats.byExecutor.agy.completed, 1);
+      assert.equal(stats.fallbacks.total, 1);
+
+      // Follow-up message resumes same thread
+      const msgRes = await manager.message({ id: started.id, message: 'Now add a test' });
+      assert.equal(msgRes.status, 'running');
+      assert.equal(msgRes.resumed, true);
+      await manager.wait({ ids: [started.id], mode: 'all', timeout_sec: 10 });
+      assert.equal(calls[2].threadId, 'conv-2');
+      assert.equal(calls[2].prompt, 'Now add a test');
+
+      // Queued message while running is delivered right after the active turn completes
+      let releaseSlow;
+      const slowGate = new Promise((r) => {
+        releaseSlow = r;
+      });
+      const queuedCalls = [];
+      const queueManager = new AgentManager({
+        home: dir,
+        env: { USERPROFILE: dir },
+        userEnv: {},
+        now: () => now,
+        scheme,
+        defaultCwd: dir,
+        skipPreRunProbe: true,
+        customRunner: async (_route, runnerOpts) => {
+          queuedCalls.push({ prompt: runnerOpts.prompt, threadId: runnerOpts.threadId });
+          if (queuedCalls.length === 1) {
+            await slowGate;
+            return { answer: 'Turn 1', threadId: 'thr-q', files: [], commands: 0, isComplete: true, exhausted: false };
+          }
+          return { answer: 'Turn 2: ' + runnerOpts.prompt, threadId: 'thr-q', files: [], commands: 0, isComplete: true, exhausted: false };
+        },
+      });
+      const qStart = await queueManager.start({ task: 'First turn' });
+      const qMsg = await queueManager.message({ id: qStart.id, message: 'Queued follow-up' });
+      assert.equal(qMsg.status, 'queued');
+      assert.equal(qMsg.queued, 1);
+      releaseSlow();
+      const qWait = await queueManager.wait({ ids: [qStart.id], mode: 'all', timeout_sec: 10 });
+      assert.equal(qWait.agents[0].status, 'completed');
+      assert.equal(qWait.agents[0].answer, 'Turn 2: Queued follow-up');
+      assert.equal(queuedCalls[1].threadId, 'thr-q');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});

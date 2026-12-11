@@ -1,0 +1,424 @@
+#!/usr/bin/env node
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { AgentManager } from './runners/index.mjs';
+
+const SERVER_INFO = {
+  name: 'orchestration',
+  version: '0.1.0',
+};
+
+const SUPPORTED_PROTOCOL_VERSIONS = new Set([
+  '2025-11-25',
+  '2025-06-18',
+  '2025-03-26',
+  '2024-11-05',
+]);
+const DEFAULT_PROTOCOL_VERSION = '2025-06-18';
+
+function buildToolDefinitions(startToolDescription) {
+  return [
+    {
+      name: 'agent_start',
+      description: startToolDescription,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          task: {
+            type: 'string',
+            description: 'Full, self-contained instructions for the delegated subagent.',
+          },
+          name: {
+            type: 'string',
+            description: 'Optional short human-readable label for this subagent.',
+          },
+          model: {
+            type: 'string',
+            description:
+              'Optional model id or alias (e.g. gpt-6.1-terra, gpt-6.2-sol, qwen4, sonnet, local). Omit to use the default level-1 executor.',
+          },
+          effort: {
+            type: 'string',
+            enum: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
+            description: 'Optional reasoning effort level (fitted to what the chosen model supports).',
+          },
+          profile: {
+            type: 'string',
+            description:
+              'Optional Codex profile name (overrides .agent-profile; pass "standard" for a clean agent without profile skills).',
+          },
+          read_only: {
+            type: 'boolean',
+            description:
+              'Set true for read-only tasks (exploration, search, code review, verification).',
+          },
+          cwd: {
+            type: 'string',
+            description: 'Working directory for the subagent (defaults to the orchestrator cwd).',
+          },
+        },
+        required: ['task'],
+      },
+    },
+    {
+      name: 'agent_wait',
+      description:
+        'Wait for background subagents to finish. Call after starting one or more subagents with agent_start. Use mode="all" (default) to wait for every target agent or mode="any" to return as soon as any target finishes. Returns final answers for completed/failed agents and progress notes for still-running agents.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          ids: {
+            type: 'array',
+            items: { type: 'string' },
+            description:
+              'Optional list of agent IDs to wait for. If omitted, targets active and undelivered agents.',
+          },
+          mode: {
+            type: 'string',
+            enum: ['all', 'any'],
+            default: 'all',
+            description: '"all" waits until every target finishes; "any" returns on the first finished target.',
+          },
+          timeout_sec: {
+            type: 'number',
+            default: 600,
+            minimum: 0,
+            maximum: 3000,
+            description: 'Maximum seconds to wait (default 600, max 3000).',
+          },
+        },
+      },
+    },
+    {
+      name: 'agent_message',
+      description:
+        'Send a follow-up message to an existing subagent on its thread/session. Returns immediately; if the agent is still running, the message is queued and delivered right after the current turn.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: {
+            type: 'string',
+            description: 'Agent ID returned by agent_start.',
+          },
+          message: {
+            type: 'string',
+            description: 'Follow-up instruction or question for the subagent.',
+          },
+        },
+        required: ['id', 'message'],
+      },
+    },
+    {
+      name: 'agent_list',
+      description:
+        'List all subagents started in this session with their current status, executor, agent, model, elapsed time, and progress.',
+      inputSchema: {
+        type: 'object',
+        properties: {},
+      },
+    },
+    {
+      name: 'agent_stop',
+      description:
+        'Stop a running subagent, clear any queued follow-up messages, and mark its report cut off.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          id: {
+            type: 'string',
+            description: 'Agent ID to stop.',
+          },
+        },
+        required: ['id'],
+      },
+    },
+  ];
+}
+
+function okToolResult(payload) {
+  return {
+    content: [
+      {
+        type: 'text',
+        text: JSON.stringify(payload, null, 2),
+      },
+    ],
+  };
+}
+
+function errorToolResult(message) {
+  return {
+    content: [
+      {
+        type: 'text',
+        text: String(message),
+      },
+    ],
+    isError: true,
+  };
+}
+
+/**
+ * Create a stdio JSON-RPC 2.0 MCP server instance backed by AgentManager.
+ *
+ * @param {{
+ *   input?: NodeJS.ReadableStream,
+ *   output?: NodeJS.WritableStream,
+ *   env?: Record<string, string | undefined>,
+ *   managerOpts?: ConstructorParameters<typeof AgentManager>[0],
+ * }} [opts]
+ */
+export function createMcpServer(opts = {}) {
+  const input = opts.input ?? process.stdin;
+  const output = opts.output ?? process.stdout;
+  const env = opts.env ?? process.env;
+  const depth = Number.parseInt(String(env.ORCHESTRATION_DEPTH ?? '0'), 10) || 0;
+  const recursionBlocked = depth >= 1;
+
+  const manager = new AgentManager({
+    orchestrator: 'codex',
+    ...(opts.managerOpts ?? {}),
+  });
+
+  /** @type {Map<string | number, AbortController>} */
+  const inFlightRequests = new Map();
+  let closed = false;
+
+  const send = (msg) => {
+    if (closed) return;
+    try {
+      output.write(JSON.stringify(msg) + '\n');
+    } catch {
+      // Output stream already closed
+    }
+  };
+
+  const sendResult = (id, result) => {
+    send({ jsonrpc: '2.0', id, result });
+  };
+
+  const sendError = (id, code, message, data) => {
+    send({
+      jsonrpc: '2.0',
+      id,
+      error: { code, message, ...(data !== undefined ? { data } : {}) },
+    });
+  };
+
+  async function handleRequest(msg) {
+    const { id, method, params } = msg;
+    const isNotification = id === undefined || id === null;
+
+    if (method === 'notifications/initialized' || method === 'notifications/roots/list_changed') {
+      return;
+    }
+
+    if (method === 'notifications/cancelled') {
+      const reqId = params?.requestId;
+      if (reqId !== undefined && inFlightRequests.has(reqId)) {
+        inFlightRequests.get(reqId).abort();
+      }
+      return;
+    }
+
+    if (isNotification) {
+      return;
+    }
+
+    const controller = new AbortController();
+    inFlightRequests.set(id, controller);
+
+    try {
+      if (method === 'initialize') {
+        const clientVersion = typeof params?.protocolVersion === 'string' ? params.protocolVersion : '';
+        const protocolVersion = SUPPORTED_PROTOCOL_VERSIONS.has(clientVersion)
+          ? clientVersion
+          : DEFAULT_PROTOCOL_VERSION;
+
+        if (recursionBlocked) {
+          sendResult(id, {
+            protocolVersion,
+            capabilities: { tools: {} },
+            serverInfo: SERVER_INFO,
+          });
+          return;
+        }
+
+        const guidance = await manager.loadGuidance();
+        sendResult(id, {
+          protocolVersion,
+          capabilities: { tools: {} },
+          serverInfo: SERVER_INFO,
+          instructions: guidance.instructions,
+        });
+        return;
+      }
+
+      if (method === 'ping') {
+        sendResult(id, {});
+        return;
+      }
+
+      if (method === 'tools/list') {
+        if (recursionBlocked) {
+          sendResult(id, { tools: [] });
+          return;
+        }
+        const guidance = await manager.loadGuidance();
+        sendResult(id, {
+          tools: buildToolDefinitions(guidance.startToolDescription),
+        });
+        return;
+      }
+
+      if (method === 'tools/call') {
+        const toolName = params?.name;
+        const args = params?.arguments && typeof params.arguments === 'object' ? params.arguments : {};
+
+        if (recursionBlocked) {
+          sendResult(
+            id,
+            errorToolResult(
+              'Orchestration tools are disabled inside a subagent (ORCHESTRATION_DEPTH >= 1).',
+            ),
+          );
+          return;
+        }
+
+        if (typeof toolName !== 'string' || !toolName) {
+          sendError(id, -32602, 'Invalid params: tool name is required.');
+          return;
+        }
+
+        try {
+          if (toolName === 'agent_start') {
+            const started = await manager.start(args);
+            sendResult(id, okToolResult(started));
+            return;
+          }
+          if (toolName === 'agent_wait') {
+            const waited = await manager.wait({
+              ids: args.ids,
+              mode: args.mode,
+              timeout_sec: args.timeout_sec,
+              signal: controller.signal,
+            });
+            sendResult(id, okToolResult(waited));
+            return;
+          }
+          if (toolName === 'agent_message') {
+            const res = await manager.message({
+              id: args.id,
+              message: args.message,
+            });
+            sendResult(id, okToolResult(res));
+            return;
+          }
+          if (toolName === 'agent_list') {
+            sendResult(id, okToolResult(manager.list()));
+            return;
+          }
+          if (toolName === 'agent_stop') {
+            const res = await manager.stop(args.id);
+            sendResult(id, okToolResult(res));
+            return;
+          }
+
+          sendError(id, -32602, `Unknown tool: ${toolName}`);
+          return;
+        } catch (err) {
+          sendResult(id, errorToolResult(err instanceof Error ? err.message : String(err)));
+          return;
+        }
+      }
+
+      // Optional standard MCP list endpoints return empty cleanly if queried
+      if (method === 'resources/list') {
+        sendResult(id, { resources: [] });
+        return;
+      }
+      if (method === 'prompts/list') {
+        sendResult(id, { prompts: [] });
+        return;
+      }
+
+      sendError(id, -32601, `Method not found: ${method}`);
+    } catch (err) {
+      sendError(id, -32603, err instanceof Error ? err.message : String(err));
+    } finally {
+      inFlightRequests.delete(id);
+    }
+  }
+
+  let buffer = '';
+
+  const onData = (chunk) => {
+    buffer += chunk.toString('utf8');
+    let nl;
+    while ((nl = buffer.indexOf('\n')) >= 0) {
+      const line = buffer.slice(0, nl).replace(/\r$/, '').trim();
+      buffer = buffer.slice(nl + 1);
+      if (!line) continue;
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        sendError(null, -32700, 'Parse error');
+        continue;
+      }
+      if (!msg || typeof msg !== 'object' || typeof msg.method !== 'string') {
+        if (msg && msg.id !== undefined) {
+          sendError(msg.id, -32600, 'Invalid Request');
+        }
+        continue;
+      }
+      void handleRequest(msg);
+    }
+  };
+
+  let shutdownPromise = null;
+  const shutdown = () => {
+    if (shutdownPromise) return shutdownPromise;
+    closed = true;
+    for (const ctrl of inFlightRequests.values()) ctrl.abort();
+    inFlightRequests.clear();
+    input.off?.('data', onData);
+    shutdownPromise = manager.stopAll();
+    return shutdownPromise;
+  };
+
+  const start = () => {
+    output.on?.('error', () => {});
+    input.on('data', onData);
+    input.on('end', () => {
+      void shutdown();
+    });
+    input.on('close', () => {
+      void shutdown();
+    });
+  };
+
+  return {
+    manager,
+    recursionBlocked,
+    start,
+    shutdown,
+  };
+}
+
+const isMain =
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+
+if (isMain) {
+  const server = createMcpServer();
+  server.start();
+
+  const handleSignal = () => {
+    void server.shutdown().finally(() => {
+      process.exit(0);
+    });
+  };
+  process.on('SIGINT', handleSignal);
+  process.on('SIGTERM', handleSignal);
+}

@@ -1,0 +1,237 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { describe, it } from 'node:test';
+import {
+  MANAGED_END,
+  MANAGED_START,
+  applyOrchestrators,
+  loadScheme,
+  saveScheme,
+} from '../core/index.mjs';
+
+describe('applyOrchestrators edits only its keys and managed block', () => {
+  it('updates only model in Claude settings.json, preserving other keys, and skips writing when unchanged', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-apply-claude-'));
+    try {
+      const claudeDir = path.join(dir, '.claude');
+      await fs.mkdir(claudeDir, { recursive: true });
+      const settingsPath = path.join(claudeDir, 'settings.json');
+      const original = JSON.stringify(
+        {
+          env: { CODEX_SUBAGENTS_SANDBOX: 'full-access' },
+          permissions: { allow: ['Read'] },
+          model: 'claude-sonnet-5-5',
+        },
+        null,
+        2,
+      ) + '\n';
+      await fs.writeFile(settingsPath, original, 'utf8');
+
+      const scheme = {
+        version: 2,
+        sources: [{ id: 'anthropic', kind: 'subscription', vendor: 'anthropic', name: 'Claude' }],
+        orchestrators: [
+          {
+            id: 'claude',
+            agent: 'claude-code',
+            source: 'anthropic',
+            models: [
+              { model: 'claude-fable-5-2', off: true },
+              { model: 'claude-opus-5-5' },
+              { model: 'claude-sonnet-5-5' },
+            ],
+          },
+        ],
+      };
+
+      const res1 = await applyOrchestrators(scheme, { home: dir, env: { USERPROFILE: dir }, userEnv: {} });
+      assert.equal(res1.changed.length, 1);
+      assert.deepEqual(res1.changed[0].changes, ['model=claude-opus-5-5']);
+
+      const updated = JSON.parse(await fs.readFile(settingsPath, 'utf8'));
+      assert.equal(updated.model, 'claude-opus-5-5');
+      assert.deepEqual(updated.env, { CODEX_SUBAGENTS_SANDBOX: 'full-access' });
+      assert.deepEqual(updated.permissions, { allow: ['Read'] });
+
+      // Second run with same model skips writing
+      const beforeMtime = (await fs.stat(settingsPath)).mtimeMs;
+      await new Promise((r) => setTimeout(r, 20));
+      const res2 = await applyOrchestrators(scheme, { home: dir, env: { USERPROFILE: dir }, userEnv: {} });
+      assert.equal(res2.changed.length, 0);
+      assert.equal((await fs.stat(settingsPath)).mtimeMs, beforeMtime);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('updates top-level Codex keys and manages the MCP block without touching other tables or servers', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-apply-codex-'));
+    try {
+      const codexHome = path.join(dir, '.codex');
+      await fs.mkdir(codexHome, { recursive: true });
+      const configPath = path.join(codexHome, 'config.toml');
+
+      const initialToml = [
+        '# Top comment',
+        'model = "gpt-6.1-terra"',
+        'model_reasoning_effort = "low"',
+        'approval_policy = "never"',
+        '',
+        '[agents]',
+        'model = "do-not-touch-nested"',
+        '',
+        '[mcp_servers.other]',
+        'command = "node"',
+        'args = ["other.mjs"]',
+        '',
+      ].join('\n');
+      await fs.writeFile(configPath, initialToml, 'utf8');
+
+      const ctx = {
+        home: dir,
+        env: { USERPROFILE: dir },
+        userEnv: {},
+        nodePath: 'C:\\Program Files\\nodejs\\node.exe',
+        launcherDir: 'D:\\Examples\\AgentProfiles\\launcher',
+      };
+
+      const schemeOn = {
+        version: 2,
+        sources: [
+          { id: 'openai-own', kind: 'subscription', vendor: 'openai', name: 'Codex', home: codexHome },
+          { id: 'anthropic', kind: 'subscription', vendor: 'anthropic', name: 'Claude' },
+        ],
+        orchestrators: [
+          {
+            id: 'codex',
+            agent: 'codex',
+            source: 'openai-own',
+            models: [{ model: 'gpt-6.2-astra', effort: 'high' }],
+            off: false,
+          },
+        ],
+      };
+
+      // Save through saveScheme to verify saveScheme invokes applyOrchestrators
+      const saved = await saveScheme(schemeOn, 'none', ctx);
+      assert.equal(saved.status, 200);
+      assert.equal(saved.applied.changed.length, 1);
+
+      const afterOn = await fs.readFile(configPath, 'utf8');
+      assert.ok(afterOn.includes('model = "gpt-6.2-astra"'));
+      assert.ok(afterOn.includes('model_reasoning_effort = "high"'));
+      assert.ok(afterOn.includes('approval_policy = "never"'));
+      assert.ok(afterOn.includes('model = "do-not-touch-nested"'));
+      assert.ok(afterOn.includes('[mcp_servers.other]'));
+      assert.ok(afterOn.includes(MANAGED_START));
+      assert.ok(afterOn.includes('[mcp_servers.orchestration]'));
+      assert.ok(afterOn.includes('startup_timeout_sec = 20'));
+      assert.ok(afterOn.includes('tool_timeout_sec = 3600'));
+      assert.ok(afterOn.includes('mcp.mjs'));
+      assert.ok(afterOn.includes(MANAGED_END));
+
+      // Turning Codex orchestrator off removes ONLY the managed block
+      const schemeOff = structuredClone(schemeOn);
+      schemeOff.orchestrators[0].off = true;
+      const savedOff = await saveScheme(schemeOff, saved.etag, ctx);
+      assert.equal(savedOff.status, 200);
+
+      const afterOff = await fs.readFile(configPath, 'utf8');
+      assert.ok(!afterOff.includes(MANAGED_START));
+      assert.ok(!afterOff.includes('[mcp_servers.orchestration]'));
+      assert.ok(!afterOff.includes(MANAGED_END));
+      assert.ok(afterOff.includes('[mcp_servers.other]'));
+      assert.ok(afterOff.includes('model = "do-not-touch-nested"'));
+      assert.ok(afterOff.includes('approval_policy = "never"'));
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('inserts top-level Codex keys when missing and updates managed block in-place without disturbing trailing tables', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-apply-insert-'));
+    try {
+      const codexHome = path.join(dir, '.codex');
+      await fs.mkdir(codexHome, { recursive: true });
+      const configPath = path.join(codexHome, 'config.toml');
+      await fs.writeFile(
+        configPath,
+        [
+          '[agents]',
+          'max_concurrent_threads_per_session = 8',
+          '',
+          MANAGED_START,
+          '[mcp_servers.orchestration]',
+          'command = "old-node"',
+          MANAGED_END,
+          '',
+          '[tui]',
+          'theme = "dark"',
+          '',
+        ].join('\n'),
+        'utf8',
+      );
+
+      const scheme = {
+        version: 2,
+        sources: [{ id: 'openai-own', kind: 'subscription', vendor: 'openai', name: 'Codex', home: codexHome }],
+        orchestrators: [
+          { id: 'codex', agent: 'codex', source: 'openai-own', models: [{ model: 'gpt-6.2-sol', effort: 'xhigh' }], off: false },
+        ],
+      };
+
+      const ctx = {
+        home: dir,
+        env: { USERPROFILE: dir },
+        userEnv: {},
+        nodePath: 'C:\\node\\node.exe',
+        launcherDir: 'D:\\launcher',
+      };
+
+      const res1 = await applyOrchestrators(scheme, ctx);
+      assert.equal(res1.changed.length, 1);
+
+      const text = await fs.readFile(configPath, 'utf8');
+      assert.ok(text.startsWith('model = "gpt-6.2-sol"\nmodel_reasoning_effort = "xhigh"\n[agents]'));
+      assert.ok(text.includes('command = "C:\\\\node\\\\node.exe"'));
+      assert.ok(text.includes('[tui]\ntheme = "dark"'));
+
+      // Re-applying same scheme skips writing
+      const res2 = await applyOrchestrators(scheme, ctx);
+      assert.equal(res2.changed.length, 0);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('saveScheme applies only orchestrator changes', () => {
+  it('saving the seed leaves Claude settings alone, changing the main model writes it', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-apply-diff-'));
+    try {
+      const ctx = { home: dir, env: { USERPROFILE: dir }, userEnv: {} };
+      const settingsPath = path.join(dir, '.claude', 'settings.json');
+      await fs.mkdir(path.dirname(settingsPath), { recursive: true });
+      await fs.writeFile(settingsPath, '{\n  "theme": "dark"\n}\n');
+
+      const seeded = await loadScheme(ctx);
+      const first = await saveScheme(seeded.scheme, seeded.etag, ctx);
+      assert.equal(first.status, 200);
+      assert.deepEqual(first.applied.changed, []);
+      assert.equal(JSON.parse(await fs.readFile(settingsPath, 'utf8')).model, undefined);
+
+      const changed = structuredClone(first.scheme);
+      const claude = changed.orchestrators.find((o) => o.agent === 'claude-code');
+      claude.models = [{ model: 'claude-opus-5-5' }, ...claude.models.filter((m) => m.model !== 'claude-opus-5-5')];
+      const second = await saveScheme(changed, first.etag, ctx);
+      assert.equal(second.status, 200);
+      const settings = JSON.parse(await fs.readFile(settingsPath, 'utf8'));
+      assert.equal(settings.model, 'claude-opus-5-5');
+      assert.equal(settings.theme, 'dark');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
