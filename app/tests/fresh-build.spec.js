@@ -1,0 +1,44 @@
+import { test, expect } from '@playwright/test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import freshBuild from '../electron/fresh-build.cjs';
+
+function project() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orch-build-'));
+  fs.mkdirSync(path.join(root, 'src', 'nodes'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'src', 'nodes', 'Node.jsx'), 'export {}');
+  fs.writeFileSync(path.join(root, 'index.html'), '<html></html>');
+  return root;
+}
+
+function setTime(file, seconds) {
+  fs.utimesSync(file, seconds, seconds);
+}
+
+function built(root, seconds) {
+  fs.mkdirSync(path.join(root, 'dist'), { recursive: true });
+  const index = path.join(root, 'dist', 'index.html');
+  fs.writeFileSync(index, '<html></html>');
+  setTime(index, seconds);
+}
+
+test('the interface is rebuilt only when it is missing or older than its sources', () => {
+  const root = project();
+  try {
+    for (const file of ['src', 'src/nodes', 'src/nodes/Node.jsx', 'index.html']) setTime(path.join(root, file), 1000);
+    expect(freshBuild.needsBuild(root)).toBe(true);
+
+    built(root, 2000);
+    expect(freshBuild.needsBuild(root)).toBe(false);
+
+    setTime(path.join(root, 'src', 'nodes', 'Node.jsx'), 3000);
+    expect(freshBuild.needsBuild(root)).toBe(true);
+
+    built(root, 4000);
+    setTime(path.join(root, 'src', 'nodes'), 5000);
+    expect(freshBuild.needsBuild(root)).toBe(true);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

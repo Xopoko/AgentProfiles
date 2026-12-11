@@ -1,8 +1,9 @@
-const { app, BrowserWindow, ipcMain, Menu, session, nativeTheme } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Menu, session, nativeTheme } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
 const { pathToFileURL } = require('node:url');
+const freshBuild = require('./fresh-build.cjs');
 
 app.setName('Оркестрация');
 if (process.env.ORCHESTRATION_TEST_DATA) app.setPath('userData', process.env.ORCHESTRATION_TEST_DATA);
@@ -258,11 +259,32 @@ function createWindow() {
     }
   });
 
+  loadUi();
+}
+
+async function loadUi() {
   if (devUrl) {
     win.loadURL(devUrl);
-  } else {
-    win.loadFile(uiFile);
+    return;
   }
+  if (freshBuild.needsBuild(root)) {
+    try {
+      await freshBuild.build(root);
+    } catch (err) {
+      const hasOld = fs.existsSync(uiFile);
+      await dialog.showMessageBox({
+        type: hasOld ? 'warning' : 'error',
+        title: 'Оркестрация',
+        message: hasOld ? 'Не удалось собрать свежую версию, открываю прошлую.' : 'Не удалось собрать окно.',
+        detail: String(err?.message || err).slice(-1500),
+      });
+      if (!hasOld) {
+        app.quit();
+        return;
+      }
+    }
+  }
+  if (win && !win.isDestroyed()) win.loadFile(uiFile);
 }
 
 app.on('second-instance', () => {
