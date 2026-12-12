@@ -2,6 +2,7 @@ import { test, expect } from '@playwright/test';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { addBinding, buildProfiles } from '../src/domain/selection.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const fixture = JSON.parse(fs.readFileSync(path.join(here, 'fixture.json'), 'utf8'));
@@ -483,4 +484,150 @@ test('preparing notes and tags in the catalog leaves the active rules intact', a
   const saved = await page.evaluate(() => window.__savedCalls.at(-1).scheme);
   expect(saved.rules.selection).toBeUndefined();
   expect(saved.subagents).toEqual(fixture.scheme.subagents);
+});
+
+test('serializes overlapping saves using the version returned by the first write', async ({ page }) => {
+  await installFakeApi(page);
+  await page.goto('/');
+  await page.getByTestId('open-selection').click();
+  await page.evaluate(() => {
+    const save = window.api.scheme.save;
+    const wait = new Promise((resolve) => { window.finishFirst = resolve; });
+    window.api.scheme.save = async (...args) => {
+      const result = await save(...args);
+      if (window.__savedCalls.length === 1) await wait;
+      return result;
+    };
+  });
+  await page.getByRole('radio', { name: 'Ведущий агент' }).check();
+  await expect.poll(() => page.evaluate(() => window.__savedCalls.length)).toBe(1);
+  await page.getByRole('radio', { name: 'По порядку' }).check();
+  // Let the second debounce expire while the first write is still waiting for its reply.
+  await page.waitForTimeout(500);
+  await page.evaluate(() => window.finishFirst());
+  await expect.poll(() => page.evaluate(() => window.__savedCalls.map((item) => item.etag))).toEqual(['etag-1', 'etag-2']);
+  expect(await page.evaluate(() => window.__savedCalls.at(-1).scheme.rules.selection.mode)).toBe('priority');
+});
+
+test('closing an inactive window commits a focused note before it exits', async ({ page }) => {
+  await installFakeApi(page);
+  await page.goto('/');
+  await page.getByRole('tab', { name: 'Модели' }).click();
+  await page.getByTestId('model-strong').fill('Работа со схемами');
+  const prevented = await page.evaluate(() => {
+    window.close = () => { window.savedAtClose = window.__savedCalls.at(-1)?.scheme; };
+    return !window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+  });
+  expect(prevented).toBe(true);
+  await expect.poll(() => page.evaluate(() => window.savedAtClose?.rules.savedSelection.models[0]))
+    .toMatchObject({ strong: 'Работа со схемами' });
+});
+
+test('pausing and restoring a model preserves the individually disabled account', async ({ page }) => {
+  const data = structuredClone(fixture);
+  data.scheme.subagents.levels[0].executors[1].off = true;
+  await installFakeApi(page, data);
+  await page.goto('/');
+  await page.getByRole('tab', { name: 'Модели' }).click();
+  await page.getByTestId('model-on-scheme').click();
+  await expect(page.getByTestId('model-on-scheme')).toHaveAttribute('aria-checked', 'false');
+  await page.getByTestId('model-on-scheme').click();
+  await expect.poll(() => page.evaluate(() => window.__savedCalls.at(-1)?.scheme.subagents.levels[0].executors))
+    .toEqual(data.scheme.subagents.levels[0].executors);
+});
+
+test('a minimal v2 scheme can be opened and edited without any sources', async ({ page }) => {
+  await installFakeApi(page, { ...fixture, scheme: { version: 2 }, status: { running: [] } });
+  await page.goto('/');
+  await expect(page.getByTestId('selection-panel')).toBeVisible();
+  await page.getByRole('radio', { name: 'По порядку' }).check();
+  await expect.poll(() => page.evaluate(() => window.__savedCalls.at(-1)?.scheme.rules.selection.mode)).toBe('priority');
+});
+
+test('navigates from the only running task to a completed task in the full list', async ({ page }) => {
+  const data = structuredClone(fixture);
+  data.status.running = data.status.running.slice(0, 1);
+  data.history.recentRuns = [{ id: 'previous', task: 'Предыдущая задача', status: 'completed' }];
+  await installFakeApi(page, data);
+  await page.goto('/');
+  await page.getByRole('tab', { name: 'Запуски' }).click();
+  await page.getByRole('button', { name: 'Следующий запуск' }).click();
+  await expect(page.getByTestId('run-inspector')).toContainText('Предыдущая задача');
+});
+
+test('model balances reflect the relevant quota group and the measured reserve', async ({ page }) => {
+  const data = structuredClone(fixture);
+  const reset = Date.now() + 3600000;
+  const resetsAt = new Date(reset).toISOString();
+  const gemini = { name: 'week', usedPercent: 79.9, resetsAt };
+  const claude = { name: 'week', group: 'Claude and GPT models', usedPercent: 100, resetsAt };
+  data.scheme.sources.find((source) => source.id === 'google').reservePercent = 20;
+  data.status.sources.google = {
+    ok: true, windows: [gemini, claude],
+    reserve: { percent: 20, remaining: 0, blocked: true, reason: 'exhausted', resetsAt: reset },
+    quotaGroups: {
+      gemini: { windows: [gemini], reserve: { percent: 20, remaining: 20.1, blocked: false } },
+      'claude-gpt': { windows: [claude], reserve: { percent: 20, remaining: 0, blocked: true, reason: 'exhausted', resetsAt: reset } },
+    },
+  };
+  data.status.sources.github = {
+    ok: false, windows: [],
+    reserve: { percent: 0, remaining: 0, blocked: true, reason: 'exhausted', resetsAt: reset },
+  };
+  data.status.sources['openai-own'] = {
+    ok: true, windows: [{ name: 'week', usedPercent: null, hasQuota: false, resetsAt }],
+  };
+  await installFakeApi(page, data);
+  await page.goto('/');
+  await expect(page.getByTestId('profile-gemini-4-neon-high').locator('.ap-balance')).toHaveText('20%');
+  await page.getByRole('tab', { name: 'Источники' }).click();
+  await expect(page.getByTestId('source-row-google')).toContainText('Не все группы доступны');
+  await expect(page.getByTestId('source-row-openai-own')).toContainText('Нет данных');
+  await page.getByTestId('source-row-github').click();
+  await expect(page.getByTestId('source-row-github')).toContainText('Исчерпан');
+  await expect(page.getByRole('complementary', { name: 'Настройки источника' })).not.toContainText('Нет свежих данных');
+});
+
+test('a late response for 7 days cannot replace the selected 30-day statistics', async ({ page }) => {
+  await installFakeApi(page);
+  await page.goto('/');
+  await page.getByTestId('profile-graph').waitFor();
+  await page.evaluate(() => {
+    window.api.history = async (days) => {
+      if (days === 7) await new Promise(resolve => { window.releaseWeek = resolve; });
+      return { total: days * 2 };
+    };
+  });
+  await page.getByRole('tab', { name: 'Статистика' }).click();
+  await page.waitForFunction(() => Boolean(window.releaseWeek));
+  await page.getByRole('radio', { name: '30 дней' }).click();
+  const total = page.getByTestId('stats-view').locator('.kpi-value').first();
+  await expect(total).toHaveText('60');
+  await page.evaluate(() => {
+    window.releaseWeek();
+    return new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+  });
+  await expect(total).toHaveText('60');
+});
+
+test('highlights exactly one binding when two executors use the same account', async ({ page }) => {
+  const data = structuredClone(fixture);
+  const executors = data.scheme.subagents.levels[0].executors;
+  executors.push({ ...executors[0], id: 'alternate', tasks: 'read-only' });
+  data.status.running[0].source = executors[0].source;
+  await installFakeApi(page, data);
+  await page.goto('/');
+  const rows = page.getByTestId('profile-gpt-6.2-sol').locator('.pg-account');
+  await expect(rows.first()).toHaveClass(/actual/);
+  await expect(rows.last()).not.toHaveClass(/actual/);
+});
+
+test('adding a third account keeps the first two in order across levels', () => {
+  const scheme = structuredClone(fixture.scheme);
+  const model = 'gpt-6.2-sol';
+  const levels = scheme.subagents.levels;
+  levels[1].executors.push(levels[0].executors.pop());
+  addBinding(scheme, model, 'codex', 'openai-own', 'all');
+  const accounts = buildProfiles(scheme).find((p) => p.model === model).executors.map((ex) => ex.source);
+  expect(accounts).toEqual(['openai-second', 'openai-main', 'openai-own']);
 });

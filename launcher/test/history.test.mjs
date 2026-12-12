@@ -205,6 +205,41 @@ describe('history aggregation over sample reports', () => {
       await fs.rm(dir, { recursive: true, force: true });
     }
   });
+
+  it('counts refusal before assignment and structured fallback without misattributing a run', async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-hist-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const reports = path.join(dir, '.claude', 'codex-subagents', 'reports');
+    await fs.mkdir(reports, { recursive: true });
+
+    const routingOptions = ['- Started: 2026-12-11T11:00:00.000Z',
+      '- Updated: 2026-12-11T11:00:30.000Z', '- Orchestrator: claude'];
+    const failed = { kind: 'failed', at: events[0].at, reason: 'no-available-executor' };
+    const fallback = { ...events[0], kind: 'fallback' };
+    await Promise.all([
+      fs.writeFile(path.join(reports, 'pending.md'), [
+        '# Routing subagent pending', '- Task: No eligible executor', '- Status: failed',
+        ...routingOptions, `- Routing: ${JSON.stringify({ selection, events: [events[0], failed] })}`,
+        '', '## Task', '- Executor: belongs to the task text',
+      ].join('\n')),
+      fs.writeFile(path.join(reports, 'assigned.md'), [
+        '# Codex subagent assigned', '- Task: Try Main', '- Status: completed',
+        ...routingOptions, '- Harness: codex', '- Model: gpt-6.1-terra', '- Executor: codex-main',
+        `- Routing: ${JSON.stringify({ selection, events: [fallback, events[1]] })}`,
+      ].join('\n')),
+    ]);
+
+    const stats = await history({ days: null }, { home: dir, env: { USERPROFILE: dir } });
+    const unassigned = stats.recentRuns.find((run) => run.id === 'pending');
+    assert.deepEqual([unassigned.agent, unassigned.executor, unassigned.model], [null, null, null]);
+    assert.equal(unassigned.events.at(-1).reason, 'no-available-executor');
+    assert.equal(stats.byStatus.failed, 1);
+    assert.equal(stats.byAgent.codex.total, 1);
+    assert.deepEqual(Object.keys(stats.byExecutor), ['codex-main']);
+    assert.deepEqual(stats.fallbacks, { total: 1, byReason: { 'source-exhausted': 1 } });
+    assert.equal(stats.byDay[0].fallbacks, 1);
+    assert.equal(stats.byExecutor['codex-main'].fallbacks, 1);
+  });
 });
 
 describe('routing metadata for unfinished reports', () => {

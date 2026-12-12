@@ -910,6 +910,7 @@ check('a read-only Gemini fallback uses the sandbox, denies writes and keeps the
   const { argv } = f.calls[0]!
   expect(option(argv, '--model')).toBe('gemini-4-neon-high')
   expect(argv).toContain('--sandbox')
+  expect(option(argv, '--mode')).toBe('plan')
   expect(argv).not.toContain('--dangerously-skip-permissions')
   expect(JSON.parse(option(argv, '--settings') ?? '').permissions.deny).toContain('write_file(*)')
   expect(geminiPrompt(f.calls[0]!)).toContain('This is a read-only task')
@@ -927,7 +928,7 @@ check('a zero-percent Gemini window persists its reset and skips to subscription
   expect(f.calls[0]!.argv).toContain('--allow-all')
   expect(f.calls[0]!.argv).toContain('--no-custom-instructions')
   expect(f.calls[0]!.argv).toContain('--disable-builtin-mcps')
-  expect(JSON.parse(f.files.get(statePath)!).sources.google.exhaustedUntil).toBe(until)
+  expect(JSON.parse(f.files.get(statePath)!).models['antigravity:gemini'].exhaustedUntil).toBe(until)
   expect(await rowLabel($, 'call-1', 'desktop')).toBe('Copilot · auto · full access')
 })
 
@@ -949,7 +950,7 @@ check('the configured Copilot model falls back to Strata after a premium request
   expect(f.calls.slice(1).map(call => option(call.argv, '--deny-tool'))).toEqual(['write', 'write'])
   expect(option(f.calls[2]!.argv, '-p')).toContain('This is a read-only task')
   const state = JSON.parse(f.files.get(statePath)!)
-  expect(state.sources.google.exhaustedUntil).toBe(geminiReset)
+  expect(state.models['antigravity:gemini'].exhaustedUntil).toBe(geminiReset)
   expect(state.sources.github.exhaustedUntil).toBe(copilotReset)
   expect(f.report()).toContain('- Harness: local\n- Copilot session: ')
   expect(await rowLabel($, 'call-1', 'desktop')).toBe('Local · strata/qwen4 · read-only')
@@ -2529,6 +2530,9 @@ check('any agent on level 1 runs before Codex on level 2, including copilot/stra
   await f.step(0, 'agy-third')
   expect(f.calls[1]!.argv[0]).toBe('agy')
   expect(option(f.calls[1]!.argv, '--model')).toBe('claude-sonnet-5-5-medium')
+  expect(f.calls[1]!.argv).toContain('--sandbox')
+  expect(f.calls[1]!.argv).not.toContain('--dangerously-skip-permissions')
+  expect(f.report('agy-third')).toContain('- Sandbox: workspace-write')
   expect(f.report('agy-third')).toContain('- Executor: agy-claude\n- Source: google\n- Level: 3\n')
 })
 
@@ -2578,6 +2582,17 @@ check('named model routes to its offering executor and substitutes after the fir
   await f.step(0, 'named-3')
   expect(f.calls[2]!.argv[0]).toBe('agy')
   expect(option(f.calls[2]!.argv, '--model')).toBe('gemini-4-neon-high')
+  expect(option(f.calls[2]!.argv, '--mode')).toBe('accept-edits')
+
+  f.put(usagePath(f), JSON.stringify({ sources: {
+    'openai-main': { exhaustedUntil: until }, 'openai-second': { exhaustedUntil: until },
+    google: { exhaustedUntil: until },
+  }, models: {} }))
+  await f.spawn({ prompt: '[model: gpt-6.1-terra] next' }, 'named-4')
+  await f.step(0, 'named-4')
+  expect(f.calls[3]!.argv).toContain('--sandbox')
+  expect(f.calls[3]!.argv).not.toContain('--allow-all')
+  expect(f.report('named-4')).toContain('- Sandbox: workspace-write')
 })
 
 check('tasks filter selects writers vs read-only executors and unsupported opencode logs one debug event without toast', async (_, f) => {
@@ -2812,14 +2827,17 @@ check('rules section in prompt.compose includes syntax, guide and only models of
 
 function preferenceScheme(f: Fixture, mode = 'lead') {
   const { main, second } = testAccounts(f)
+  const sources: {
+    id: string; kind: string; vendor: string; name: string; home?: string; url?: string; reservePercent?: number
+  }[] = [
+    { id: 'openai-second', kind: 'subscription', vendor: 'openai', name: 'Second', home: second, reservePercent: 0 },
+    { id: 'openai-main', kind: 'subscription', vendor: 'openai', name: 'Main', home: main, reservePercent: 0 },
+    { id: 'anthropic', kind: 'subscription', vendor: 'anthropic', name: 'Claude' },
+    { id: 'strata', kind: 'local', vendor: 'strata', name: 'Strata', url: 'http://127.0.0.1:8081' },
+  ]
   return {
     version: 2,
-    sources: [
-      { id: 'openai-second', kind: 'subscription', vendor: 'openai', name: 'Second', home: second, reservePercent: 0 },
-      { id: 'openai-main', kind: 'subscription', vendor: 'openai', name: 'Main', home: main, reservePercent: 0 },
-      { id: 'anthropic', kind: 'subscription', vendor: 'anthropic', name: 'Claude' },
-      { id: 'strata', kind: 'local', vendor: 'strata', name: 'Strata', url: 'http://127.0.0.1:8081' },
-    ],
+    sources,
     orchestrators: [{ id: 'claude', agent: 'claude-code', source: 'anthropic', off: false, models: [{ model: 'claude-opus-5-5' }] }],
     subagents: { levels: [
       { id: 'l1', executors: [
@@ -2862,6 +2880,42 @@ check('lead matching uses free tags and notes but account failover keeps the cho
   ])
 })
 
+check('an explicit model uses the configured accounts before other compatible executors', async (_, f) => {
+  const scheme = preferenceScheme(f)
+  Object.assign(scheme.subagents.levels[0]!.executors[0]!, { model: 'gpt-6.1-terra', models: ['gpt-6.3-astra'] })
+  f.put(schemePath(f), JSON.stringify(scheme))
+  await f.start()
+  await f.spawn({ prompt: '[model: gpt-6.3-astra] fix filter' })
+  await f.step()
+  expect(f.calls[0]?.env?.CODEX_HOME).toBe(scheme.sources[1]?.home)
+  expect(option(f.calls[0]!.argv, '-m')).toBe('gpt-6.3-astra')
+})
+
+check('a full Codex reading after its reset date does not block the preferred account', async (_, f) => {
+  const scheme = preferenceScheme(f)
+  f.put(schemePath(f), JSON.stringify(scheme))
+  f.rpcHandler = home => ({
+    rateLimits: { primary: { usedPercent: home.endsWith('/second') ? 100 : 30, resetsAt: Math.floor(Date.now() / 1000) - 60 } },
+  })
+  await f.start()
+  await f.spawn({ prompt: '[route-model: gpt-6.3-astra] fix filter' })
+  await f.step()
+  expect(f.calls[0]?.env?.CODEX_HOME).toBe(scheme.sources[0]?.home)
+  expect(f.files.has(usagePath(f))).toBe(false)
+})
+
+check('routing history preserves the full text of matching tags', async (_, f) => {
+  const scheme = preferenceScheme(f)
+  const tag = 'проверка поведения при обрыве соединения и повторной попытке'
+  expect(tag.length).toBeGreaterThan(48)
+  scheme.rules.selection.models[1]!.tags.push(tag)
+  f.put(schemePath(f), JSON.stringify(scheme))
+  await f.start()
+  await f.spawn({ prompt: '[route-model: gpt-6.3-astra] [route-tags: ' + tag + '] fix filter' })
+  await f.step()
+  expect(routingFrom(f.report()).selection.tags).toEqual([tag])
+})
+
 check('an explicit model stays strict and read-only routing excludes writer-only choices', async (_, f) => {
   f.put(schemePath(f), JSON.stringify(preferenceScheme(f)))
   await f.start()
@@ -2875,6 +2929,43 @@ check('an explicit model stays strict and read-only routing excludes writer-only
   await f.step(0, 'automatic')
   expect(option(f.calls[0]!.argv, '-m')).toBe('gpt-6.3-astra')
   expect(f.calls[0]!.argv).toContain('sandbox_mode="read-only"')
+})
+
+check('Antigravity checks the reserve and records exhaustion for each model pool separately', async (_, f) => {
+  const scheme = preferenceScheme(f, 'priority')
+  scheme.sources.push({ id: 'google', kind: 'subscription', vendor: 'google', name: 'Google AI', reservePercent: 20 })
+  const gemini = 'gemini-4-neon-high'
+  const other = 'claude-sonnet-5-5'
+  scheme.subagents.levels[0]!.executors.unshift(
+    { id: 'agy-gemini', agent: 'antigravity', source: 'google', model: gemini, tasks: 'all' },
+    { id: 'agy-claude', agent: 'antigravity', source: 'google', model: other, tasks: 'all' },
+  )
+  scheme.rules.selection.models.unshift({ model: gemini, tags: [] }, { model: other, tags: [] })
+  f.put(schemePath(f), JSON.stringify(scheme))
+  const checkedAt = Date.now()
+  const resetsAt = checkedAt + 3_600_000
+  const windows = [{ remaining: 60, resetsAt }, { remaining: 0, resetsAt, group: 'Claude and GPT models' }]
+  const saveReserve = () => f.put(schemePath(f).replace(/scheme\.json$/, 'reserve.json'), JSON.stringify({
+    version: 1, selection: true, sources: { google: {
+      identity: 'subscription:google', identityKnown: true, checkedAt, windows,
+    } },
+  }))
+  saveReserve()
+  await f.start()
+  await f.spawn({}, 'gemini-under-reserve')
+  await f.step(0, 'gemini-under-reserve')
+  expect(option(f.calls[0]!.argv, '--model')).toBe(gemini)
+
+  // A subsequent Gemini quota error must not also exhaust the Claude/GPT pool.
+  windows[1]!.remaining = 60
+  saveReserve()
+  f.geminiUsage = 'Gemini Models\tWeekly Limit Remaining\t0%\t' + new Date(resetsAt).toISOString()
+  await f.spawn({}, 'other-pool')
+  await f.step(0, 'other-pool')
+  expect(option(f.calls[1]!.argv, '--model')).toBe(other)
+  expect(JSON.parse(f.files.get(usagePath(f))!)).toEqual({
+    sources: {}, models: { 'antigravity:gemini': { exhaustedUntil: resetsAt } },
+  })
 })
 
 check('a personal reserve skips a Codex account and does not mark its limit spent', async (_, f) => {
@@ -3033,6 +3124,20 @@ check('automatic routing skips Strata when it cannot start, while an explicit re
   expect(f.report('explicit-local')).toContain('Strata failed to start')
 })
 
+check('a Strata executor checks health at the configured base when its URL includes v1', async (_, f) => {
+  const scheme = preferenceScheme(f, 'priority')
+  scheme.sources[3]!.url = 'http://localhost:8081/strata/v1/'
+  scheme.subagents.levels[0]!.executors.unshift({ id: 'strata-worker', agent: 'copilot', source: 'strata', model: 'strata/qwen4', tasks: 'all' })
+  scheme.rules.selection.models.unshift({ model: 'strata/qwen4', tags: [] })
+  f.put(schemePath(f), JSON.stringify(scheme))
+  f.put(f.root + '/.copilot/providers.json', providersJson(qwen))
+  f.strataBase = 'http://127.0.0.1:8081/strata'
+  await f.start()
+  await f.spawn()
+  await f.step()
+  expect(f.calls[0]?.argv[0]).toBe('fake-copilot')
+})
+
 check('local selection sends the task over loopback and falls back on invalid IDs', async (_, f) => {
   const scheme = preferenceScheme(f, 'local')
   f.put(schemePath(f), JSON.stringify(scheme))
@@ -3065,6 +3170,22 @@ check('local selection sends the task over loopback and falls back on invalid ID
   await f.step(0, 'local-non-loopback')
   expect(f.classifierRequests).toHaveLength(3)
   expect(option(f.calls[2]!.argv, '-m')).toBe('gpt-6.3-astra')
+})
+
+check('long task descriptions keep the run metadata in the report header', async (_, f) => {
+  f.put(schemePath(f), JSON.stringify(preferenceScheme(f)))
+  await f.start()
+  const description = 'Длинное описание '.repeat(700)
+  for (const [id, model] of [['preview-codex', 'gpt-6.3-astra'], ['preview-claude', 'claude-opus-5-5']]) {
+    const prompt = 'Do the full task. '.repeat(70)
+    await f.spawn({ description, prompt: '[model: ' + model + '] ' + prompt }, id)
+    await f.step(0, id)
+    const report = f.report(id)
+    const prefix = new TextDecoder().decode(new TextEncoder().encode(report).slice(0, 8192))
+    expect(prefix).toContain('- Routing: ')
+    expect(prefix).toContain('- Status: completed')
+    expect(report).toContain(prompt.trimEnd())
+  }
 })
 
 check('reports record Executor, Source, Level, Orchestrator and Started, and preserve Started across updates', async (_, f) => {

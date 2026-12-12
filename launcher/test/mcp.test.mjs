@@ -3,8 +3,10 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { createMcpServer } from '../mcp.mjs';
 
 const LAUNCHER_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MCP_PATH = path.join(LAUNCHER_DIR, 'mcp.mjs');
@@ -83,6 +85,23 @@ async function writeFakeCli(dir, name, scriptBody) {
 }
 
 describe('MCP server stdio round-trip and recursion guard', () => {
+  it('preserves UTF-8 characters split across incoming chunks', async () => {
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const server = createMcpServer({ input, output, env: {} });
+    server.start();
+    try {
+      const request = Buffer.from('{"jsonrpc":"2.0","id":"тест","method":"ping"}\n');
+      const split = request.indexOf(Buffer.from('т')) + 1;
+      const response = new Promise((resolve) => output.once('data', resolve));
+      input.write(request.subarray(0, split));
+      input.write(request.subarray(split));
+      assert.deepEqual(JSON.parse(await response), { jsonrpc: '2.0', id: 'тест', result: {} });
+    } finally {
+      await server.shutdown();
+    }
+  });
+
   it('handles initialize, tools/list with filtered rules, agent_start -> agent_wait -> agent_message -> agent_stop', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-mcp-'));
     let child;

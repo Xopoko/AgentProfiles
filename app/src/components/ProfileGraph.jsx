@@ -75,6 +75,11 @@ function Wires({ signature }) {
   </svg>;
 }
 
+function matchesRun(executor, run) {
+  if (!run || (run.agent && run.agent !== executor.agent) || (run.source && run.source !== executor.source)) return false;
+  return run.executor ? run.executor === executor.id : Boolean(run.source);
+}
+
 function ModelCard({ profile, run, sources, catalog, status, nowMs, onNavigate, onTag, onEdit }) {
   const { model, tags, executors } = profile;
   const agents = [...new Set(executors.map((ex) => ex.agent))];
@@ -107,7 +112,7 @@ function ModelCard({ profile, run, sources, catalog, status, nowMs, onNavigate, 
         <div className="ap-row"><span>{allLocal ? 'Сервер' : executors.length > 1 ? 'Источники' : 'Источник'}</span><span>{!allLocal && 'Осталось'}</span></div>
         {executors.map((ex) => {
           const source = sources.get(ex.source);
-          const selected = run && (run.source ? run.source === ex.source && (!run.agent || run.agent === ex.agent) : run.executor === ex.id);
+          const selected = matchesRun(ex, run);
           const Icon = source?.kind === 'local' ? Server : UserRound;
           const sourceName = source?.name || ex.source;
           return (
@@ -115,7 +120,7 @@ function ModelCard({ profile, run, sources, catalog, status, nowMs, onNavigate, 
               title={`${agentLabel(ex.agent, catalog)} · ${sourceName}`}
               onClick={() => source ? onNavigate('sources', source.id) : onEdit('executor', ex.id)}>
               <Icon size={16} /><span>{agents.length > 1 && `${agentLabel(ex.agent, catalog)} · `}{sourceName}</span>
-              {ex.off ? <small>Выкл.</small> : <AccountBalance {...{ source, status, nowMs }} />}
+              {ex.off ? <small>Выкл.</small> : <AccountBalance {...{ source, status, nowMs, modelId: model }} />}
             </button>
           );
         })}
@@ -151,15 +156,15 @@ export function ProfileGraph(props) {
   const sources = new Map((scheme.sources || []).map((s) => [s.id, s]));
   const hosts = (scheme.orchestrators || []).filter((o) => LEADERS.has(o.agent));
   const active = profiles.filter((p) => p.enabled && p.executors.length);
-  const current = active.find((p) => p.model === run?.model) ||
-    active.find((p) => !run?.model && p.executors.some((ex) => ex.id === run?.executor));
+  const current = run && active.find((p) => (!run.model || p.model === run.model) &&
+    p.executors.some((ex) => matchesRun(ex, run)));
   const showRun = Boolean(run);
   const options = panel === 'auto' || (panel === 'run' && !run);
   const mode = run?.selection?.mode || (run ? 'legacy' : scheme.rules?.selection?.mode);
   const byTags = mode === 'lead' || mode === 'local';
   const hubLabel = byTags ? 'Автовыбор по тегам' : mode === 'explicit' ? 'Явный выбор' : mode === 'priority' ? 'По приоритету' : 'Маршрутизация';
   const hostActive = (host) => run && [host.agent, host.id].includes(run.orchestrator);
-  const signature = JSON.stringify([active.map((p) => p.model), hosts.map((o) => o.id), run?.id, run?.executor, run?.model, zoom]);
+  const signature = JSON.stringify([active.map((p) => p.model), hosts.map((o) => o.id), run?.id, run?.executor, run?.model, run?.orchestrator, current?.model, zoom]);
   const settings = () => onPanel('auto');
   const disabled = scheme.subagents?.enabled === false;
   return (

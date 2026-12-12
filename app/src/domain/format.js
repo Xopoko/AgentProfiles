@@ -133,6 +133,26 @@ export function quotaPercent(w) {
   return Math.min(99, Math.round(w.usedPercent));
 }
 
+export function modelQuota(source, reading, modelId) {
+  if (!reading || !modelId) return reading;
+  if (source?.vendor === 'google' && reading.quotaGroups) {
+    const group = /^(?:claude|gpt)/i.test(modelId) ? 'claude-gpt' : 'gemini';
+    return { ...reading, ...reading.quotaGroups[group] };
+  }
+  if (source?.vendor === 'anthropic') {
+    const model = reading.models?.[modelId.toLowerCase()] ?? reading.models?.[modelId];
+    const end = model?.exhaustedUntil;
+    if (end && new Date(end) > new Date(reading.exhaustedUntil || 0)) return { ...reading, exhaustedUntil: end };
+  }
+  return reading;
+}
+
+export function accountReserve(reading, now = Date.now()) {
+  const reserve = reading?.reserve;
+  if (!reserve?.blocked || !reserve.resetsAt || !(new Date(reserve.resetsAt).getTime() <= now)) return reserve;
+  return { ...reserve, blocked: reserve.percent > 0, reason: reserve.percent > 0 ? 'unknown' : null, resetsAt: null };
+}
+
 export function getSourceUsage(source, sourceStatus, nowMs = Date.now()) {
   const until = sourceStatus?.exhaustedUntil;
   const exhaustedUntil = until && new Date(until).getTime() > nowMs ? new Date(until).getTime() : null;

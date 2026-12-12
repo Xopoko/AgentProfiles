@@ -116,7 +116,7 @@ export function addBinding(scheme, model, agent, sourceId, tasks) {
   const levels = scheme.subagents.levels;
   const existing = levels.flatMap((l) => l.executors);
   const id = makeUniqueId([agent, sourceId, model].join('-'), existing.map((e) => e.id));
-  const destination = levels.find((l) => l.executors.some((e) => e.model === model));
+  const destination = levels.findLast((l) => l.executors.some((e) => e.model === model));
   const executor = { id, agent, source: sourceId, model };
   if (tasks !== 'all') executor.tasks = tasks;
   if (agent === 'codex') executor.clean = true;

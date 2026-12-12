@@ -197,7 +197,7 @@ let legacyAccountsPath: string | undefined
 let legacyClaudeLimitsPath: string | undefined
 let claudeUsagePath: string | undefined
 let lastClaudeUsage: string | undefined
-let claudeLimits = new Map<string, number>()
+let modelExhaustion = new Map<string, number>()
 let claudeLimitsReadAt = 0
 let localAppData: string | undefined
 let userHome: string | undefined
@@ -707,7 +707,7 @@ const sandboxOf = (isReadOnly: boolean, writeMode = routingSettings.writeMode) =
   isReadOnly || writeMode === 'read-only' ? 'read-only' : writeMode === 'full-access' ? 'full access' : 'workspace-write'
 
 const agentSandbox = (r: Routed) =>
-  r.fallback && !r.isReadOnly && !r.routing ? 'full access' : sandboxOf(r.isReadOnly, r.settings.writeMode)
+  r.fallback && !r.settings.fromScheme && !r.isReadOnly ? 'full access' : sandboxOf(r.isReadOnly, r.settings.writeMode)
 
 const WRITE_TOOLS = ['Bash', 'PowerShell', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit']
 const unquote = (s: string) => s.trim().replace(/^(['"])([\s\S]*)\1$/, '$2')
@@ -909,7 +909,7 @@ const saveReport = ($: EngineInterface, r: Routed, status: 'running' | 'complete
   const lines = [
     `# ${name} subagent ${line(r.id)}`,
     '',
-    `- Task: ${line(r.description)}`,
+    `- Task: ${clip(line(r.description), 200)}`,
     `- Agent type: ${line(r.agentType)}`,
     `- Status: ${status}`,
     `- Started: ${line(r.startedAt)}`,
@@ -1000,31 +1000,31 @@ async function refreshClaudeLimits($: EngineInterface) {
   try {
     const { data, exists } = await readUsageFile($, usagePath)
     if (!exists) return
-    claudeLimits = new Map(Object.entries(data.models).flatMap(([model, entry]) =>
+    modelExhaustion = new Map(Object.entries(data.models).flatMap(([model, entry]) =>
       entry.exhaustedUntil > now && entry.exhaustedUntil <= 8.64e15 ? [[model, entry.exhaustedUntil]] : []))
   } catch {
     // No file yet, or one being written: keep what this session knows.
   }
 }
 
-async function markClaudeLimit($: EngineInterface, model: string) {
+async function markModelExhausted($: EngineInterface, key: string, until: number) {
   const now = Date.now()
-  const key = limitKey(model)
-  const until = now + CLAUDE_LIMIT_RECHECK_MS
   const apply = (data: UsageFile) => {
     for (const [name, entry] of Object.entries(data.models)) {
       if (entry.exhaustedUntil <= now) delete data.models[name]
     }
-    data.models[key] = { exhaustedUntil: until }
+    data.models[key] = { exhaustedUntil: Math.max(until, data.models[key]?.exhaustedUntil ?? 0) }
     return true
   }
   if (!await updateUsage($, apply)) {
-    claudeLimits.set(key, until)
-    for (const [name, exp] of claudeLimits) if (exp <= now) claudeLimits.delete(name)
+    modelExhaustion.set(key, Math.max(until, modelExhaustion.get(key) ?? 0))
+    for (const [name, exp] of modelExhaustion) if (exp <= now) modelExhaustion.delete(name)
   }
 }
 
-const isClaudeSpent = (model: string) => (claudeLimits.get(limitKey(model)) ?? 0) > Date.now()
+const markClaudeLimit = ($: EngineInterface, model: string) =>
+  markModelExhausted($, limitKey(model), Date.now() + CLAUDE_LIMIT_RECHECK_MS)
+const isClaudeSpent = (model: string) => (modelExhaustion.get(limitKey(model)) ?? 0) > Date.now()
 
 // The models a step tries in turn: the one it names unless spent, then the free
 // models it may move to. The main session may move to any of the chain; an agent
@@ -1160,7 +1160,7 @@ const saveNativeReport = (
   const lines = [
     `# ${nativeName(route.model)} subagent ${line(id)}`,
     '',
-    `- Task: ${line(description)}`,
+    `- Task: ${clip(line(description), 200)}`,
     `- Agent type: ${line(agentType)}`,
     `- Status: ${status}`,
     `- Started: ${line(route.startedAt)}`,
@@ -1674,7 +1674,7 @@ const applyUsageSnapshot = (data: UsageFile) => {
     exhaustedUntil: entry.exhaustedUntil,
     lastResetAttempt: entry.lastResetAttempt,
   }]))
-  claudeLimits = new Map(Object.entries(data.models).flatMap(([model, entry]) =>
+  modelExhaustion = new Map(Object.entries(data.models).flatMap(([model, entry]) =>
     entry.exhaustedUntil > now && entry.exhaustedUntil <= 8.64e15 ? [[model, entry.exhaustedUntil]] : []))
   claudeLimitsReadAt = now
 }
@@ -1691,7 +1691,7 @@ async function refreshUsage($: EngineInterface) {
     if (exists) applyUsageSnapshot(data)
     else {
       accountState = new Map()
-      claudeLimits = new Map()
+      modelExhaustion = new Map()
       claudeLimitsReadAt = Date.now()
     }
   } catch (error) {
@@ -1704,7 +1704,7 @@ async function updateUsage($: EngineInterface, update: (data: UsageFile) => bool
   if (!path) {
     const data: UsageFile = {
       sources: Object.fromEntries([...accountState].map(([k, v]) => [k, { ...v }])),
-      models: Object.fromEntries([...claudeLimits].map(([k, v]) => [k, { exhaustedUntil: v }])),
+      models: Object.fromEntries([...modelExhaustion].map(([k, v]) => [k, { exhaustedUntil: v }])),
     }
     if (!update(data)) return false
     applyUsageSnapshot(data)
@@ -1746,7 +1746,7 @@ const legacyKeyToSourceId = (key: string, settings: RoutingSettings): string => 
 
 async function initUsage($: EngineInterface) {
   accountState = new Map()
-  claudeLimits = new Map()
+  modelExhaustion = new Map()
   claudeLimitsReadAt = 0
   if (!usagePath) return
   if (await $.fs.exists(usagePath).catch(() => false)) {
@@ -1843,7 +1843,7 @@ type ReserveObservation = {
   checkedAt: number | null
   identity?: string
   identityKnown?: boolean
-  windows: { remaining: number | null; resetsAt: number | null }[]
+  windows: { remaining: number | null; resetsAt: number | null; group?: string }[]
   accountSources: string[]
 }
 type ReserveSnapshot = Record<string, ReserveObservation>
@@ -1885,7 +1885,7 @@ async function reserveIdentity(src: SchemeSource): Promise<string | undefined> {
 }
 
 async function reserveRejection(
-  $: EngineInterface, src: SchemeSource, settings: RoutingSettings, snapshot: ReserveSnapshot,
+  $: EngineInterface, src: SchemeSource, settings: RoutingSettings, snapshot: ReserveSnapshot, model: string,
 ) {
   if (src.kind === 'local' || src.kind === 'api') return undefined
   const identity = snapshot[src.id] ? await reserveIdentity(src).catch(() => undefined) : undefined
@@ -1897,7 +1897,12 @@ async function reserveRejection(
   const now = Date.now()
   const recent = typeof observed?.checkedAt === 'number' && observed.checkedAt <= now &&
     now - observed.checkedAt < RESERVE_FRESH_MS && Array.isArray(observed.windows) ? observed.windows : []
-  const valid = recent.flatMap(window => window && typeof window.remaining === 'number' &&
+  const relevant = src.vendor === 'google' ? recent.filter(window => {
+    const group = agyQuotaGroup(model)
+    const name = typeof window?.group === 'string' ? window.group.trim().toLowerCase() : undefined
+    return group === 'claude-gpt' ? name === 'claude and gpt models' : !name || name === 'gemini models'
+  }) : recent
+  const valid = relevant.flatMap(window => window && typeof window.remaining === 'number' &&
     Number.isFinite(window.remaining) && window.remaining >= 0 && window.remaining <= 100 &&
     (window.resetsAt === null || typeof window.resetsAt === 'number' && window.resetsAt > now)
       ? [window.remaining] : [])
@@ -1918,7 +1923,7 @@ async function reserveRejection(
   if (live.some(percent => percent !== null && percent <= threshold)) return 'reserve'
   if (live.length && live.every(percent => percent !== null)) return undefined
   if (valid.some(percent => percent <= threshold)) return 'reserve'
-  if (valid.length && valid.length === recent.length) return undefined
+  if (valid.length && valid.length === relevant.length) return undefined
   return 'reserve-unknown'
 }
 
@@ -2127,7 +2132,11 @@ async function liftCodexMarks($: EngineInterface, codexSources: readonly SchemeS
 // reset or a fallback takes over instead of the credits.
 async function isUsedUp($: EngineInterface, source: SchemeSource) {
   const limits = await readRateLimits($, source)
-  return [limits?.rateLimits?.primary, limits?.rateLimits?.secondary].some(window => (window?.usedPercent ?? 0) >= 100)
+  const now = Date.now()
+  return [limits?.rateLimits?.primary, limits?.rateLimits?.secondary].some(window =>
+    window && (window.usedPercent ?? 0) >= 100 &&
+    (window.resetsAt === undefined || window.resetsAt * 1000 > now),
+  )
 }
 
 // One reset attempt at a time in this process; the saved attempt guards other sessions.
@@ -2265,18 +2274,19 @@ function executorDisplayName(exec: SchemeExecutor, settings: RoutingSettings) {
 
 function buildExhaustionSummary(
   settings: RoutingSettings,
-  candidates: readonly { exec: SchemeExecutor }[],
+  candidates: readonly { exec: SchemeExecutor; explicitModel?: string }[],
   failures: Map<string, string>,
   excludeNative = false,
 ) {
   const codexSources = codexSourcesOf(candidates.map(c => c.exec), settings)
   const nonCodex = candidates.filter(c => c.exec.agent !== 'codex' && !(excludeNative && c.exec.agent === 'claude-code'))
   const seen = new Set<string>()
-  const others = nonCodex.flatMap(({ exec }) => {
+  const others = nonCodex.flatMap(({ exec, explicitModel }) => {
     if (seen.has(exec.id)) return []
     seen.add(exec.id)
     const name = executorDisplayName(exec, settings)
-    const until = sourceExhaustedUntil(exec.source)
+    const until = Math.max(sourceExhaustedUntil(exec.source),
+      exec.agent === 'antigravity' ? agyExhaustedUntil(explicitModel ?? exec.model) : 0)
     if (until > Date.now()) return [`${name} (until ${new Date(until).toISOString()})`]
     const why = failures.get(exec.id)
     if (why) return [`${name} (unavailable, retry time unknown: ${clip(why.replace(/\s+/g, ' '))})`]
@@ -2332,11 +2342,15 @@ function resetTime(text: string, now: number) {
   return future.length ? Math.max(...future) : undefined
 }
 
-async function antigravityExhaustion($: EngineInterface, model = '') {
+const agyQuotaGroup = (model: string) => /^(?:claude|gpt)/i.test(model) ? 'claude-gpt' : 'gemini'
+const agyQuotaKey = (model: string) => 'antigravity:' + agyQuotaGroup(model)
+const agyExhaustedUntil = (model: string) => modelExhaustion.get(agyQuotaKey(model)) ?? 0
+
+async function antigravityExhaustion($: EngineInterface, model: string) {
   try {
     const usage = await $.process.run([antigravityBin, 'usage'], { env: HIDDEN_ENV, timeoutMs: 10000 })
     if (usage.exitCode !== 0 || usage.isStdoutTruncated) return undefined
-    const targetGroup = /^(?:claude|gpt)/i.test(model) ? 'Claude and GPT models' : 'Gemini Models'
+    const targetGroup = agyQuotaGroup(model) === 'claude-gpt' ? 'Claude and GPT models' : 'Gemini Models'
     const now = Date.now()
     const resets = usage.stdout.split(/\r?\n/).flatMap(line => {
       const [group, window, remaining, reset] = line.split('\t').map(part => part.trim())
@@ -2381,7 +2395,7 @@ function routingHeader(routing: RoutingRecord) {
     ...routing.selection,
     reason: routing.selection.reason?.slice(0, 220),
     requestedModel: routing.selection.requestedModel?.slice(0, 100),
-    tags: routing.selection.tags?.slice(0, 8).map(tag => tag.slice(0, 48)),
+    tags: routing.selection.tags?.slice(0, 8).map(tag => tag.slice(0, 64)),
   }
   const encoder = new TextEncoder()
   let encoded = JSON.stringify({ selection, events })
@@ -2400,8 +2414,15 @@ function preferenceAttempts(r: Routed, eligible: readonly SchemeExecutor[], sele
   const decision = r.routing!.selection
   const firstModel = decision.requestedModel
   if (decision.mode === 'explicit') {
-    return firstModel ? findOfferingExecutors(eligible, firstModel, r.settings)
-      .map(({ exec, model }) => ({ exec, explicitModel: model, isSubstitution: false })) : []
+    if (!firstModel) return []
+    const matches = findOfferingExecutors(eligible, firstModel, r.settings)
+    const assigned = matches.filter(({ exec }) => {
+      const src = r.settings.sources.get(exec.source)!
+      // Check the configured default using the same alias rules as an allowlist.
+      return matchExecutorModel({ ...exec, models: [exec.model] }, src, firstModel, r.settings, false) !== undefined
+    })
+    return (assigned.length ? assigned : matches)
+      .map(({ exec, model }) => ({ exec, explicitModel: model, isSubstitution: false }))
   }
   const order = [firstModel, ...selection.models.map(pref => pref.model), ...eligible.map(exec => exec.model)]
   const ranked = [...new Set(order.map(prefModelId).filter(Boolean))]
@@ -2542,7 +2563,14 @@ async function* runWithExecutors(
         continue
       }
 
-      const reserve = !sameSession ? await reserveRejection($, src, settings, reserveSnapshot) : undefined
+      const candidateModel = sameSession && !r.routing && original.model ? original.model : explicitModel ?? exec.model
+      if (exec.agent === 'antigravity' && agyExhaustedUntil(candidateModel) > Date.now()) {
+        addRoutingEvent(r.routing, 'skipped', attempt, 'model-exhausted')
+        skippedExhausted = true
+        continue
+      }
+
+      const reserve = !sameSession ? await reserveRejection($, src, settings, reserveSnapshot, candidateModel) : undefined
       signal.throwIfAborted()
       if (reserve) {
         if (reserve === 'source-exhausted') skippedExhausted = true
@@ -2566,12 +2594,11 @@ async function* runWithExecutors(
       }
 
       if (exec.agent === 'antigravity') {
-        const probeModel = sameSession && original.model ? original.model : explicitModel ?? exec.model
-        const until = await antigravityExhaustion($, probeModel)
+        const until = await antigravityExhaustion($, candidateModel)
         signal.throwIfAborted()
         if (until !== undefined) {
-          await markSourceExhausted($, src.id, until, { ev: 'fallback.exhausted', harness: 'antigravity' })
-          addRoutingEvent(r.routing, 'skipped', attempt, 'source-exhausted')
+          await markModelExhausted($, agyQuotaKey(candidateModel), until)
+          addRoutingEvent(r.routing, 'skipped', attempt, 'model-exhausted')
           skippedExhausted = true
           continue
         }
@@ -2658,13 +2685,16 @@ async function* runWithExecutors(
           return run
         }
         if (quotaError) {
-          const until = exec.agent === 'antigravity' ? await antigravityExhaustion($, modelOf(r)) : undefined
           const now = Date.now()
-          if (harness !== 'local' && !isStrataSource(src)) {
-            await markSourceExhausted($, src.id, until ?? resetTime(quotaError, now) ?? now + EXHAUSTION_FALLBACK_MS, { ev: 'fallback.exhausted', harness })
+          const until = resetTime(quotaError, now) ?? now + EXHAUSTION_FALLBACK_MS
+          if (exec.agent === 'antigravity') {
+            const reset = await antigravityExhaustion($, modelOf(r))
+            await markModelExhausted($, agyQuotaKey(modelOf(r)), reset ?? until)
+          } else if (harness !== 'local' && !isStrataSource(src)) {
+            await markSourceExhausted($, src.id, until, { ev: 'fallback.exhausted', harness })
           }
           skippedExhausted = true
-          addRoutingEvent(r.routing, 'fallback', attempt, 'source-exhausted')
+          addRoutingEvent(r.routing, 'fallback', attempt, exec.agent === 'antigravity' ? 'model-exhausted' : 'source-exhausted')
         } else {
           failures.set(exec.id, [...run.errors, run.stderrTail.trim()].filter(Boolean).join(' ') || `CLI exited with code ${run.exitCode}${run.answer ? ' before finishing' : ' without an answer'}`)
           addRoutingEvent(r.routing, 'failed', attempt, 'executor-failed')
@@ -2787,13 +2817,14 @@ async function* runAntigravity(
     '--disable-slash-commands']
   if (model) argv.push('--model', model)
   if (effort) argv.push('--effort', effort)
-  if (r.isReadOnly) {
-    argv.push('--sandbox', '--settings', JSON.stringify({
+  const sandbox = agentSandbox(r)
+  if (sandbox === 'read-only') {
+    argv.push('--sandbox', '--mode', 'plan', '--settings', JSON.stringify({
       toolPermission: 'request-review',
       permissions: { deny: ['write_file(*)', 'command(*)', 'unsandboxed(*)', 'mcp(*)', 'execute_url(*)'] },
     }))
-  } else if (r.routing && r.settings.writeMode !== 'full-access') {
-    argv.push('--sandbox', '--settings', JSON.stringify({
+  } else if (sandbox === 'workspace-write') {
+    argv.push('--sandbox', '--mode', 'accept-edits', '--settings', JSON.stringify({
       toolPermission: 'request-review',
       enableTerminalSandbox: true,
       permissions: { deny: ['unsandboxed(*)'] },
@@ -2866,8 +2897,9 @@ async function* runCopilot(
   const argv = [copilotBin, '--output-format', 'json', '--no-ask-user', '--disable-builtin-mcps',
     '--no-custom-instructions', '--model', model, '-C', r.cwd, r.threadId ? '--resume' : '--session-id', sessionId]
   if (effort) argv.push('--reasoning-effort', effort)
-  if (r.isReadOnly) argv.push('--deny-tool', 'write')
-  else if (r.settings.writeMode === 'full-access' || r.fallback && !r.routing) argv.push('--allow-all')
+  const sandbox = agentSandbox(r)
+  if (sandbox === 'read-only') argv.push('--deny-tool', 'write')
+  else if (sandbox === 'full access') argv.push('--allow-all')
   else argv.push('--allow-all-tools', '--sandbox')
   const input = r.threadId ? r.fallback && r.isReadOnly ? READ_ONLY_INSTRUCTION + '\n\n' + text : text : wrapPrompt(r, text)
   if (input.length > COPILOT_PROMPT_LIMIT) {
@@ -2988,7 +3020,7 @@ async function* acquireStrataMutex(
 async function strataReady($: EngineInterface, healthUrl = STRATA_HEALTH, timeoutMs = 3000) {
   try {
     const maxTime = String(Math.min(timeoutMs / 1000, 2))
-    const response = await $.process.run(['curl', '--fail', '--silent', '--noproxy', '*', '--max-time', maxTime, healthUrl], {
+    const response = await $.process.run(['curl', '--disable', '--fail', '--silent', '--noproxy', '*', '--max-time', maxTime, healthUrl], {
       env: HIDDEN_ENV, timeoutMs,
     })
     const health = parseJson(response.stdout) as { loaded?: boolean } | undefined
@@ -3003,7 +3035,9 @@ async function* ensureStrata(
 ): AsyncGenerator<string, void, void> {
   const key = model.toLowerCase()
   if (copilotModels.get(key) !== model) throw new Error(`Configure ${model} in Copilot providers.json.`)
-  const healthUrl = src?.url ? `${src.url.replace(/\/+$/, '')}/health` : STRATA_HEALTH
+  const base = serviceBase(src?.url ?? STRATA_URL)
+  if (!base) throw new Error('Invalid Strata URL.')
+  const healthUrl = base + '/health'
   if (await strataReady($, healthUrl)) return
   signal.throwIfAborted()
   const script = localAppData && `${localAppData}/Programs/llama.cpp/qwen4-server.ps1`
@@ -3329,6 +3363,7 @@ const composeGuide = (): string | undefined => {
       if (rules.selection.mode === 'lead') {
         parts.push(LEAD_SELECTION_INSTRUCTION)
         const available = activePreferences(rules.selection, active.filter(exec => !isSourceExhausted(exec.source) &&
+          (exec.agent !== 'antigravity' || agyExhaustedUntil(exec.model) <= Date.now()) &&
           (exec.agent !== 'claude-code' || !isAnthropicSource(routingSettings.sources.get(exec.source)) || !isClaudeSpent(exec.model))))
         if (available.length) parts.push(preferencePrompt(rules.selection, available))
       } else {
@@ -3866,11 +3901,11 @@ function selectInitialRoute(
   return { kind: 'cli', exec: first, unknownModel }
 }
 
-function loopbackBase(value: string) {
+function serviceBase(value: string, loopbackOnly = false) {
   try {
     const url = new URL(value)
-    if (!['http:', 'https:'].includes(url.protocol) || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) ||
-        url.username || url.password) return undefined
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return undefined
+    if (loopbackOnly && !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) return undefined
     if (url.hostname === 'localhost') url.hostname = '127.0.0.1'
     return url.origin + url.pathname.replace(/\/+$/, '').replace(/\/v1$/, '')
   } catch {
@@ -3882,7 +3917,7 @@ async function localPreference(
   $: EngineInterface, settings: RoutingSettings, selection: SchemeSelection, profiles: readonly ModelPreference[], task: string,
 ) {
   const strata = [...settings.sources.values()].find(src => src.kind === 'local' && src.vendor === 'strata' && !src.off)
-  const base = strata && loopbackBase(strata.url ?? STRATA_URL)
+  const base = strata && serviceBase(strata.url ?? STRATA_URL, true)
   if (!base || !profiles.length || !task.trim()) return undefined
   const curl = ['curl', '--disable', '--fail', '--silent', '--noproxy', '*']
   try {
@@ -3943,11 +3978,13 @@ async function routeDecision(
   let reason: unknown = tags.routeReason
   if (selection.mode === 'local') {
     if (postponeLocal) return record
+    await refreshUsage($)
     const snapshot = await readReserve($, settings)
     const available = await Promise.all(eligible.map(async exec =>
       !isSourceExhausted(exec.source) &&
       !(exec.agent === 'claude-code' && isAnthropicSource(settings.sources.get(exec.source)) && isClaudeSpent(exec.model)) &&
-      !(await reserveRejection($, settings.sources.get(exec.source)!, settings, snapshot)) ? exec : undefined))
+      !(exec.agent === 'antigravity' && agyExhaustedUntil(exec.model) > Date.now()) &&
+      !(await reserveRejection($, settings.sources.get(exec.source)!, settings, snapshot, exec.model)) ? exec : undefined))
     const allowed = activePreferences(selection, available.filter((exec): exec is SchemeExecutor => !!exec))
     const picked = await localPreference($, settings, selection, allowed, tags.text)
     const pickedModel = typeof picked?.model === 'string' ? prefModelId(picked.model) : undefined

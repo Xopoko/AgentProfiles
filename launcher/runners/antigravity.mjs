@@ -1,5 +1,6 @@
 import { resolveAgentBinary } from '../core/catalog.mjs';
 import { HIDDEN_ENV } from '../core/paths.mjs';
+import { antigravityQuotaGroup } from '../core/reserve.mjs';
 import { geminiEffort } from '../core/route.mjs';
 import {
   EXHAUSTION_FALLBACK_MS,
@@ -23,11 +24,12 @@ function agyEnv(ctx) {
 }
 
 /**
- * Probe `agy usage` to detect 0% remaining Gemini windows and their reset timestamp.
+ * Probe the selected model's quota pool in `agy usage`.
  */
-export async function probeAntigravityExhaustion(ctx, agyBin) {
+export async function probeAntigravityExhaustion(ctx, agyBin, model) {
   const bin = agyBin || (await resolveAgentBinary(ctx, 'antigravity'));
   if (!bin) return undefined;
+  const groupName = antigravityQuotaGroup(model) === 'claude-gpt' ? 'claude and gpt models' : 'gemini models';
   try {
     const res = await ctx.runCommand(bin, ['usage'], {
       env: agyEnv(ctx),
@@ -39,7 +41,7 @@ export async function probeAntigravityExhaustion(ctx, agyBin) {
     for (const line of res.stdout.split(/\r?\n/)) {
       const [group, windowLabel, remaining, reset] = line.split('\t').map((p) => p.trim());
       if (
-        group !== 'Gemini Models' ||
+        group.toLowerCase() !== groupName ||
         !windowLabel?.endsWith('Limit Remaining') ||
         !/^0(?:\.0+)?%$/.test(remaining ?? '')
       ) {
@@ -86,6 +88,7 @@ export async function runAntigravity(ctx, opts) {
   if (isReadOnly) {
     args.push(
       '--sandbox',
+      '--mode', 'plan',
       '--settings',
       JSON.stringify({
         toolPermission: 'request-review',
@@ -94,11 +97,22 @@ export async function runAntigravity(ctx, opts) {
         },
       }),
     );
-  } else {
+  } else if (opts.sandbox === 'full-access') {
     args.push(
       '--dangerously-skip-permissions',
       '--settings',
       JSON.stringify({ enableTerminalSandbox: false }),
+    );
+  } else {
+    args.push(
+      '--sandbox',
+      '--mode', 'accept-edits',
+      '--settings',
+      JSON.stringify({
+        toolPermission: 'request-review',
+        enableTerminalSandbox: true,
+        permissions: { deny: ['unsandboxed(*)'] },
+      }),
     );
   }
 
@@ -184,7 +198,7 @@ export async function runAntigravity(ctx, opts) {
   let resetAt;
   if (exhausted) {
     resetAt =
-      (await probeAntigravityExhaustion(ctx, agyBin)) ??
+      (await probeAntigravityExhaustion(ctx, agyBin, model)) ??
       parseResetTime(quotaText, ctx.now()) ??
       ctx.now() + EXHAUSTION_FALLBACK_MS;
   }

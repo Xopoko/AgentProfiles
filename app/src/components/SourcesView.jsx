@@ -1,7 +1,8 @@
 import React, { useId, useRef, useState } from 'react';
 import { Activity, ChevronRight, Clock3, LockKeyhole, Plus, Search, Settings2, SlidersHorizontal } from 'lucide-react';
 import { SOURCE_KINDS, agentLabel, getMainLockState, inferModelVendor, modelLabel } from '../domain/catalog.js';
-import { formatShortDate, formatShortDateTime, formatTimeHM, getSourceUsage, quotaPercent, windowLabel } from '../domain/format.js';
+import { accountReserve, formatShortDate, formatShortDateTime, formatTimeHM, getSourceUsage, quotaPercent, windowLabel } from '../domain/format.js';
+import { accountQuotaStatus } from './AccountBalance.jsx';
 import { SourceGlyph, VendorGlyph } from './nodes/AgentGlyph.jsx';
 import './AccountsViews.css';
 
@@ -22,28 +23,6 @@ function sourceCaption(source, reading) {
   return [provider, source.kind === 'api' ? SOURCE_KINDS.api.label : reading?.plan].filter(Boolean).join(' · ');
 }
 
-function quotaStatus(source, statuses) {
-  const reading = statuses?.[source.id];
-  const accountSources = reading?.reserve?.accountSources;
-  if (!accountSources || accountSources.length < 2) return reading;
-
-  let latest = null;
-  let latestAt = -Infinity;
-  for (const id of accountSources) {
-    const candidate = statuses[id];
-    if (candidate?.ok !== true || !Array.isArray(candidate.windows)) continue;
-    const value = candidate.observedAt ?? candidate.at;
-    const at = typeof value === 'string' ? Date.parse(value) : value;
-    const order = Number.isFinite(at) ? at : 0;
-    if (order > latestAt) {
-      latest = candidate;
-      latestAt = order;
-    }
-  }
-  if (!latest) return reading;
-  return { ...reading, ok: true, plan: latest.plan ?? reading.plan, windows: latest.windows };
-}
-
 function resetLabel(value, now) {
   const ms = value ? new Date(value).getTime() : NaN;
   if (!Number.isFinite(ms) || ms <= now) return null;
@@ -52,7 +31,7 @@ function resetLabel(value, now) {
   return today.toDateString() === day.toDateString() ? formatTimeHM(ms) : formatShortDate(ms);
 }
 
-function quotaReading(source, reading, usage) {
+function quotaReading(source, reading, usage, reserve, quotaGroups) {
   if (source.off === true) return { label: 'Выключен', tone: 'muted' };
   if (source.kind === 'local') {
     if (reading?.loaded === false) return { label: 'Модель не загружена', tone: 'warn' };
@@ -60,9 +39,14 @@ function quotaReading(source, reading, usage) {
     if (reading?.ok === false) return { label: 'Нет связи', tone: 'danger' };
     return { label: 'Нет данных', tone: 'muted' };
   }
-  if (usage.exhausted || usage.percent === 100) return { label: 'Исчерпан', tone: 'danger', Icon: Clock3 };
-  if (reading?.reserve?.blocked && reading.reserve.reason === 'threshold') return { label: 'В резерве', tone: 'warn', Icon: LockKeyhole };
-  if (reading?.reserve?.blocked && reading.reserve.reason === 'unknown') return { label: 'Нет свежих данных', tone: 'warn' };
+  if (quotaGroups.some((group) => group.blocked) && quotaGroups.some((group) => group.available)) {
+    return { label: 'Не все группы доступны', tone: 'warn', partial: true };
+  }
+  if (usage.exhausted || usage.percent === 100 || reserve?.reason === 'exhausted' || quotaGroups.some((group) => group.exhausted)) {
+    return { label: 'Исчерпан', tone: 'danger', Icon: Clock3 };
+  }
+  if (reserve?.reason === 'threshold') return { label: 'В резерве', tone: 'warn', Icon: LockKeyhole };
+  if (reserve?.reason === 'unknown') return { label: 'Нет свежих данных', tone: 'warn' };
   if (usage.percent !== null) {
     const remaining = 100 - usage.percent;
     return { label: remaining + '%', remaining, tone: usage.tone };
@@ -79,14 +63,13 @@ function Gauge({ value, tone = 'ok' }) {
   );
 }
 
-function ReserveControl({ source, reading, onSave }) {
+function ReserveControl({ source, reserve, onSave }) {
   const stored = source.reservePercent || 0;
   const [preview, setPreview] = useState(null);
   const dragging = useRef(false);
   const heading = useId();
   const description = useId();
   const value = preview ?? stored;
-  const reserve = reading?.reserve;
 
   function commit(next) {
     setPreview(null);
@@ -133,7 +116,7 @@ function ReserveControl({ source, reading, onSave }) {
           ? 'При остатке до порога или без свежих данных субагенты пропускают источник.'
           : 'Резерв для этого входа отключён.'}
       </p>
-      {reserve?.blocked && (
+      {(reserve?.reason === 'threshold' || reserve?.reason === 'unknown') && (
         <p className="accounts-message" data-tone="warn">
           {reserve.reason === 'threshold' ? 'Достигнут личный резерв' : 'Нет свежих данных о лимите'}
         </p>
@@ -142,7 +125,7 @@ function ReserveControl({ source, reading, onSave }) {
   );
 }
 
-function QuotaDetails({ source, reading, usage, balance, now, catalog }) {
+function QuotaDetails({ source, reading, usage, balance, now, catalog, reserve, quotaGroups }) {
   if (source.kind === 'local') {
     return (
       <section className="ap-section">
@@ -158,17 +141,23 @@ function QuotaDetails({ source, reading, usage, balance, now, catalog }) {
     );
   }
   const windows = usage.windows.filter((window) => window.unlimited || quotaPercent(window) !== null);
+  const until = usage.exhaustedUntil ?? (reserve?.reason === 'exhausted' && !quotaGroups.length ? reserve.resetsAt : null);
   return (
     <section className="ap-section">
       <div className="ap-row accounts-between">
         <h3>Остаток лимита</h3>
         {reading?.plan && <span className="accounts-muted">{reading.plan}</span>}
       </div>
-      {usage.exhausted && (
+      {until && (
         <p className="accounts-message" data-tone="danger">
-          Лимит исчерпан до {formatShortDateTime(usage.exhaustedUntil)}
+          Лимит исчерпан до {formatShortDateTime(until)}
         </p>
       )}
+      {quotaGroups.map(({ key, exhaustedUntil }) => exhaustedUntil && (
+        <p className="accounts-message" key={key} data-tone="danger">
+          {key === 'gemini' ? 'Gemini' : 'Claude и GPT'} · лимит исчерпан до {formatShortDateTime(exhaustedUntil)}
+        </p>
+      ))}
       {windows.length ? windows.map((window, index) => {
         const used = quotaPercent(window);
         const reset = resetLabel(window.resetsAt, now);
@@ -182,7 +171,7 @@ function QuotaDetails({ source, reading, usage, balance, now, catalog }) {
             {reset && <small>Сброс {reset}</small>}
           </div>
         );
-      }) : !usage.exhausted && <p className="accounts-muted">{source.off ? 'Источник выключен.' : 'Нет данных о лимитах.'}</p>}
+      }) : !until && <p className="accounts-muted">{source.off ? 'Источник выключен.' : reserve?.reason === 'exhausted' ? 'Лимит исчерпан.' : 'Нет данных о лимитах.'}</p>}
       {Object.entries(reading?.models || {})
         .filter(([, state]) => state?.exhaustedUntil && new Date(state.exhaustedUntil).getTime() > now)
         .map(([model, state]) => (
@@ -196,7 +185,7 @@ function QuotaDetails({ source, reading, usage, balance, now, catalog }) {
 }
 
 function SourceDetails({ row, rows, catalog, now, onMutate, onNavigate, onEdit }) {
-  const { source, reading, usage, balance, models, leads } = row;
+  const { source, reading, usage, balance, models, leads, reserve, quotaGroups } = row;
   const lock = getMainLockState(source, reading);
   const showsReset = source.kind === 'subscription' && (source.vendor === 'openai' || Boolean(source.resets) || reading?.resetCredits != null);
   const aliases = (reading?.reserve?.accountSources || [])
@@ -231,9 +220,9 @@ function SourceDetails({ row, rows, catalog, now, onMutate, onNavigate, onEdit }
         />
       </div>
       <div className="ap-side-body">
-        <QuotaDetails source={source} reading={reading} usage={usage} balance={balance} now={now} catalog={catalog} />
+        <QuotaDetails {...{ source, reading, usage, balance, now, catalog, reserve, quotaGroups }} />
         {source.kind === 'subscription' && (
-          <ReserveControl source={source} reading={reading} onSave={(value) => updateSource('Резерв изменён', (entry) => {
+          <ReserveControl source={source} reserve={balance.partial ? null : reserve} onSave={(value) => updateSource('Резерв изменён', (entry) => {
             if (value) entry.reservePercent = value;
             else delete entry.reservePercent;
           })} />
@@ -370,16 +359,25 @@ export function SourcesView({ scheme, catalog, status, nowMs = Date.now(), sourc
   const [query, setQuery] = useState('');
   const executors = (scheme?.subagents?.levels || []).flatMap((level) => level.executors || []);
   const rows = (scheme?.sources || []).map((source) => {
-    const reading = quotaStatus(source, status?.sources);
+    const reading = accountQuotaStatus(source, status?.sources);
     const usage = getSourceUsage(source, reading, nowMs);
+    const reserve = accountReserve(reading, nowMs);
+    const quotaGroups = Object.entries(reading?.quotaGroups || {}).map(([key, group]) => {
+      const observed = getSourceUsage(source, { ...reading, ...group }, nowMs);
+      const policy = accountReserve(group, nowMs);
+      const exhausted = observed.exhausted || observed.percent === 100 || policy?.reason === 'exhausted';
+      const blocked = exhausted || Boolean(policy?.blocked);
+      const available = !blocked && (observed.percent !== null || observed.windows.some((window) => window.unlimited));
+      return { key, exhausted, blocked, available, exhaustedUntil: observed.exhaustedUntil };
+    });
     const assigned = executors.filter((ex) => ex.source === source.id);
     const leads = (scheme?.orchestrators || []).filter((lead) => lead.source === source.id);
     const agents = [...new Set([...assigned, ...leads].map((item) => agentLabel(item.agent, catalog)))];
     const models = [...new Set(assigned.map((ex) => ex.model).filter(Boolean))];
-    const resetAt = source.off ? null : usage.exhaustedUntil ?? (reading?.reserve?.blocked ? reading.reserve.resetsAt : usage.tightest?.resetsAt);
+    const resetAt = source.off ? null : usage.exhaustedUntil ?? (reserve?.blocked ? reserve.resetsAt : usage.tightest?.resetsAt);
     return {
-      source, reading, usage, agents, models, leads,
-      balance: quotaReading(source, reading, usage),
+      source, reading, usage, agents, models, leads, reserve, quotaGroups,
+      balance: quotaReading(source, reading, usage, reserve, quotaGroups),
       reset: resetLabel(resetAt, nowMs),
       resetTitle: formatShortDateTime(resetAt) || undefined,
     };

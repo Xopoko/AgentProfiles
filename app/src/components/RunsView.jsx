@@ -179,9 +179,10 @@ function RunTimeline({ run, names, catalog }) {
 
 function RunDetails({ runs, run, onPick, onNavigate, onClose, names, catalog, nowMs, inHistory }) {
   const active = run?.status === 'running';
-  const peers = active ? runs.filter((item) => item.status === 'running') : runs;
+  const peers = active && !inHistory ? runs.filter((item) => item.status === 'running') : runs;
   const index = run ? peers.indexOf(run) : -1;
-  const title = run ? STATUS_LABELS[run.status] || STATUS_LABELS.other : 'В работе';
+  const title = active && !run.agent ? 'Подбор исполнителя'
+    : run ? STATUS_LABELS[run.status] || STATUS_LABELS.other : 'В работе';
   const destination = inHistory ? 'graph' : 'runs';
   const ForwardIcon = inHistory ? Workflow : ArrowRight;
   const selection = run?.selection;
@@ -252,7 +253,11 @@ function RunDetails({ runs, run, onPick, onNavigate, onClose, names, catalog, no
                     <ArrowUpRight size={16} />
                   </button>
                 )}
-                {requested && <p className="ap-run-note">Изначально предложена {modelLabel(requested, catalog)}</p>}
+                {requested && (
+                  <p className="ap-run-note">
+                    {selection.mode === 'explicit' ? 'Запрошена' : 'Изначально предложена'} {modelLabel(requested, catalog)}
+                  </p>
+                )}
                 {tags.length > 0 && (
                   <ul className="ap-run-tags" aria-label="Учтённые теги">
                     {tags.map((tag) => <li className="ap-tag match" key={tag}>{tag}</li>)}

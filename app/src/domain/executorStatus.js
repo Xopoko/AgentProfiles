@@ -1,8 +1,9 @@
 import { inferModelVendor } from './catalog.js';
-import { currentWindows, formatResetLabel, quotaPercent, windowLabel } from './format.js';
+import { accountReserve, currentWindows, formatResetLabel, modelQuota, quotaPercent, windowLabel } from './format.js';
 
 const states = {
   ready: { tone: 'ok', label: 'Готов' },
+  reserved: { tone: 'warn', label: 'В резерве' },
   exhausted: { tone: 'danger', label: 'Лимит исчерпан' },
   offline: { tone: 'unknown', label: 'Нет связи' },
   disabled: { tone: 'unknown', label: 'Выключен' },
@@ -50,14 +51,17 @@ export function executorStatus(
     return state('offline', 'Не отвечает шлюз Claude Code');
   }
 
-  const modelLimit = executor.agent === 'claude-code' && source.vendor === 'anthropic' && model
-    ? sourceStatus?.models?.[model.toLowerCase()] ?? sourceStatus?.models?.[model]
-    : null;
-  const activeUntil = [sourceStatus?.exhaustedUntil, modelLimit?.exhaustedUntil]
-    .map(timestamp)
-    .filter((until) => until > nowMs);
-  if (activeUntil.length) {
-    return state('exhausted', `Сброс ${formatResetLabel(Math.max(...activeUntil), nowMs)}`);
+  sourceStatus = modelQuota(source, sourceStatus, model);
+  const reserve = accountReserve(sourceStatus, nowMs);
+  const until = timestamp(sourceStatus?.exhaustedUntil);
+  if (until > nowMs || reserve?.reason === 'exhausted') {
+    const reset = formatResetLabel(until > nowMs ? until : reserve.resetsAt, nowMs);
+    return state('exhausted', reset ? `Сброс ${reset}` : 'Лимит исчерпан');
+  }
+  if (reserve?.blocked) {
+    return reserve.reason === 'threshold'
+      ? state('reserved', 'Остаток выделен для личной работы')
+      : state('unknown', 'Нет свежих данных для проверки резерва');
   }
 
   if (source.kind === 'local') {

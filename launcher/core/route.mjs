@@ -2,7 +2,7 @@ import { readCodexModelsCache, readCopilotProviders } from './catalog.mjs';
 import { createContext } from './paths.mjs';
 import { loadScheme, readUsage } from './scheme.mjs';
 import { CLAUDE_MODELS, DEFAULT_STRATA_URL } from './seed.mjs';
-import { sourceReserve, readReserveSnapshot } from './reserve.mjs';
+import { antigravityQuotaGroup, sourceReserve, readReserveSnapshot } from './reserve.mjs';
 import { refreshReserveSnapshot } from './status.mjs';
 import { selectLocally } from './local-selector.mjs';
 
@@ -501,21 +501,15 @@ function sourceExhaustedUntil(usage, source, now, accountSources = [source.id]) 
 }
 
 function getCandidateExhaustedUntil(usage, source, agent, model, now) {
-  let until = 0;
-  const sourceUntil = sourceExhaustedUntil(usage, source, now);
-  if (sourceUntil) until = sourceUntil;
+  let until = sourceExhaustedUntil(usage, source, now);
+  let modEntry;
   if (agent === 'claude-code' && source.vendor === 'anthropic' && model) {
-    const modEntry = usage?.models?.[model.toLowerCase()] ?? usage?.models?.[model];
-    const modUntil =
-      typeof modEntry === 'number'
-        ? modEntry
-        : typeof modEntry?.exhaustedUntil === 'number'
-          ? modEntry.exhaustedUntil
-          : 0;
-    if (modUntil > now && modUntil <= 8.64e15) {
-      until = Math.max(until, modUntil);
-    }
+    modEntry = usage?.models?.[model.toLowerCase()] ?? usage?.models?.[model];
+  } else if (agent === 'antigravity' && source.vendor === 'google') {
+    modEntry = usage?.models?.[`antigravity:${antigravityQuotaGroup(model)}`];
   }
+  const modUntil = typeof modEntry === 'number' ? modEntry : modEntry?.exhaustedUntil;
+  if (Number.isFinite(modUntil) && modUntil > now && modUntil <= 8.64e15) until = Math.max(until, modUntil);
   return until > now ? until : null;
 }
 
@@ -590,18 +584,27 @@ function selectionProfile(rule, useNotes) {
   };
 }
 
+function findSelectionRule(rules, eligible, model) {
+  const key = modelKey(model);
+  if (!key) return undefined;
+  return rules.find((rule) => modelKey(rule.model) === key)
+    ?? rules.find((rule) => eligible.some(({ offered }) =>
+      offered.matchDefault(model) && offered.matchDefault(rule.model)));
+}
+
 function candidateBlock(candidate, model, state) {
   const { usage, reserveSnapshot, now } = state;
   const { source, executor } = candidate;
-  const reserve = sourceReserve(source, reserveSnapshot, now);
+  const reserve = sourceReserve(source, reserveSnapshot, now, model);
   const sourceUntil = sourceExhaustedUntil(usage, source, now, reserve.accountSources);
   const until = Math.max(sourceUntil, getCandidateExhaustedUntil(usage, source, executor.agent, model, now));
   if (until) {
     return { reason: sourceUntil >= until ? 'source-exhausted' : 'model-exhausted', resetsAt: until };
   }
   if (reserve.blocked) {
+    const exhaustion = executor.agent === 'antigravity' ? 'model-exhausted' : 'source-exhausted';
     return {
-      reason: reserve.reason === 'exhausted' ? 'source-exhausted' :
+      reason: reserve.reason === 'exhausted' ? exhaustion :
         reserve.reason === 'threshold' ? 'reserve-threshold' : 'reserve-unknown',
       remaining: reserve.remaining,
       resetsAt: reserve.resetsAt,
@@ -652,15 +655,22 @@ function selectionMetadata({ selection, task, requestedModel, rules, plan }) {
 
 function planSelectionRoute({ eligible, skipped, selection, task, envState, now, usage, tried, requestedModel, requestedEffort }) {
   const rules = selectionRules(selection);
-  const declared = new Set(rules.map((r) => modelKey(r.model)));
   const plan = envState.selectionPlan;
-  const metadata = selectionMetadata({ selection, task, requestedModel, rules, plan });
+  const recommended = !plan && selection?.mode === 'lead' && task.allowModelFallback === true;
+  const suggestion = recommended ? findSelectionRule(rules, eligible, requestedModel) : undefined;
+  const metadata = selectionMetadata({
+    selection, task, requestedModel: suggestion?.model ?? requestedModel, rules, plan,
+  });
   const primary = metadata.requestedModel;
-  const alternatives = metadata.mode === 'lead' && task.allowModelFallback === true && Array.isArray(task.alternativeModels)
-    ? task.alternativeModels.filter((model) => typeof model === 'string' && declared.has(modelKey(model))).slice(0, 8)
+  const alternatives = recommended && Array.isArray(task.alternativeModels)
+    ? task.alternativeModels
+        .filter((model) => typeof model === 'string')
+        .map((model) => findSelectionRule(rules, eligible, model)?.model)
+        .filter(Boolean)
+        .slice(0, 8)
     : [];
   const allowFallback = !requestedModel || task.allowModelFallback === true;
-  const invalidSuggestion = metadata.mode === 'lead' && requestedModel && !declared.has(modelKey(requestedModel));
+  const invalidSuggestion = recommended && requestedModel && !suggestion;
   const ordered = plan?.order ?? uniqueModels([
     invalidSuggestion ? selection?.fallback : primary,
     ...(allowFallback ? [...alternatives, ...rules.map((r) => r.model), ...eligible.map((c) => c.executor.model)] : []),

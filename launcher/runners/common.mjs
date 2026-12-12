@@ -395,6 +395,8 @@ export async function runStreamingProcess(ctx, spec, callbacks) {
       // Ignore immediate stdin write failures; child exit/error will report.
     }
 
+    child.stdout?.setEncoding?.('utf8');
+    child.stderr?.setEncoding?.('utf8');
     child.stdout?.on?.('data', (chunk) => {
       stdoutBuf += chunk.toString('utf8');
       let nl;

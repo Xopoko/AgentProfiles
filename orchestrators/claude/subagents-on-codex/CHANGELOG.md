@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.20.1 — 2026-12-12
+
+- Keep the scheme’s file access setting when switching to Antigravity or Copilot.
+- Prefer assigned accounts for explicit model requests and ignore Codex quota windows after reset.
+- Track Gemini and Claude/GPT limits independently in Antigravity.
+- Probe Strata at the correct health endpoint for URLs ending in `/v1`.
+- Preserve routing details for long task descriptions and tags.
+
 ## 0.20.0 — 2026-12-12
 
 - Choose subagent models by free-form tags and optional notes in Claude Code or on a local Strata model. The configured model order can also be used directly.

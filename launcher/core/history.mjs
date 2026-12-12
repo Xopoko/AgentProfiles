@@ -134,7 +134,8 @@ export function parseReportHeader(headerText, meta) {
     agent = harnessRaw;
   } else {
     const t = (titleAgent || '').toLowerCase();
-    if (t === 'gemini') agent = 'antigravity';
+    if (t === 'routing') agent = null;
+    else if (t === 'gemini') agent = 'antigravity';
     else if (t === 'copilot') agent = 'copilot';
     else if (t === 'local') agent = 'local';
     else if (t === 'claude') agent = 'native';
@@ -161,7 +162,9 @@ export function parseReportHeader(headerText, meta) {
   const modelRaw = fields.get('Model');
   const model = modelRaw ? modelRaw.replace(/\s*\(default\)\s*$/i, '').trim() || 'unknown' : 'unknown';
 
-  const fallback = fields.get('Fallback') || null;
+  const routing = parseRouting(fields.get('Routing'));
+  const transition = routing.events.find((event) => event.kind === 'fallback');
+  const fallback = fields.get('Fallback') || (transition ? transition.reason || 'fallback' : null);
   const usageResets = fields.get('Usage resets') || null;
   const orchestrator = fields.get('Orchestrator') || meta.defaultOrch;
   const cwd = fields.get('Working directory') || null;
@@ -189,7 +192,7 @@ export function parseReportHeader(headerText, meta) {
     finishedMs,
     reportedUpdatedMs: updatedParsed,
     durationMs,
-    ...parseRouting(fields.get('Routing')),
+    ...routing,
   };
 }
 
@@ -436,6 +439,11 @@ export async function history(options = {}, envOpts) {
     else if (rec.status === 'native') day.native++;
     if (rec.fallback) day.fallbacks++;
     day.resets += reportResetCount;
+
+    // Claude may write a run before there is an executor, including when
+    // every candidate was rejected. Count the run without attributing work.
+    if (!rec.agent) continue;
+
     day.byExecutor[rec.executor] = (day.byExecutor[rec.executor] || 0) + 1;
     day.byAgent[rec.agent] = (day.byAgent[rec.agent] || 0) + 1;
     day.byModel[rec.model] = (day.byModel[rec.model] || 0) + 1;

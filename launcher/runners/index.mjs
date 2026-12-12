@@ -11,7 +11,7 @@ import {
 } from '../core/route.mjs';
 import { loadScheme, updateUsage } from '../core/scheme.mjs';
 import { liftStaleCodexMarks, refreshReserveSnapshot } from '../core/status.mjs';
-import { readReserveSnapshot, sourceReserve } from '../core/reserve.mjs';
+import { antigravityQuotaGroup, readReserveSnapshot, sourceReserve } from '../core/reserve.mjs';
 import { probeAntigravityExhaustion, runAntigravity } from './antigravity.mjs';
 import { runClaudeCode } from './claude-code.mjs';
 import { checkCodexPreRun, runCodex } from './codex.mjs';
@@ -79,7 +79,7 @@ export async function runAgentTurn(ctx, route, opts) {
 }
 
 /**
- * Record source exhaustion in `~/.orchestration/usage.json` under the core lock.
+ * Record source or quota pool exhaustion in `~/.orchestration/usage.json`.
  * NEVER consumes any reset credit.
  */
 export async function markSourceExhausted(ctx, route, untilMs) {
@@ -89,6 +89,14 @@ export async function markSourceExhausted(ctx, route, untilMs) {
       : ctx.now() + EXHAUSTION_FALLBACK_MS;
 
   await updateUsage((u) => {
+    if (route.agent === 'antigravity' && route.sourceConfig?.vendor === 'google') {
+      const key = `antigravity:${antigravityQuotaGroup(route.model)}`;
+      const previous = u.models[key];
+      const previousUntil = typeof previous === 'number' ? previous : previous?.exhaustedUntil;
+      u.models[key] = { exhaustedUntil: Math.max(previousUntil || 0, safeUntil) };
+      return u;
+    }
+
     const srcId = route.source;
     const prev = u.sources[srcId] && typeof u.sources[srcId] === 'object' ? u.sources[srcId] : {};
     const prevUntil = typeof prev.exhaustedUntil === 'number' ? prev.exhaustedUntil : 0;
@@ -122,17 +130,18 @@ async function checkPreRunExhaustion(ctx, route, scheme, opts) {
   if (opts.skipPreRunProbe || opts.customRunner) return { exhausted: false };
   if (scheme.sources?.some((source) => source.reservePercent > 0) && route.sourceConfig.kind === 'subscription') {
     const cached = opts.reserveSnapshot ?? await readReserveSnapshot(ctx, scheme);
-    const policy = sourceReserve(route.sourceConfig, cached, ctx.now());
+    const policy = sourceReserve(route.sourceConfig, cached, ctx.now(), route.model);
     if (policy.percent > 0) {
       const current = opts.reserveSnapshot ?? await refreshReserveSnapshot(ctx, scheme, {
         sourceIds: [route.source], force: true,
       }).catch(() => null);
-      const reserve = current ? sourceReserve(route.sourceConfig, current, ctx.now()) : null;
+      const reserve = current ? sourceReserve(route.sourceConfig, current, ctx.now(), route.model) : null;
       if (reserve && !reserve.blocked && reserve.percent > 0) return { exhausted: false };
+      const exhaustion = route.agent === 'antigravity' ? 'model-exhausted' : 'source-exhausted';
       return {
         exhausted: true,
         exhaustedUntil: reserve?.resetsAt,
-        reason: reserve?.reason === 'exhausted' ? 'source-exhausted' :
+        reason: reserve?.reason === 'exhausted' ? exhaustion :
           reserve?.reason === 'threshold' ? 'reserve-threshold' : 'reserve-unknown',
       };
     }
@@ -141,8 +150,8 @@ async function checkPreRunExhaustion(ctx, route, scheme, opts) {
     return await checkCodexPreRun(ctx, route.sourceConfig);
   }
   if (route.agent === 'antigravity') {
-    const until = await probeAntigravityExhaustion(ctx);
-    return until ? { exhausted: true, exhaustedUntil: until } : { exhausted: false };
+    const until = await probeAntigravityExhaustion(ctx, undefined, route.model);
+    return until ? { exhausted: true, exhaustedUntil: until, reason: 'model-exhausted' } : { exhausted: false };
   }
   return { exhausted: false };
 }
@@ -370,17 +379,7 @@ export class AgentManager {
     };
 
     this.agents.set(id, agent);
-    await this._writeReport(agent);
-
-    agent.turnPromise = this._runLoop(agent, taskText, false).catch((err) => {
-      agent.status = 'failed';
-      agent.error = err instanceof Error ? err.message : String(err);
-      agent.finishedAt = new Date(this.ctx.now()).toISOString();
-      return this._writeReport(agent).catch(() => {});
-    }).finally(() => {
-      agent.turnPromise = null;
-      this._notifyWaiters();
-    });
+    await this._startTurn(agent, taskText, false);
 
     return {
       id: agent.id,
@@ -398,7 +397,7 @@ export class AgentManager {
 
   async _writeReport(agent) {
     agent.updatedAt = new Date(this.ctx.now()).toISOString();
-    agent.reportPath = await saveOrchestrationReport(this.ctx, {
+    const record = {
       id: agent.id,
       orchestrator: this.orchestrator,
       name: agent.name,
@@ -419,13 +418,36 @@ export class AgentManager {
       startedAt: agent.startedAt,
       updatedAt: agent.updatedAt,
       finishedAt: agent.finishedAt,
-      routing: { selection: agent.routingSelection, events: agent.routingEvents },
+      routing: { selection: agent.routingSelection, events: [...agent.routingEvents] },
       threadId: agent.threadId,
       fallbackReason: agent.fallbackReason,
-      files: agent.files,
+      files: [...agent.files],
       error: agent.error,
       answer: agent.lastAnswer,
-    });
+    };
+    // Progress and final status may be reported while an earlier write is pending.
+    const write = (agent.reportWrite ?? Promise.resolve())
+      .catch(() => {})
+      .then(() => saveOrchestrationReport(this.ctx, record));
+    agent.reportWrite = write;
+    agent.reportPath = await write;
+  }
+
+  async _startTurn(agent, message, followUp) {
+    const ready = this._writeReport(agent);
+    agent.turnPromise = ready
+      .then(() => this._runLoop(agent, message, followUp))
+      .catch((err) => {
+        agent.status = 'failed';
+        agent.error = err instanceof Error ? err.message : String(err);
+        agent.finishedAt = new Date(this.ctx.now()).toISOString();
+        return this._writeReport(agent).catch(() => {});
+      })
+      .finally(() => {
+        agent.turnPromise = null;
+        this._notifyWaiters();
+      });
+    await ready;
   }
 
   async _runLoop(agent, firstMessage, firstIsFollowUp) {
@@ -533,6 +555,7 @@ export class AgentManager {
           signal: controller.signal,
           customRunner: this.opts.customRunner,
           onProgress: (info) => {
+            if (controller.signal.aborted) return;
             if (info.activity) agent.activity = info.activity;
             if (typeof info.commands === 'number') agent.commands = info.commands;
             if (Array.isArray(info.files)) {
@@ -546,6 +569,10 @@ export class AgentManager {
             }
           },
         });
+
+        if (agent.stoppedByUser || controller.signal.aborted) {
+          return { ok: false, cutOff: true };
+        }
 
         if (result.threadId) agent.threadId = result.threadId;
         if (result.profile) agent.profile = result.profile;
@@ -561,10 +588,6 @@ export class AgentManager {
           previousAnswer = result.answer;
         }
 
-        if (agent.stoppedByUser || controller.signal.aborted) {
-          return { ok: false, cutOff: true };
-        }
-
         if (result.exhausted) {
           const prevAgentBeforeMove = agent.route.agent;
           const migrated = await this._handleExhaustion(
@@ -573,6 +596,7 @@ export class AgentManager {
             previousAnswer,
             message,
             prevAgentBeforeMove,
+            agent.route.agent === 'antigravity' ? 'model-exhausted' : 'source-exhausted',
           );
           if (!migrated.ok) return migrated;
           promptForTurn = migrated.prompt;
@@ -621,7 +645,9 @@ export class AgentManager {
   async _handleExhaustion(agent, resetAt, previousAnswer, message, previousAgent, reason = 'source-exhausted') {
     const failedExecutor = agent.route.executor;
     const failedSource = agent.route.source;
-    const until = reason === 'source-exhausted' ? await markSourceExhausted(this.ctx, agent.route, resetAt) : resetAt;
+    const until = reason === 'source-exhausted' || reason === 'model-exhausted'
+      ? await markSourceExhausted(this.ctx, agent.route, resetAt)
+      : resetAt;
     const at = new Date(this.ctx.now()).toISOString();
     const previous = agent.route;
     const next = await routeNext(
@@ -678,7 +704,7 @@ export class AgentManager {
    * Send a follow-up message to a finished or running agent (queued if running).
    * Returns immediately.
    */
-  async message({ id, message }) {
+  async message({ id, message }, { signal } = {}) {
     const agent = this.agents.get(id);
     if (!agent) {
       throw new Error(`Unknown agent id: ${id}`);
@@ -688,6 +714,12 @@ export class AgentManager {
     }
 
     const text = message.trim();
+    // A cut-off turn is visible immediately, but it still owns the runner until
+    // cancellation and the final report have settled.
+    if (agent.status !== 'running' && agent.turnPromise) {
+      await agent.turnPromise;
+    }
+    signal?.throwIfAborted();
     if (agent.status === 'running') {
       agent.queue.push(text);
       this._notifyWaiters();
@@ -707,19 +739,7 @@ export class AgentManager {
     agent.stoppedByUser = false;
     agent.delivered = false;
     agent.activity = 'resuming';
-    await this._writeReport(agent);
-
-    agent.turnPromise = this._runLoop(agent, text, true)
-      .catch((err) => {
-        agent.status = 'failed';
-        agent.error = err instanceof Error ? err.message : String(err);
-        agent.finishedAt = new Date(this.ctx.now()).toISOString();
-        return this._writeReport(agent).catch(() => {});
-      })
-      .finally(() => {
-        agent.turnPromise = null;
-        this._notifyWaiters();
-      });
+    await this._startTurn(agent, text, true);
 
     return {
       id: agent.id,

@@ -198,6 +198,19 @@ function NoteField({ value = '', label, field, icon: Icon, placeholder, onSave }
     if (!changed.current) setDraft(value);
   }, [value]);
 
+  function commit() {
+    if (!changed.current) return;
+    changed.current = false;
+    if (draft !== value) onSave(draft);
+  }
+
+  // Closing an inactive native window does not always dispatch a blur event.
+  useEffect(() => {
+    if (!changed.current) return;
+    window.addEventListener('orch:commit-fields', commit);
+    return () => window.removeEventListener('orch:commit-fields', commit);
+  }, [draft, value, onSave]);
+
   return (
     <label className={`mv-note mv-note-${field}`}>
       <span className="ap-row"><Icon size={17} aria-hidden="true" /> {label}</span>
@@ -211,11 +224,7 @@ function NoteField({ value = '', label, field, icon: Icon, placeholder, onSave }
           changed.current = true;
           setDraft(event.target.value);
         }}
-        onBlur={() => {
-          if (!changed.current) return;
-          changed.current = false;
-          if (draft !== value) onSave(draft);
-        }}
+        onBlur={commit}
       />
     </label>
   );
@@ -309,7 +318,7 @@ function AccountOrder({ profile, scheme, catalog, status, nowMs, showAgent, onNa
                   onClick={() => source ? onNavigate('sources', source.id) : onEdit('executor', executor.id)}
                 >
                   <span><strong title={name}>{name}</strong>{subtitle && <small>{subtitle}</small>}</span>
-                  {source ? <AccountBalance source={source} status={status} nowMs={nowMs} /> : <small>Источник недоступен</small>}
+                  {source ? <AccountBalance source={source} status={status} nowMs={nowMs} modelId={model} /> : <small>Источник недоступен</small>}
                 </button>
                 <button
                   className="icon-btn mv-account-action"
@@ -466,9 +475,17 @@ export function ModelsView({
       onAddModel(id);
       return;
     }
+    if (modelId !== id) onNavigate('models', id);
+    // Persist which bindings this switch paused, including across a restart.
+    const paused = profile.executors.some((e) => e.off && e.pausedByModel === id);
     updateExecutors(profile.enabled ? `Модель ${modelName} выключена` : `Модель ${modelName} включена`, executor => {
-      if (profile.enabled) executor.off = true;
-      else delete executor.off;
+      if (profile.enabled) {
+        if (!executor.off) executor.pausedByModel = id;
+        executor.off = true;
+      } else if (!paused || executor.pausedByModel === id) {
+        delete executor.off;
+        delete executor.pausedByModel;
+      }
     });
   }
 

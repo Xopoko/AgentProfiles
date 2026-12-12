@@ -10,6 +10,7 @@ import {
 } from './paths.mjs';
 import { clearExhaustion, loadScheme, mainAccountSources, readUsage } from './scheme.mjs';
 import {
+  antigravityQuotaWindows,
   assembleReserveSnapshot,
   codexQuotaIdentity,
   publishReserveSnapshot,
@@ -32,9 +33,8 @@ export function clearStatusCache() {
   probeCache.clear();
 }
 
-function roundPct(val) {
-  const clamped = Math.max(0, Math.min(100, val));
-  return Math.round(clamped * 100) / 100;
+function clampPct(val) {
+  return Math.max(0, Math.min(100, val));
 }
 
 function capitalize(str) {
@@ -91,7 +91,7 @@ export function mapCodexRateLimits(result, opts = {}) {
     windows.push({
       name: codexWindowName(win, slot, now),
       usedPercent: typeof win.usedPercent === 'number' && Number.isFinite(win.usedPercent)
-        ? roundPct(win.usedPercent)
+        ? clampPct(win.usedPercent)
         : null,
       resetsAt: toIsoFromEpoch(win.resetsAt),
     });
@@ -272,7 +272,7 @@ export function parseAgyUsage(stdout) {
     if (!pctMatch) continue;
 
     const remaining = parseFloat(pctMatch[1]);
-    const usedPercent = roundPct(100 - remaining);
+    const usedPercent = clampPct(100 - remaining);
     let name;
     if (/five\s*hour|5\s*h/i.test(label)) name = '5h';
     else if (/week/i.test(label)) name = 'week';
@@ -320,17 +320,28 @@ export function parseCopilotUserQuota(data) {
   if (pi && typeof pi === 'object') {
     if (pi.unlimited === true) {
       windows.push({ name: 'month', usedPercent: 0, resetsAt, unlimited: true });
-    } else if (typeof pi.percent_remaining === 'number' && Number.isFinite(pi.percent_remaining)) {
-      const win = {
-        name: 'month',
-        usedPercent: roundPct(100 - pi.percent_remaining),
-        resetsAt,
-      };
-      if (typeof pi.entitlement === 'number') win.entitlement = pi.entitlement;
-      if (typeof pi.remaining === 'number') win.remaining = pi.remaining;
-      else if (typeof pi.quota_remaining === 'number') win.remaining = pi.quota_remaining;
-      if (pi.has_quota === false) win.hasQuota = false;
-      windows.push(win);
+    } else {
+      const entitlement = pi.entitlement;
+      const remaining = Number.isFinite(pi.remaining) ? pi.remaining : pi.quota_remaining;
+      const exact = Number.isFinite(entitlement) && entitlement > 0 && Number.isFinite(remaining) && remaining >= 0;
+      let percent = pi.percent_remaining;
+      // Some responses round a nearly empty quota to 0%. The counts distinguish
+      // that case from a spent quota, and still work when the percent is absent.
+      if (exact && (remaining === 0 || !Number.isFinite(percent) || percent <= 0)) {
+        percent = 100 * remaining / entitlement;
+      } else if (remaining > 0 && percent <= 0) {
+        percent = null;
+      }
+      if (Number.isFinite(percent) || Number.isFinite(remaining)) {
+        windows.push({
+          name: 'month',
+          usedPercent: Number.isFinite(percent) ? clampPct(100 - percent) : null,
+          resetsAt,
+          ...(Number.isFinite(entitlement) && { entitlement }),
+          ...(Number.isFinite(remaining) && { remaining }),
+          ...(pi.has_quota === false && { hasQuota: false }),
+        });
+      }
     }
   }
 
@@ -381,25 +392,25 @@ async function readExhaustionMap(ctx, sources, now) {
 
   // Per-model Claude limits: prefer usage.json `models`, fallback to legacy claude-limits.json
   const claudeLimits = {};
-  const rawModels =
-    usage.models && Object.keys(usage.models).length > 0
-      ? usage.models
-      : await readJsonFile(ctx.legacyClaudeLimitsPath);
-  if (rawModels && typeof rawModels === 'object') {
-    for (const [modelId, val] of Object.entries(rawModels)) {
-      const untilMs =
-        typeof val === 'number'
-          ? val
-          : typeof val?.exhaustedUntil === 'number'
-            ? val.exhaustedUntil
-            : 0;
-      if (untilMs > now && untilMs <= 8.64e15) {
-        claudeLimits[modelId] = { exhaustedUntil: new Date(untilMs).toISOString() };
-      }
+  const agyLimits = {};
+  const usageModels = Object.entries(usage.models || {});
+  const legacyModels = usageModels.some(([modelId]) => !modelId.startsWith('antigravity:'))
+    ? [] : Object.entries(await readJsonFile(ctx.legacyClaudeLimitsPath) || {});
+  for (const [modelId, val] of [...usageModels, ...legacyModels]) {
+    const untilMs =
+      typeof val === 'number'
+        ? val
+        : typeof val?.exhaustedUntil === 'number'
+          ? val.exhaustedUntil
+          : 0;
+    if (untilMs > now && untilMs <= 8.64e15) {
+      const exhaustedUntil = new Date(untilMs).toISOString();
+      if (modelId.startsWith('antigravity:')) agyLimits[modelId.slice('antigravity:'.length)] = exhaustedUntil;
+      else claudeLimits[modelId] = { exhaustedUntil };
     }
   }
 
-  return { bySourceId, claudeLimits };
+  return { bySourceId, claudeLimits, agyLimits };
 }
 
 async function fetchJson(ctx, url, timeoutMs = PROBE_TIMEOUT_MS) {
@@ -630,10 +641,22 @@ export async function refreshReserveSnapshot(ctx, scheme, { sourceIds, force = f
   const now = ctx.now();
   const candidates = new Map();
   const ids = sourceIds ? new Set(sourceIds) : null;
+  const activeExecutors = (scheme.subagents?.levels || []).flatMap((level) =>
+    (level.executors || []).filter((executor) => !executor.off),
+  );
   for (const account of accounts) {
     const { source, isSharedVendor, identity, identityKnown } = account;
     if (!account.percent || !isSharedVendor || !identityKnown || source.off || (ids && !ids.has(source.id))) continue;
-    if (source.vendor === 'anthropic' || (!force && sourceReserve(source, cached, now).reason !== 'unknown')) continue;
+    if (source.vendor === 'anthropic') continue;
+    if (!force) {
+      const models = source.vendor === 'google'
+        ? activeExecutors.filter((executor) => account.accountSources.includes(executor.source)).map((executor) => executor.model)
+        : [];
+      const missing = (models.length ? models : [undefined]).some((modelId) =>
+        sourceReserve(source, cached, now, modelId).reason === 'unknown',
+      );
+      if (!missing) continue;
+    }
     if (!candidates.has(identity)) candidates.set(identity, account);
   }
   if (!candidates.size) return cached;
@@ -668,7 +691,7 @@ export async function status(envOpts = {}) {
   const scheme = envOpts?.scheme ?? (await loadScheme(ctx)).scheme;
   const schemeSources = Array.isArray(scheme?.sources) ? scheme.sources : [];
 
-  const [{ bySourceId, claudeLimits }, running] = await Promise.all([
+  const [{ bySourceId, claudeLimits, agyLimits }, running] = await Promise.all([
     readExhaustionMap(ctx, schemeSources, now),
     findRunningAgents(ctx, now),
   ]);
@@ -720,6 +743,7 @@ export async function status(envOpts = {}) {
             {
               ok: claudeUsage.ok !== false,
               ...claudeUsage,
+              exhaustedUntil: exh.exhaustedUntil ?? claudeUsage.exhaustedUntil ?? null,
               ...(hasLimits ? { models: claudeLimits } : {}),
             },
           ];
@@ -729,13 +753,15 @@ export async function status(envOpts = {}) {
           {
             ok: false,
             error: 'нет данных',
+            exhaustedUntil: exh.exhaustedUntil,
             ...(hasLimits ? { models: claudeLimits } : {}),
           },
         ];
       }
 
       if (src.vendor === 'strata') {
-        const url = (typeof src.url === 'string' && src.url.trim() ? src.url.trim() : DEFAULT_STRATA_URL).replace(/\/+$/, '');
+        const url = (typeof src.url === 'string' && src.url.trim() ? src.url.trim() : DEFAULT_STRATA_URL)
+          .replace(/\/+$/, '').replace(/\/v1$/i, '');
         const result = await cachedProbe(ctx, `strata:${url}`, async () => {
           const resp = await fetchJson(ctx, `${url}/health`, 5000);
           if (!resp.ok || !resp.data || typeof resp.data !== 'object') {
@@ -791,7 +817,17 @@ export async function status(envOpts = {}) {
     : assembleReserveSnapshot(accounts, null, observations);
   const quotaNow = ctx.now();
   for (const source of schemeSources) {
-    sourcesStatus[source.id].reserve = sourceReserve(source, reserveSnapshot, quotaNow);
+    const state = sourcesStatus[source.id];
+    state.reserve = sourceReserve(source, reserveSnapshot, quotaNow);
+    if (source.vendor === 'google' && !source.off) {
+      state.quotaGroups = Object.fromEntries([['gemini', 'gemini'], ['claude-gpt', 'claude']].map(([group, modelId]) => [
+        group, {
+          windows: antigravityQuotaWindows(state.windows || [], group),
+          reserve: sourceReserve(source, reserveSnapshot, quotaNow, modelId),
+          exhaustedUntil: [state.exhaustedUntil, agyLimits[group]].filter(Boolean).sort().at(-1) || null,
+        },
+      ]));
+    }
   }
 
   // Services: gateway & strata

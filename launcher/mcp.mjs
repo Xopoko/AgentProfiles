@@ -349,7 +349,7 @@ export function createMcpServer(opts = {}) {
             const res = await manager.message({
               id: args.id,
               message: args.message,
-            });
+            }, { signal: controller.signal });
             sendResult(id, okToolResult(res));
             return;
           }
@@ -428,6 +428,8 @@ export function createMcpServer(opts = {}) {
 
   const start = () => {
     output.on?.('error', () => {});
+    // Let the stream preserve UTF-8 characters split across pipe chunks.
+    input.setEncoding?.('utf8');
     input.on('data', onData);
     input.on('end', () => {
       void shutdown();

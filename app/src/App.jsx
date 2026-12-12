@@ -41,7 +41,6 @@ export default function App() {
 
   const [scheme, setScheme] = useState(null);
   const [schemeSource, setSchemeSource] = useState('file');
-  const [etag, setEtag] = useState('none');
   const [problems, setProblems] = useState([]);
 
   const [catalog, setCatalog] = useState(() => normalizeCatalog(null));
@@ -82,18 +81,43 @@ export default function App() {
   const schemeRef = useRef(null);
   const etagRef = useRef('none');
   const saveTimerRef = useRef(null);
-  const savingRef = useRef(false);
-  const saveAgainRef = useRef(false);
+  const savingRef = useRef(null);
+  const dirtyRef = useRef(false);
+  const historyRequest = useRef(0);
   const toastTimerRef = useRef(null);
   const lastStatusPushRef = useRef(0);
 
-  schemeRef.current = scheme;
-  etagRef.current = etag;
 
   const showToast = useCallback((message, { tone = 'default', canUndo = false } = {}) => {
     clearTimeout(toastTimerRef.current);
     setToast({ message, tone, canUndo });
     toastTimerRef.current = setTimeout(() => setToast(null), 4200);
+  }, []);
+
+  const acceptScheme = useCallback((loaded) => {
+    const { scheme: data } = loaded;
+    // v2 allows absent collections, including an empty scheme on first launch.
+    const next = {
+      ...data,
+      sources: data.sources ?? [],
+      orchestrators: data.orchestrators ?? [],
+      subagents: { levels: [], ...data.subagents },
+    };
+    if (![next.sources, next.orchestrators, next.subagents.levels].every(Array.isArray) ||
+        next.subagents.levels.some((level) => !Array.isArray(level?.executors))) {
+      throw new Error(loaded.problems?.[0] || 'Некорректный формат схемы.');
+    }
+    clearTimeout(saveTimerRef.current);
+    dirtyRef.current = false;
+    etagRef.current = loaded.etag || 'none';
+    schemeRef.current = next;
+    setScheme(next);
+    setSchemeSource(loaded.source || 'file');
+    setProblems(loaded.problems || []);
+    setSaveState(loaded.problems?.length ? 'error' : 'saved');
+    setSaveError(loaded.problems?.[0] || null);
+    setUndoStack([]);
+    setRedoStack([]);
   }, []);
 
   const refreshStatus = useCallback(
@@ -118,21 +142,22 @@ export default function App() {
   const loadHistory = useCallback(
     async (daysToLoad, { updateEvents = false } = {}) => {
       if (!api?.history) return;
+      const request = updateEvents ? null : ++historyRequest.current;
       if (!updateEvents) setStatsLoading(true);
       try {
         const raw = await api.history(daysToLoad);
+        if (!updateEvents && request !== historyRequest.current) return;
         const norm = normalizeHistory(raw, daysToLoad);
         if (updateEvents) {
           setRecentEvents(norm.events || []);
         } else {
           setStatsHistory(norm);
           setStatsError(null);
-          if (norm.events?.length) setRecentEvents(norm.events);
         }
       } catch (err) {
-        if (!updateEvents) setStatsError(err?.message || 'Ошибка чтения истории');
+        if (request === historyRequest.current) setStatsError(err?.message || 'Ошибка чтения истории');
       } finally {
-        if (!updateEvents) setStatsLoading(false);
+        if (request === historyRequest.current) setStatsLoading(false);
       }
     },
     [api]
@@ -181,11 +206,7 @@ export default function App() {
     setBootError(null);
     try {
       const loaded = await api.scheme.load();
-      setScheme(loaded.scheme);
-      setSchemeSource(loaded.source || 'file');
-      setEtag(loaded.etag || 'none');
-      setProblems(loaded.problems || []);
-      setSaveState(loaded.problems?.length ? 'error' : 'saved');
+      acceptScheme(loaded);
       setLoading(false);
 
       refreshCatalog(false);
@@ -195,7 +216,7 @@ export default function App() {
       setBootError(err?.message || 'Не удалось загрузить схему оркестрации.');
       setLoading(false);
     }
-  }, [api, refreshCatalog, refreshStatus, loadHistory]);
+  }, [api, acceptScheme, refreshCatalog, refreshStatus, loadHistory]);
 
   // Re-read agents, models and limits every few minutes and whenever the window comes back.
   useEffect(() => {
@@ -231,26 +252,25 @@ export default function App() {
   const liveIds = status.running.map((run) => run.id).join(',');
   const previousLive = useRef('');
   useEffect(() => {
-    if (previousLive.current && liveIds !== previousLive.current && view !== 'stats') loadHistory(7);
+    if (previousLive.current && liveIds !== previousLive.current) {
+      if (view === 'monitoring') loadHistory(1, { updateEvents: true });
+      else loadHistory(view === 'stats' ? statsDays : 7);
+    }
     previousLive.current = liveIds;
-  }, [liveIds, loadHistory, view]);
+  }, [liveIds, loadHistory, view, statsDays]);
 
   // Subscribe to external scheme changes & main-process status updates
   useEffect(() => {
     if (!api) return undefined;
     const unsubScheme = api.onSchemeChanged?.(async () => {
       try {
+        // A pending save checks its own etag. A delayed file event must not
+        // discard edits or replace a newer read while the request is in flight.
+        if (dirtyRef.current) return;
+        const previous = etagRef.current;
         const loaded = await api.scheme.load();
-        if (loaded.etag && loaded.etag === etagRef.current) return;
-        clearTimeout(saveTimerRef.current);
-        setScheme(loaded.scheme);
-        setSchemeSource(loaded.source || 'file');
-        setEtag(loaded.etag || 'none');
-        setProblems(loaded.problems || []);
-        setUndoStack([]);
-        setRedoStack([]);
-        setSaveState('saved');
-        setSaveError(null);
+        if (dirtyRef.current || etagRef.current !== previous || loaded.etag === previous) return;
+        acceptScheme(loaded);
         showToast('Схему поменяли снаружи — показал новую', { tone: 'default', canUndo: false });
       } catch {
         // ignore transient reload errors
@@ -268,7 +288,7 @@ export default function App() {
       unsubScheme?.();
       unsubStatus?.();
     };
-  }, [api, showToast]);
+  }, [api, acceptScheme, showToast]);
 
   // Fallback status polling (e.g. browser/Playwright where main isn't pushing)
   useEffect(() => {
@@ -289,69 +309,75 @@ export default function App() {
     return () => clearInterval(t);
   }, [view]);
 
-  // Autosave flush
-  const flushSave = useCallback(async () => {
-    if (!api?.scheme?.save || !schemeRef.current) return;
-    if (savingRef.current) {
-      saveAgainRef.current = true;
-      return;
-    }
-    savingRef.current = true;
-    setSaveState('saving');
-    try {
-      const res = await api.scheme.save(schemeRef.current, etagRef.current);
-      if (res?.status === 200) {
-        setEtag(res.etag || etagRef.current);
-        setSchemeSource(res.source || 'file');
+  // Keep the entire sequence in one promise, including edits made while IPC
+  // is writing. React may not render the first response before the next write.
+  const flushSave = useCallback(() => {
+    clearTimeout(saveTimerRef.current);
+    if (savingRef.current) return savingRef.current;
+    const write = async () => {
+      while (dirtyRef.current) {
+        const sent = schemeRef.current;
+        const res = await api.scheme.save(sent, etagRef.current);
+        if (res?.status === 409) {
+          acceptScheme(res);
+          showToast('Схема изменилась в другом окне. Загружена актуальная версия.', { tone: 'error' });
+          return false;
+        }
+        if (res?.status === 200) {
+          etagRef.current = res.etag || etagRef.current;
+          setSchemeSource(res.source || 'file');
+        }
+        if (sent !== schemeRef.current) continue;
+        if (res?.status !== 200) {
+          const problems = res?.problems || [];
+          setProblems(problems);
+          const first = problems[0];
+          throw new Error((typeof first === 'string' ? first : first?.message) || res?.error || 'Не удалось сохранить схему');
+        }
+        dirtyRef.current = false;
         setProblems([]);
         setSaveError(null);
         setSaveState('saved');
-      } else if (res?.status === 409) {
-        clearTimeout(saveTimerRef.current);
-        if (res.scheme) setScheme(res.scheme);
-        setEtag(res.etag || 'none');
-        setSchemeSource(res.source || 'file');
-        setProblems(res.problems || []);
-        setUndoStack([]);
-        setRedoStack([]);
-        setSaveState('saved');
-        setSaveError(null);
-        showToast('Схему поменяли снаружи — показал новую', { tone: 'default', canUndo: false });
-      } else if (res?.status === 400) {
-        const list = Array.isArray(res.problems)
-          ? res.problems
-          : [res.error || 'Схема содержит ошибки'];
-        setProblems(list);
-        const firstMsg = typeof list[0] === 'string' ? list[0] : list[0]?.message || 'Ошибка проверки схемы';
-        setSaveError(firstMsg);
-        setSaveState('error');
-        showToast(firstMsg, { tone: 'error', canUndo: false });
-      } else {
-        const msg = res?.error || 'Не удалось сохранить схему';
-        setSaveError(msg);
-        setSaveState('error');
-        showToast(msg, { tone: 'error', canUndo: false });
       }
-    } catch (err) {
+      return true;
+    };
+    savingRef.current = write().catch((err) => {
       const msg = err?.message || 'Ошибка сохранения схемы';
       setSaveError(msg);
       setSaveState('error');
-      showToast(msg, { tone: 'error', canUndo: false });
-    } finally {
-      savingRef.current = false;
-      if (saveAgainRef.current) {
-        saveAgainRef.current = false;
-        flushSave();
-      }
-    }
-  }, [api, showToast]);
+      showToast(msg, { tone: 'error' });
+      return false;
+    }).finally(() => { savingRef.current = null; });
+    return savingRef.current;
+  }, [acceptScheme, api, showToast]);
 
   const scheduleSave = useCallback(() => {
     clearTimeout(saveTimerRef.current);
+    dirtyRef.current = true;
     setSaveState('saving');
-    saveTimerRef.current = setTimeout(() => {
-      flushSave();
-    }, SAVE_DEBOUNCE_MS);
+    saveTimerRef.current = setTimeout(flushSave, SAVE_DEBOUNCE_MS);
+  }, [flushSave]);
+
+  useEffect(() => {
+    let closing = false;
+    const beforeUnload = (event) => {
+      window.dispatchEvent(new Event('orch:commit-fields'));
+      if (!dirtyRef.current) return;
+      event.preventDefault();
+      event.returnValue = false;
+      if (closing) return;
+      closing = true;
+      flushSave().then((saved) => {
+        closing = false;
+        if (saved && !dirtyRef.current) window.close();
+        else if (!saved && dirtyRef.current && window.confirm('Не удалось сохранить схему. Закрыть окно без сохранения?')) {
+          dirtyRef.current = false;
+          window.close();
+        }
+      });
+    };
+    window.addEventListener('beforeunload', beforeUnload);
+    return () => window.removeEventListener('beforeunload', beforeUnload);
   }, [flushSave]);
 
   const mutateScheme = useCallback(
@@ -360,6 +386,11 @@ export default function App() {
       if (!prev) return;
       const next = clone(prev);
       mutator(next);
+      for (const level of next.subagents.levels) {
+        for (const ex of level.executors) {
+          if (ex.pausedByModel && (!ex.off || ex.model !== ex.pausedByModel)) delete ex.pausedByModel;
+        }
+      }
       if (next.rules?.selection) updateSelection(next);
       setUndoStack((stack) => [...stack.slice(-(UNDO_LIMIT - 1)), prev]);
       setRedoStack([]);

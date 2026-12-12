@@ -65,13 +65,13 @@ export function SchemeView({
         return;
       }
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && !inInput) {
+      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyZ' && !inInput) {
         e.preventDefault();
         if (e.shiftKey) onRedo();
         else onUndo();
         return;
       }
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'y' && !inInput) {
+      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyY' && !inInput) {
         e.preventDefault();
         onRedo();
         return;

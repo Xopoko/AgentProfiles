@@ -166,14 +166,16 @@
 ```json
 {
   "sources": {
-    "openai-second": { "exhaustedUntil": 1797515176000, "lastResetAttempt": { "at": 1796910359755, "outcome": "reset" } },
-    "google": { "exhaustedUntil": 1797199046000 }
+    "openai-second": { "exhaustedUntil": 1797515176000, "lastResetAttempt": { "at": 1796910359755, "outcome": "reset" } }
   },
-  "models": { "claude-fable-5-2": { "exhaustedUntil": 1797199046000 } }
+  "models": {
+    "claude-fable-5-2": { "exhaustedUntil": 1797199046000 },
+    "antigravity:gemini": { "exhaustedUntil": 1797199046000 }
+  }
 }
 ```
 
-Время — миллисекунды Unix. `models` — лимиты отдельных моделей Claude (бывший `claude-limits.json`). При первом запуске мод переносит сюда `~/.claude/codex-subagents/accounts.json` и `claude-limits.json` (имена аккаунтов → id источников).
+Время — миллисекунды Unix. В `models` хранятся лимиты отдельных моделей Claude и двух независимых групп Antigravity (`antigravity:gemini` и `antigravity:claude-gpt`). Ранее записанный лимит всего источника продолжает действовать до сброса. При первом запуске мод переносит сюда `~/.claude/codex-subagents/accounts.json` и `claude-limits.json` (имена аккаунтов → id источников).
 
 Отметку `exhaustedUntil` источника Codex снимают досрочно, когда живые лимиты показывают сброс: каждое окно занято меньше чем на 90% и ни одно не кончается в отмеченное время (отметку ставят на конец окна). Ядро сверяет отметки при каждом `status()` и перед каждым агентом моста, мод — раз в 10 минут, начиная с первой встречи с отметкой. Снимается только та отметка, которую видели: новую, записанную за это время другим процессом, никто не трогает.
 

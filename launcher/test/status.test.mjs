@@ -245,7 +245,7 @@ describe('status probes, mapping, and running agents', () => {
       };
 
       const fakeFetch = async (url) => {
-        if (url === 'http://127.0.0.1:8081/health') {
+        if (url === 'http://127.0.0.1:8081/local/health') {
           return { ok: true, json: async () => ({ status: 'ok', model: 'local-model-35b', family: 'qwen4', loaded: true }) };
         }
         if (url === 'http://127.0.0.1:8796/gateway/health') {
@@ -264,7 +264,7 @@ describe('status probes, mapping, and running agents', () => {
           { id: 'google', kind: 'subscription', vendor: 'google', name: 'Google AI' },
           { id: 'github', kind: 'subscription', vendor: 'github', name: 'Copilot' },
           { id: 'anthropic', kind: 'subscription', vendor: 'anthropic', name: 'Claude' },
-          { id: 'strata', kind: 'local', vendor: 'strata', name: 'Strata', url: 'http://127.0.0.1:8081' },
+          { id: 'strata', kind: 'local', vendor: 'strata', name: 'Strata', url: 'http://127.0.0.1:8081/local/v1/' },
         ],
       };
 
@@ -345,7 +345,7 @@ describe('status probes, mapping, and running agents', () => {
       await fs.writeFile(
         path.join(orchDir, 'usage.json'),
         JSON.stringify({
-          sources: { google: { exhaustedUntil: now + 900_000 } },
+          sources: { google: { exhaustedUntil: now + 900_000 }, anthropic: { exhaustedUntil: now + 60_000 } },
           models: { 'claude-fable-5-2': { exhaustedUntil: now + 1_200_000 } },
         }),
         'utf8',
@@ -372,6 +372,7 @@ describe('status probes, mapping, and running agents', () => {
       });
 
       assert.equal(st.sources.anthropic.ok, true);
+      assert.equal(st.sources.anthropic.exhaustedUntil, new Date(now + 60_000).toISOString());
       assert.equal(st.sources.anthropic.windows[0].usedPercent, 12);
       assert.ok(st.sources.anthropic.models['claude-fable-5-2']);
       assert.equal(st.sources.google.ok, false);

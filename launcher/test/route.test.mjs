@@ -363,6 +363,27 @@ function taggedScheme(mode = 'lead') {
 }
 
 describe('model preferences and source order', () => {
+  it('uses the profile for a provider-qualified recommendation and alternate', () => {
+    const scheme = taggedScheme();
+    const now = 1_000_000;
+    const state = { ...makeModelData(), now };
+    const route = planRoute(scheme, {
+      model: 'strata/qwen4', allowModelFallback: true, matchedTags: ['логи'],
+    }, state);
+    assert.equal(route.executor, 'qwen');
+    assert.equal(route.cliModel, 'strata/qwen4');
+    assert.deepEqual(route.selectionPlan.metadata, { mode: 'lead', requestedModel: 'qwen4', tags: ['логи'] });
+
+    const alternate = planRoute(scheme, {
+      model: 'gpt-6.2-sol', allowModelFallback: true, alternativeModels: ['strata/qwen4'],
+    }, {
+      ...state,
+      usage: { sources: { 'openai-second': { exhaustedUntil: now + 60_000 }, 'openai-main': { exhaustedUntil: now + 60_000 } } },
+    });
+    assert.equal(alternate.executor, 'qwen');
+    assert.equal(alternate.substituted, true);
+  });
+
   it('lets an explicit model use a compatible executor when it has no assignment', () => {
     const scheme = taggedScheme();
     const opus = 'claude-opus-5-5';
@@ -435,8 +456,8 @@ describe('model preferences and source order', () => {
       const route = await routeTask({}, opts);
       assert.equal(route.executor, 'codex-second');
       assert.deepEqual(route.routingSkipped.map(({ executor, reason, resetsAt }) => [executor, reason, resetsAt]), [
-        ['agy', 'source-exhausted', reset],
-        ['agy-alias', 'source-exhausted', reset],
+        ['agy', 'model-exhausted', reset],
+        ['agy-alias', 'model-exhausted', reset],
       ]);
       await quota(now - 120_000);
       assert.equal((await routeTask({}, opts)).executor, 'agy');

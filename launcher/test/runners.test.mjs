@@ -9,11 +9,13 @@ import { history, readUsage } from '../core/index.mjs';
 import {
   AgentManager,
   COPILOT_PROMPT_LIMIT,
+  probeAntigravityExhaustion,
   runAntigravity,
   runClaudeCode,
   runCodex,
   runCopilot,
 } from '../runners/index.mjs';
+import { runStreamingProcess } from '../runners/common.mjs';
 
 function makeFakeChild({ stdoutLines = [], stderr = '', exitCode = 0, delayMs = 5, onStdin }) {
   const child = new EventEmitter();
@@ -56,6 +58,28 @@ function makeFakeChild({ stdoutLines = [], stderr = '', exitCode = 0, delayMs = 
   setTimeout(emitAll, delayMs);
   return child;
 }
+
+it('preserves UTF-8 characters split across CLI output chunks', async () => {
+  const child = new EventEmitter();
+  child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
+  child.stdin = new PassThrough();
+  const answer = Buffer.from('{"answer":"готово"}\n');
+  const split = answer.indexOf(Buffer.from('г')) + 1;
+  const result = runStreamingProcess({ platform: 'linux', spawn: () => child }, {
+    bin: 'fake-cli', args: [],
+  }, {
+    onEvent(event, run) {
+      run.answer = event.answer;
+    },
+  });
+  await new Promise(setImmediate);
+  child.stdout.write(answer.subarray(0, split));
+  child.stdout.end(answer.subarray(split));
+  child.stderr.end();
+  child.emit('close', 0);
+  assert.equal((await result).answer, 'готово');
+});
 
 describe('agent runners and exhaustion migration', () => {
   it('runs codex with clean flags, .agent-profile lookup, HIDDEN_ENV, ORCHESTRATION_DEPTH=1, and resume', async () => {
@@ -297,6 +321,111 @@ describe('agent runners and exhaustion migration', () => {
       assert.equal(agy.answer, 'Gemini OK');
       assert.equal(agy.threadId, 'conv-agy-1');
       assert.ok(spawns[4].args.includes('--model') && spawns[4].args.includes('gemini-4-neon-high'));
+      assert.ok(spawns[4].args.includes('--dangerously-skip-permissions'));
+
+      // The more restrictive Antigravity modes must not grant full access.
+      for (const [sandbox, mode] of [['workspace-write', 'accept-edits'], ['read-only', 'plan']]) {
+        await runAntigravity(baseCtx, {
+          source: { id: 'google', vendor: 'google', kind: 'subscription' },
+          model: 'gemini-4-neon-high', sandbox, cwd: dir, prompt: 'Check project',
+        });
+        const { args } = spawns.at(-1);
+        assert.ok(args.includes('--sandbox'));
+        assert.ok(!args.includes('--dangerously-skip-permissions'));
+        assert.equal(args[args.indexOf('--mode') + 1], mode);
+      }
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('waits for a stopped turn to settle before starting a follow-up', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-stop-follow-up-'));
+    const entered = Promise.withResolvers();
+    const cancelled = Promise.withResolvers();
+    try {
+      const scheme = {
+        version: 2,
+        sources: [{ id: 'openai', kind: 'subscription', vendor: 'openai', name: 'Codex' }],
+        subagents: {
+          enabled: true, sandbox: 'read-only',
+          levels: [{ id: 'l1', executors: [{ id: 'codex', agent: 'codex', source: 'openai', model: 'gpt-6.2-sol' }] }],
+        },
+      };
+      const manager = new AgentManager({
+        home: dir, env: { USERPROFILE: dir }, defaultCwd: dir, scheme,
+        customRunner: async (_route, { prompt, readOnly, signal }) => {
+          assert.equal(readOnly, true);
+          if (prompt === 'First') {
+            entered.resolve(signal);
+            await cancelled.promise;
+            return { answer: 'Answer from stopped turn', threadId: 'stopped-session' };
+          }
+          return { answer: 'Follow-up answer', threadId: 'new-session', isComplete: true };
+        },
+      });
+
+      const { id } = await manager.start({ task: 'First' });
+      const signal = await entered.promise;
+      assert.equal((await manager.stop(id)).stopped, true);
+      assert.equal(signal.aborted, true);
+      const followUp = manager.message({ id, message: 'Continue' });
+      assert.equal(manager.list().agents[0].status, 'cut off');
+      cancelled.resolve();
+      assert.equal((await followUp).status, 'running');
+      const { agents: [run] } = await manager.wait({ ids: [id], timeout_sec: 2 });
+      assert.equal(run.status, 'completed');
+      assert.equal(run.answer, 'Follow-up answer');
+      assert.equal(run.thread_id, 'new-session');
+      assert.match(await fs.readFile(run.report, 'utf8'), /- Status: completed/);
+    } finally {
+      cancelled.resolve();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('probes and records exhaustion for the specific Antigravity quota pool', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-antigravity-pool-'));
+    try {
+      const now = Date.parse('2026-12-11T12:00:00Z');
+      const reset = Date.parse('2026-12-11T13:00:00Z');
+      const ctx = {
+        env: {}, now: () => now,
+        runCommand: async () => ({
+          exitCode: 0,
+          stdout: `Gemini Models\tWeekly Limit Remaining\t70%\t\nClaude and GPT models\tFive Hour Limit Remaining\t0%\t${new Date(reset).toISOString()}`,
+        }),
+      };
+      assert.equal(await probeAntigravityExhaustion(ctx, 'fake-agy', 'gpt-6.2-sol'), reset);
+      assert.equal(await probeAntigravityExhaustion(ctx, 'fake-agy', 'gemini-4-neon-high'), undefined);
+
+      const scheme = {
+        version: 2,
+        sources: [{ id: 'google', kind: 'subscription', vendor: 'google', name: 'Antigravity' }],
+        subagents: {
+          enabled: true, sandbox: 'read-only',
+          levels: [{ id: 'l1', executors: [
+            { id: 'gpt', agent: 'antigravity', source: 'google', model: 'gpt-6.2-sol' },
+            { id: 'gemini', agent: 'antigravity', source: 'google', model: 'gemini-4-neon-high' },
+          ] }],
+        },
+        rules: { selection: { mode: 'priority', models: [{ model: 'gpt-6.2-sol' }, { model: 'gemini-4-neon-high' }] } },
+      };
+      const opts = { home: dir, env: { USERPROFILE: dir }, defaultCwd: dir, now: () => now, scheme };
+      const calls = [];
+      const manager = new AgentManager({
+        ...opts,
+        customRunner: async ({ executor }) => {
+          calls.push(executor);
+          return executor === 'gpt' ? { exhausted: true, resetAt: reset } : { answer: 'OK', isComplete: true };
+        },
+      });
+      assert.equal((await manager.runOnce({ task: 'First task' })).executor, 'gemini');
+      assert.equal((await manager.runOnce({ task: 'Second task' })).executor, 'gemini');
+      assert.deepEqual(calls, ['gpt', 'gemini', 'gemini']);
+      const usage = await readUsage(opts);
+      assert.equal(usage.sources.google, undefined);
+      assert.equal(usage.models['antigravity:claude-gpt']?.exhaustedUntil, reset);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

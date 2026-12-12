@@ -212,4 +212,89 @@ describe('personal reserve', () => {
       },
     });
   });
+
+  it('uses exact Copilot counts when a rounded percent disagrees or is unavailable', () => {
+    let quota = { percent_remaining: 0, remaining: 1, entitlement: 100_000 };
+    return tempContext(async (ctx) => {
+      const source = { id: 'copilot', kind: 'subscription', vendor: 'github' };
+      const scheme = { sources: [source], rules: { selection: { mode: 'lead' } } };
+      const available = await status({ ...ctx, scheme });
+      assert.equal(available.sources.copilot.reserve.blocked, false);
+      assert.ok(available.sources.copilot.reserve.remaining > 0);
+
+      quota = { percent_remaining: 0, quota_remaining: 1 };
+      const missingCapacity = await status({ ...ctx, scheme });
+      assert.equal(missingCapacity.sources.copilot.reserve.blocked, false);
+      assert.equal(missingCapacity.sources.copilot.reserve.remaining, null);
+
+      quota = { percent_remaining: 0, has_quota: false };
+      const empty = await status({ ...ctx, scheme });
+      assert.equal(empty.sources.copilot.reserve.reason, 'exhausted');
+
+      quota = { remaining: 0, entitlement: 100_000 };
+      const spent = await status({ ...ctx, scheme });
+      assert.equal(spent.sources.copilot.reserve.reason, 'exhausted');
+      assert.equal(spent.sources.copilot.reserve.resetsAt, future);
+    }, {
+      fetch: async () => ({ ok: false, status: 404 }),
+      runCommand: async () => ({
+        exitCode: 0,
+        stdout: JSON.stringify({
+          quota_snapshots: { premium_interactions: quota },
+          quota_reset_date_utc: new Date(future).toISOString(),
+        }),
+        stderr: '',
+      }),
+    });
+  });
+
+  it('keeps Antigravity quota groups separate in the desktop snapshot and refresh', () => {
+    let queries = 0;
+    return tempContext(async (ctx) => {
+      const source = { ...google, reservePercent: 20 };
+      const claude = { id: 'claude', kind: 'subscription', vendor: 'anthropic' };
+      const scheme = {
+        sources: [source, claude],
+        subagents: { levels: [{ executors: [{ source: source.id, model: 'gemini-4-neon-high' }] }] },
+        rules: { selection: { mode: 'lead' } },
+      };
+      const accounts = await resolveReserveAccounts(ctx, scheme.sources);
+      const old = reserveObservation({
+        ok: true, observedAt: now - 1, windows: [
+          { usedPercent: 90, resetsAt: now },
+          { usedPercent: 100, resetsAt: future, group: 'Claude and GPT models' },
+        ],
+      });
+      await publishReserveSnapshot(ctx, accounts, new Map([[source.id, old]]), { selection: true });
+
+      const updated = await refreshReserveSnapshot(ctx, scheme);
+      assert.equal(queries, 1, 'a stale Gemini window needs a refresh even when the Claude/GPT pool is spent');
+      assert.equal(sourceReserve(source, updated, now, 'gemini-4-neon-high').remaining, 44);
+      assert.equal(sourceReserve(source, updated, now, 'gpt-test').reason, 'exhausted');
+
+      await fs.writeFile(ctx.usagePath, JSON.stringify({
+        sources: {}, models: { 'antigravity:claude-gpt': { exhaustedUntil: future } },
+      }));
+      await fs.mkdir(path.dirname(ctx.legacyClaudeLimitsPath), { recursive: true });
+      await fs.writeFile(ctx.legacyClaudeLimitsPath, JSON.stringify({ 'claude-opus-5-5': future }));
+      const live = await status({ ...ctx, scheme });
+      assert.equal(live.sources.google.quotaGroups.gemini.reserve.blocked, false);
+      assert.equal(live.sources.google.quotaGroups['claude-gpt'].exhaustedUntil, new Date(future).toISOString());
+      assert.deepEqual(Object.keys(live.sources.claude.models), ['claude-opus-5-5']);
+    }, {
+      fetch: async () => ({ ok: false, status: 404 }),
+      runCommand: async (cmd) => {
+        if (cmd === 'where.exe') return { exitCode: 0, stdout: 'C:\\tools\\agy.exe', stderr: '' };
+        assert.match(cmd, /agy\.exe$/i);
+        queries++;
+        const reset = new Date(future).toISOString();
+        return {
+          exitCode: 0, stderr: '', stdout: [
+            `Gemini Models\tWeekly Limit Remaining\t44%\t${reset}`,
+            `Claude and GPT models\tWeekly Limit Remaining\t0%\t${reset}`,
+          ].join('\n'),
+        };
+      },
+    });
+  });
 });

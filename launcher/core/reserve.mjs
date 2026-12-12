@@ -10,6 +10,19 @@ export const RESERVE_FRESH_MS = 120_000;
 const knownSubscriptionVendors = new Set(['openai', 'anthropic', 'google', 'github']);
 const isCodexAccount = (source) => source.kind === 'subscription' && source.vendor === 'openai';
 
+export const ANTIGRAVITY_QUOTA_GROUPS = { gemini: 'gemini models', 'claude-gpt': 'claude and gpt models' };
+
+export function antigravityQuotaGroup(modelId) {
+  return /^(?:claude|gpt)/i.test(modelId) ? 'claude-gpt' : 'gemini';
+}
+
+export function antigravityQuotaWindows(windows, group) {
+  return windows.filter((window) => {
+    const name = typeof window?.group === 'string' ? window.group.trim().toLowerCase() : 'gemini models';
+    return name === ANTIGRAVITY_QUOTA_GROUPS[group];
+  });
+}
+
 export function reservePercent(source) {
   const percent = source?.reservePercent;
   return source?.kind !== 'local' && Number.isInteger(percent) && percent > 0 && percent <= 100
@@ -79,13 +92,15 @@ export function reserveObservation(result) {
   const checkedAt = epoch(result?.observedAt ?? result?.at);
   if (checkedAt === null) return null;
   const reported = result.ok && Array.isArray(result.windows) ? result.windows : [];
-  const windows = reported.flatMap((window) => {
-    if (!window || typeof window !== 'object') return [{ remaining: null, resetsAt: null }];
+  const windows = reported.map((window) => {
+    if (!window || typeof window !== 'object') return { remaining: null, resetsAt: null };
     const resetsAt = epoch(window.resetsAt);
-    if (window.unlimited === true) return [{ remaining: 100, resetsAt: null }];
-    if (window.hasQuota === false || !Number.isFinite(window.usedPercent)) return [{ remaining: null, resetsAt }];
-    const remaining = Math.min(100, Math.max(0, 100 - window.usedPercent));
-    return [{ remaining: Math.round(remaining * 100) / 100, resetsAt }];
+    const group = typeof window.group === 'string' && window.group.trim();
+    const scope = group ? { group } : {};
+    if (window.unlimited === true) return { remaining: 100, resetsAt: null, ...scope };
+    if (Number.isFinite(window.usedPercent) && window.usedPercent >= 100 && !(window.remaining > 0)) return { remaining: 0, resetsAt, ...scope };
+    if (window.hasQuota === false || !Number.isFinite(window.usedPercent)) return { remaining: null, resetsAt, ...scope };
+    return { remaining: Math.min(100, Math.max(0, 100 - window.usedPercent)), resetsAt, ...scope };
   });
   return { checkedAt, windows };
 }
@@ -99,13 +114,16 @@ function fresh(observation, now) {
  * A fresh reading in every measured window is required to spend a protected
  * account. A window that has elapsed needs confirmation of the new quota.
  */
-export function sourceReserve(source, snapshot, now = Date.now()) {
+export function sourceReserve(source, snapshot, now = Date.now(), modelId) {
   const rows = snapshot?.sources;
   const entry = rows && Object.hasOwn(rows, source.id) ? rows[source.id] : null;
   const percent = source.kind === 'local' ? 0
     : Math.max(reservePercent(source), reservePercent({ reservePercent: entry?.percent }));
   const accountSources = entry?.accountSources ?? [source.id];
-  const windows = fresh(entry, now) && Array.isArray(entry.windows) && entry.identityKnown !== false ? entry.windows : [];
+  let windows = fresh(entry, now) && Array.isArray(entry.windows) && entry.identityKnown !== false ? entry.windows : [];
+  if (source.vendor === 'google' && modelId) {
+    windows = antigravityQuotaWindows(windows, antigravityQuotaGroup(modelId));
+  }
   const current = windows.filter((window) =>
     Number.isFinite(window?.remaining) && window.remaining >= 0 && window.remaining <= 100
     && (window.resetsAt === null || window.resetsAt > now),

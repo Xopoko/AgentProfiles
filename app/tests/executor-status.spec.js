@@ -75,3 +75,13 @@ test('local source checks distinguish unavailable models and failed probes', () 
   expect(executorStatus(claude, strata, local, now, { gateway: { up: false } }).kind).toBe('offline');
   expect(executorStatus(claude, strata, local, now, { gateway: { up: true } }).kind).toBe('ready');
 });
+
+test('only the affected Antigravity pool or protected account is unavailable', () => {
+  const agy = { agent: 'antigravity', model: 'gemini-4-neon-high' };
+  const google = { vendor: 'google', kind: 'subscription' };
+  const status = { ...healthy, quotaGroups: { gemini: { exhaustedUntil: future } } };
+  expect(executorStatus(agy, google, status, now).kind).toBe('exhausted');
+  const reserve = { blocked: true, percent: 20, reason: 'threshold', resetsAt: future };
+  expect(executorStatus(codex, openai, { ...healthy, reserve }, now).kind).toBe('reserved');
+  expect(executorStatus(codex, openai, { ...healthy, reserve: { ...reserve, resetsAt: past } }, now).kind).toBe('unknown');
+});
