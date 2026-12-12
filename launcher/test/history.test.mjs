@@ -3,7 +3,34 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { history } from '../core/index.mjs';
+import { history, parseReportHeader } from '../core/history.mjs';
+
+const selection = {
+  mode: 'lead',
+  requestedModel: 'gpt-6.1-terra',
+  tags: ['review'],
+  reason: 'Compare the existing changes with the specification.',
+};
+const events = [
+  {
+    at: '2026-12-11T11:00:00.000Z',
+    kind: 'skipped',
+    executor: 'codex-second',
+    source: 'openai-second',
+    model: 'gpt-6.1-terra',
+    reason: 'source-exhausted',
+    resetsAt: '2026-12-11T11:55:00.000Z',
+  },
+  {
+    at: '2026-12-11T11:00:00.000Z',
+    kind: 'assigned',
+    executor: 'codex-main',
+    source: 'openai-main',
+    model: 'gpt-6.1-terra',
+    reason: null,
+    resetsAt: null,
+  },
+];
 
 describe('history aggregation over sample reports', () => {
   it('aggregates counts per day, executor, agent, model, statuses, durations, fallbacks, and resets', async () => {
@@ -72,6 +99,16 @@ describe('history aggregation over sample reports', () => {
           '- Updated: 2026-12-11T11:00:30.000Z',
           '- Harness: codex',
           '- Model: gpt-6.1-terra',
+          '- Source: openai-main',
+          '- Read only: true',
+          '- Finished: 2026-12-11T11:00:30.000Z',
+          '- Working directory: D:\\Project',
+          `- Routing: ${JSON.stringify({ selection, events })}`,
+          '',
+          '## Task',
+          '',
+          '- Source: do-not-read',
+          '- Routing: {"selection":{"mode":"local"}}',
         ].join('\n'),
         'utf8',
       );
@@ -128,6 +165,35 @@ describe('history aggregation over sample reports', () => {
       assert.equal(stats.byModel['gpt-6.2-sol'].total, 1);
       assert.equal(stats.byModel['gpt-6.1-terra'].failed, 1);
 
+      assert.deepEqual(stats.recentRuns.map(({ id }) => id), ['r3', 'r2', 'r1']);
+      assert.deepEqual(stats.recentRuns[0], {
+        id: 'r3',
+        task: 'Failing test',
+        orchestrator: 'codex',
+        executor: 'codex-main',
+        agent: 'codex',
+        model: 'gpt-6.1-terra',
+        source: 'openai-main',
+        account: null,
+        startedAt: '2026-12-11T11:00:00.000Z',
+        finishedAt: '2026-12-11T11:00:30.000Z',
+        updatedAt: '2026-12-11T11:00:30.000Z',
+        durationMs: 30_000,
+        cwd: 'D:\\Project',
+        status: 'failed',
+        readOnly: true,
+        selection,
+        events,
+        fallback: null,
+      });
+      assert.equal(stats.recentRuns[1].fallback, 'Codex exhausted');
+      assert.deepEqual(stats.recentRuns[1].events, []);
+      assert.equal(stats.recentRuns[1].selection, null);
+      assert.equal(stats.recentRuns[1].readOnly, null);
+      assert.equal(stats.recentRuns[2].finishedAt, '2026-12-10T10:01:00.000Z');
+      assert.equal(stats.recentRuns[2].source, null);
+      assert.equal(stats.recentRuns[2].account, 'Second');
+
       // All-time (days: null) includes the old legacy report too
       const allStats = await history({ days: null }, {
         home: dir,
@@ -138,5 +204,39 @@ describe('history aggregation over sample reports', () => {
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('routing metadata for unfinished reports', () => {
+  const meta = {
+    id: 'run',
+    defaultOrch: 'claude',
+    birthtimeMs: 0,
+    mtimeMs: Date.parse('2026-12-11T11:01:00.000Z'),
+  };
+
+  it('keeps valid metadata and observes the effective read-only sandbox', () => {
+    const raw = JSON.stringify({
+      selection: { ...selection, tags: [' review ', 'review', false, null] },
+      events: [events[0], { ...events[1], kind: 'unknown' }, { ...events[1], at: 'invalid' }],
+    });
+    const report = parseReportHeader([
+      '# Claude subagent run',
+      '- Status: running',
+      '- Read only: false',
+      '- Sandbox: read-only',
+      `- Routing: ${raw}`,
+    ].join('\r\n'), meta);
+    assert.equal(report.status, 'running');
+    assert.equal(report.readOnly, true);
+    assert.equal(report.finishedMs, null);
+    assert.deepEqual(report.selection, selection);
+    assert.deepEqual(report.events, [events[0]]);
+  });
+
+  it('treats a truncated routing line as missing metadata', () => {
+    const report = parseReportHeader('- Status: running\n- Routing: {"selection":', meta);
+    assert.equal(report.selection, null);
+    assert.deepEqual(report.events, []);
   });
 });

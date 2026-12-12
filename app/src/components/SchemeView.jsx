@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { PanelRightOpen } from 'lucide-react';
+import { ArrowLeft, PanelRightOpen } from 'lucide-react';
 import { ReactFlowProvider } from '@xyflow/react';
 import { LibraryPanel } from './LibraryPanel.jsx';
 import { SchemeCanvas } from './SchemeCanvas.jsx';
@@ -18,6 +18,8 @@ import {
 } from '../domain/catalog.js';
 
 export function SchemeView({
+  onBack,
+  onAddSource,
   scheme,
   schemeSource,
   catalog,
@@ -335,22 +337,6 @@ export function SchemeView({
     [onMutate, selected, onClearSelection]
   );
 
-  const handleAddSource = useCallback(() => {
-    let createdId = null;
-    onMutate('Добавлен новый источник', (draft) => {
-      const existingIds = draft.sources.map((s) => s.id);
-      createdId = makeUniqueId('source', existingIds);
-      draft.sources.push({
-        id: createdId,
-        kind: 'api',
-        vendor: 'openrouter',
-        name: 'Новый API',
-        keyEnv: 'API_KEY',
-      });
-    });
-    if (createdId) onSelect({ type: 'source', id: createdId });
-  }, [onMutate, onSelect]);
-
   const handleDeleteSource = useCallback(
     (sourceId) => {
       onMutate('Источник удалён', (draft) => {
@@ -625,13 +611,14 @@ export function SchemeView({
           activeLibDragRef.current = null;
           setDropHover(null);
         }}
-        onAddSource={handleAddSource}
+        onAddSource={onAddSource}
         agentUpdates={agentUpdates}
         updatingAgents={updatingAgents}
         onUpdateAgent={onUpdateAgent}
       />
 
       <div className="canvas-column">
+        <button type="button" className="ap-button levels-back" onClick={onBack}><ArrowLeft size={16} />К схеме</button>
         {schemeSource === 'seed' && (
           <div className="seed-banner" role="note" data-testid="seed-banner">
             Первая правка сохранит схему, собранную из текущих настроек.
@@ -683,7 +670,7 @@ export function SchemeView({
           onDeleteExecutor={handleDeleteExecutor}
           onDeleteLevel={handleDeleteLevel}
           onMoveLevel={handleReorderLevel}
-          onAddSource={handleAddSource}
+          onAddSource={onAddSource}
           onAddExecutor={canvasActions.onAddExecutor}
           onDeleteSource={handleDeleteSource}
           nowMs={nowMs}

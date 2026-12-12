@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { parseReportHeader, reportRun, REPORT_HEADER_BYTES } from './history.mjs';
 import { resolveAgentBinary } from './catalog.mjs';
 import {
   HIDDEN_ENV,
@@ -8,7 +9,17 @@ import {
   readJsonFile,
 } from './paths.mjs';
 import { clearExhaustion, loadScheme, mainAccountSources, readUsage } from './scheme.mjs';
-import { DEFAULT_STRATA_URL, planFromCodexAuth, slugify } from './seed.mjs';
+import {
+  assembleReserveSnapshot,
+  codexQuotaIdentity,
+  publishReserveSnapshot,
+  readReserveSnapshot,
+  reserveObservation,
+  reservePercent,
+  resolveReserveAccounts,
+  sourceReserve,
+} from './reserve.mjs';
+import { DEFAULT_STRATA_URL, planFromCodexAuth } from './seed.mjs';
 
 const PROBE_TIMEOUT_MS = 15_000;
 const PROBE_CACHE_MS = 60_000;
@@ -79,7 +90,9 @@ export function mapCodexRateLimits(result, opts = {}) {
     if (!win || typeof win !== 'object') continue;
     windows.push({
       name: codexWindowName(win, slot, now),
-      usedPercent: roundPct(Number(win.usedPercent ?? 0)),
+      usedPercent: typeof win.usedPercent === 'number' && Number.isFinite(win.usedPercent)
+        ? roundPct(win.usedPercent)
+        : null,
       resetsAt: toIsoFromEpoch(win.resetsAt),
     });
   }
@@ -231,7 +244,7 @@ const LIFTED_BELOW_PERCENT = 90;
  */
 export function exhaustionLifted(untilMs, windows) {
   if (!Array.isArray(windows) || windows.length === 0) return false;
-  if (windows.some((w) => Number(w?.usedPercent ?? 0) >= LIFTED_BELOW_PERCENT)) return false;
+  if (windows.some((w) => !Number.isFinite(w?.usedPercent) || w.usedPercent >= LIFTED_BELOW_PERCENT)) return false;
   return !windows.some((w) => {
     const at = w?.resetsAt ? Date.parse(w.resetsAt) : NaN;
     return Number.isFinite(at) && Math.abs(at - untilMs) <= 60_000;
@@ -404,12 +417,12 @@ async function fetchJson(ctx, url, timeoutMs = PROBE_TIMEOUT_MS) {
   }
 }
 
-async function cachedProbe(ctx, key, fn) {
+async function cachedProbe(ctx, key, fn, valid = () => true) {
   const useCache = !ctx.isCustom && !ctx.bypassCache;
   const now = ctx.now();
   if (useCache) {
     const hit = probeCache.get(key);
-    if (hit && now - hit.at < PROBE_CACHE_MS) {
+    if (hit && now - hit.at < PROBE_CACHE_MS && valid(hit.value, now)) {
       return hit.value;
     }
   }
@@ -420,65 +433,49 @@ async function cachedProbe(ctx, key, fn) {
   return value;
 }
 
-/**
- * Parse the bullet header of a report file (first ~4KB) for running agent detection.
- * @param {string} headerText
- */
-function parseReportHeaderQuick(headerText) {
-  const taskIdx = headerText.indexOf('\n## Task');
-  const head = taskIdx >= 0 ? headerText.slice(0, taskIdx) : headerText;
-  const fields = new Map();
-  let titleAgent = null;
-  let titleId = null;
+async function quotaProbe(ctx, key, fn) {
+  return cachedProbe(ctx, key, async () => ({ ...await fn(), observedAt: ctx.now() }), (value, now) => {
+    const observedAt = value.observedAt;
+    return !value.windows?.some(({ resetsAt }) => {
+      const end = Date.parse(resetsAt);
+      return end > observedAt && end <= now;
+    });
+  });
+}
 
-  for (const rawLine of head.split(/\r?\n/)) {
-    if (!titleAgent) {
-      const h = /^#\s+(.+?)\s+subagent\s+(\S+)\s*$/i.exec(rawLine);
-      if (h) {
-        titleAgent = h[1].trim();
-        titleId = h[2].trim();
-        continue;
+async function probeGoogleQuota(ctx, agyBin) {
+  return quotaProbe(ctx, 'google:agy', async () => {
+    if (!agyBin) return { ok: false, error: 'agy CLI не найден.' };
+    try {
+      const res = await ctx.runCommand(agyBin, ['usage'], {
+        env: { ...ctx.env, ...HIDDEN_ENV },
+        timeoutMs: PROBE_TIMEOUT_MS,
+      });
+      if (res.exitCode !== 0) {
+        return { ok: false, error: res.stderr.trim() || `agy usage вернул код ${res.exitCode}` };
       }
+      return parseAgyUsage(res.stdout);
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
-    const m = /^-\s+([^:]+):\s*(.*)$/.exec(rawLine);
-    if (m) {
-      fields.set(m[1].trim(), m[2].trim());
+  });
+}
+
+async function probeCopilotQuota(ctx) {
+  return quotaProbe(ctx, 'github:copilot', async () => {
+    try {
+      const res = await ctx.runCommand('gh', ['api', 'copilot_internal/user'], {
+        env: { ...ctx.env, ...HIDDEN_ENV },
+        timeoutMs: PROBE_TIMEOUT_MS,
+      });
+      if (res.exitCode !== 0) {
+        return { ok: false, error: res.stderr.trim() || `gh api вернул код ${res.exitCode}` };
+      }
+      return parseCopilotUserQuota(JSON.parse(res.stdout));
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
-  }
-  return { titleAgent, titleId, fields };
-}
-
-function normalizeAgentFromReport(harness, titleAgent) {
-  const h = (harness || '').toLowerCase();
-  if (h === 'codex') return 'codex';
-  if (h === 'antigravity') return 'antigravity';
-  if (h === 'copilot' || h === 'local') return 'copilot';
-  if (h === 'native' || h === 'claude-code' || h === 'claude') return 'claude-code';
-  const t = (titleAgent || '').toLowerCase();
-  if (t === 'gemini') return 'antigravity';
-  if (t === 'copilot' || t === 'local') return 'copilot';
-  if (t === 'claude') return 'claude-code';
-  return 'codex';
-}
-
-function inferExecutorId(fields, agent) {
-  const explicit = fields.get('Executor');
-  if (explicit) return explicit;
-  const harness = (fields.get('Harness') || '').toLowerCase();
-  if (harness === 'local') return 'qwen';
-  if (agent === 'codex') {
-    const account = fields.get('Account');
-    return account ? `codex-${slugify(account)}` : 'codex';
-  }
-  if (agent === 'antigravity') return 'agy';
-  if (agent === 'copilot') return 'copilot';
-  if (agent === 'claude-code') return 'claude';
-  return agent;
-}
-
-function cleanModelValue(raw) {
-  if (!raw) return null;
-  return raw.replace(/\s*\(default\)\s*$/i, '').trim() || null;
+  });
 }
 
 /**
@@ -514,7 +511,7 @@ async function findRunningAgents(ctx, now) {
   let cursor = 0;
 
   async function worker() {
-    const buf = Buffer.alloc(4096);
+    const buf = Buffer.alloc(REPORT_HEADER_BYTES);
     while (cursor < files.length) {
       const item = files[cursor++];
       let fh;
@@ -526,35 +523,17 @@ async function findRunningAgents(ctx, now) {
         fh = await fs.open(item.filePath, 'r');
         const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
         const header = buf.toString('utf8', 0, bytesRead);
-        if (!/^- Status:\s*running\s*$/m.test(header)) continue;
+        if (!/^- Status:\s*running\s*$/im.test(header)) continue;
 
-        const { titleAgent, titleId, fields } = parseReportHeaderQuick(header);
-        if ((fields.get('Status') || '').toLowerCase() !== 'running') continue;
-
-        const updatedStr = fields.get('Updated');
-        const updatedMs = updatedStr ? Date.parse(updatedStr) : NaN;
-        if (!Number.isFinite(updatedMs)) continue;
-        if (now - updatedMs > RUNNING_STALE_MS) continue;
-
-        const startedStr = fields.get('Started');
-        const startedMs = startedStr ? Date.parse(startedStr) : NaN;
-        const startedAt = Number.isFinite(startedMs)
-          ? new Date(startedMs).toISOString()
-          : st.birthtimeMs > 0 && st.birthtimeMs <= updatedMs
-            ? new Date(st.birthtimeMs).toISOString()
-            : new Date(updatedMs).toISOString();
-
-        const agent = normalizeAgentFromReport(fields.get('Harness'), titleAgent);
-        running.push({
-          id: titleId || item.id,
-          orchestrator: fields.get('Orchestrator') || item.defaultOrch,
-          executor: inferExecutorId(fields, agent),
-          agent,
-          model: cleanModelValue(fields.get('Model')),
-          task: fields.get('Task') || '',
-          cwd: fields.get('Working directory') || '',
-          startedAt,
+        const rec = parseReportHeader(header, {
+          id: item.id,
+          defaultOrch: item.defaultOrch,
+          birthtimeMs: st.birthtimeMs,
+          mtimeMs: st.mtimeMs,
         });
+        if (rec.status !== 'running' || !Number.isFinite(rec.reportedUpdatedMs)) continue;
+        if (now - rec.reportedUpdatedMs > RUNNING_STALE_MS) continue;
+        running.push({ ...reportRun(rec), cwd: rec.cwd || '' });
       } catch {
         // Skip unreadable or vanished files.
       } finally {
@@ -571,8 +550,8 @@ async function findRunningAgents(ctx, now) {
   return running;
 }
 
-async function probeOpenAiSource(ctx, codexBin, home, now) {
-  return await cachedProbe(ctx, `openai:${home}`, async () => {
+async function probeOpenAiSource(ctx, codexBin, home, now, identity) {
+  return quotaProbe(ctx, `openai:${home}:${identity ?? ''}`, async () => {
     const plan = await planFromCodexAuth(home);
     if (!(await isDir(home))) {
       return { ok: false, ...(plan ? { plan } : {}), error: 'Папка аккаунта не найдена.' };
@@ -582,6 +561,9 @@ async function probeOpenAiSource(ctx, codexBin, home, now) {
     }
     try {
       const rpcRes = await probeCodexRateLimitsRpc(ctx, codexBin, home);
+      if (identity && identity !== await codexQuotaIdentity(home)) {
+        return { ok: false, error: 'Аккаунт Codex сменился во время проверки лимита.' };
+      }
       return mapCodexRateLimits(rpcRes, { plan, now });
     } catch (err) {
       return {
@@ -636,6 +618,45 @@ export async function liftStaleCodexMarks(envOpts = {}) {
 }
 
 /**
+ * Refresh only protected subscription accounts required by the pending route.
+ * The existing probe cache prevents repeated network reads within the cache TTL.
+ */
+export async function refreshReserveSnapshot(ctx, scheme, { sourceIds, force = false } = {}) {
+  const sources = scheme?.sources ?? [];
+  const selection = Boolean(scheme?.rules?.selection);
+  if (!selection && !sources.some(reservePercent)) return null;
+  const accounts = await resolveReserveAccounts(ctx, sources);
+  const cached = await readReserveSnapshot(ctx, scheme, accounts);
+  const now = ctx.now();
+  const candidates = new Map();
+  const ids = sourceIds ? new Set(sourceIds) : null;
+  for (const account of accounts) {
+    const { source, isSharedVendor, identity, identityKnown } = account;
+    if (!account.percent || !isSharedVendor || !identityKnown || source.off || (ids && !ids.has(source.id))) continue;
+    if (source.vendor === 'anthropic' || (!force && sourceReserve(source, cached, now).reason !== 'unknown')) continue;
+    if (!candidates.has(identity)) candidates.set(identity, account);
+  }
+  if (!candidates.size) return cached;
+
+  const selected = [...candidates.values()];
+  const probeContext = force ? { ...ctx, bypassCache: true } : ctx;
+  const [codexBin, agyBin] = await Promise.all([
+    selected.some(({ source }) => source.vendor === 'openai') ? resolveAgentBinary(ctx, 'codex') : null,
+    selected.some(({ source }) => source.vendor === 'google') ? resolveAgentBinary(ctx, 'antigravity') : null,
+  ]);
+  const observations = new Map(await Promise.all(
+    selected.map(async ({ source, identity }) => {
+      const result = source.vendor === 'openai'
+        ? await probeOpenAiSource(probeContext, codexBin, sourceHome(ctx, source), now, identity)
+        : source.vendor === 'google' ? await probeGoogleQuota(probeContext, agyBin)
+          : await probeCopilotQuota(probeContext);
+      return [source.id, reserveObservation(result)];
+    }),
+  ));
+  return publishReserveSnapshot(ctx, accounts, observations, { fallback: cached, selection });
+}
+
+/**
  * Probe live usage, resets, services, and running agents.
  * Read-only, parallel probes, 15s timeout per probe, 60s probe cache.
  *
@@ -653,60 +674,40 @@ export async function status(envOpts = {}) {
   ]);
 
   // Resolve binaries needed for probes once
-  const needCodex = schemeSources.some((s) => s?.vendor === 'openai' && s?.kind === 'subscription');
-  const needAgy = schemeSources.some((s) => s?.vendor === 'google');
+  const needCodex = schemeSources.some((s) => !s.off && s.vendor === 'openai' && s.kind === 'subscription');
+  const needAgy = schemeSources.some((s) => !s.off && s.vendor === 'google');
   const [codexBin, agyBin] = await Promise.all([
     needCodex ? resolveAgentBinary(ctx, 'codex') : Promise.resolve(null),
     needAgy ? resolveAgentBinary(ctx, 'antigravity') : Promise.resolve(null),
   ]);
 
-  const mainAccounts = await mainAccountSources(scheme, ctx).catch(() => ({ main: new Set(), unknown: new Set() }));
+  const [mainAccounts, accounts] = await Promise.all([
+    mainAccountSources(scheme, ctx).catch(() => ({ main: new Set(), unknown: new Set() })),
+    resolveReserveAccounts(ctx, schemeSources),
+  ]);
+  const accountInfo = new Map(accounts.map((account) => [account.source.id, account]));
   // Probe each source in parallel
   const sourceEntries = await Promise.all(
     schemeSources.map(async (src) => {
       const exh = bySourceId.get(src.id) ?? { exhaustedUntil: null, lastResetAttempt: null };
+      const { identity, accountSources } = accountInfo.get(src.id);
+      const mainFlag = accountSources.some((id) => mainAccounts.main.has(id)) ? { mainAccount: true } : {};
+
+      if (src.off) return [src.id, { ok: false, exhaustedUntil: exh.exhaustedUntil, ...mainFlag }];
 
       if (src.vendor === 'openai' && src.kind === 'subscription') {
-        const result = await probeOpenAiSource(ctx, codexBin, sourceHome(ctx, src), now);
+        const result = await probeOpenAiSource(ctx, codexBin, sourceHome(ctx, src), now, identity);
         const exhaustedUntil = await settleCodexMark(ctx, src, exh.exhaustedUntil, result);
-        return [src.id, { ...result, exhaustedUntil, ...(mainAccounts.main.has(src.id) ? { mainAccount: true } : {}) }];
+        return [src.id, { ...result, exhaustedUntil, ...mainFlag }];
       }
 
       if (src.vendor === 'google') {
-        const result = await cachedProbe(ctx, 'google:agy', async () => {
-          if (!agyBin) return { ok: false, error: 'agy CLI не найден.' };
-          try {
-            const res = await ctx.runCommand(agyBin, ['usage'], {
-              env: { ...ctx.env, ...HIDDEN_ENV },
-              timeoutMs: PROBE_TIMEOUT_MS,
-            });
-            if (res.exitCode !== 0) {
-              return { ok: false, error: res.stderr.trim() || `agy usage вернул код ${res.exitCode}` };
-            }
-            return parseAgyUsage(res.stdout);
-          } catch (err) {
-            return { ok: false, error: err instanceof Error ? err.message : String(err) };
-          }
-        });
+        const result = await probeGoogleQuota(ctx, agyBin);
         return [src.id, { ...result, exhaustedUntil: exh.exhaustedUntil }];
       }
 
       if (src.vendor === 'github') {
-        const result = await cachedProbe(ctx, 'github:copilot', async () => {
-          try {
-            const res = await ctx.runCommand('gh', ['api', 'copilot_internal/user'], {
-              env: { ...ctx.env, ...HIDDEN_ENV },
-              timeoutMs: PROBE_TIMEOUT_MS,
-            });
-            if (res.exitCode !== 0) {
-              return { ok: false, error: res.stderr.trim() || `gh api вернул код ${res.exitCode}` };
-            }
-            const parsed = JSON.parse(res.stdout);
-            return parseCopilotUserQuota(parsed);
-          } catch (err) {
-            return { ok: false, error: err instanceof Error ? err.message : String(err) };
-          }
-        });
+        const result = await probeCopilotQuota(ctx);
         return [src.id, { ...result, exhaustedUntil: exh.exhaustedUntil }];
       }
 
@@ -783,6 +784,15 @@ export async function status(envOpts = {}) {
   );
 
   const sourcesStatus = Object.fromEntries(sourceEntries);
+  const observations = new Map(sourceEntries.map(([id, value]) => [id, reserveObservation(value)]));
+  const selection = Boolean(scheme?.rules?.selection);
+  const reserveSnapshot = selection || schemeSources.some(reservePercent)
+    ? await publishReserveSnapshot(ctx, accounts, observations, { selection })
+    : assembleReserveSnapshot(accounts, null, observations);
+  const quotaNow = ctx.now();
+  for (const source of schemeSources) {
+    sourcesStatus[source.id].reserve = sourceReserve(source, reserveSnapshot, quotaNow);
+  }
 
   // Services: gateway & strata
   const gatewayBaseRaw = (await ctx.setting('ANTHROPIC_BASE_URL'))?.trim().replace(/\/+$/, '');
@@ -801,7 +811,7 @@ export async function status(envOpts = {}) {
   });
 
   // Reuse strata source probe if present, otherwise probe default URL directly.
-  const strataSource = schemeSources.find((s) => s?.vendor === 'strata');
+  const strataSource = schemeSources.find((s) => !s.off && s.vendor === 'strata');
   let strataService;
   if (strataSource && sourcesStatus[strataSource.id]) {
     const st = sourcesStatus[strataSource.id];

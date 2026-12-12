@@ -48,9 +48,14 @@ async function installFakeApi(page, initialFixture = fixture) {
   }, initialFixture);
 }
 
+async function openLevels(page) {
+  await page.goto('/');
+  await page.getByTestId('open-levels').click();
+}
+
 test('renders levels and executors in order', async ({ page }) => {
   await installFakeApi(page);
-  await page.goto('/');
+  await openLevels(page);
 
   await expect(page.getByTestId('scheme-canvas')).toHaveAttribute('data-ready', 'true');
   await expect(page.getByTestId('level-l1')).toBeVisible();
@@ -90,7 +95,7 @@ test('renders levels and executors in order', async ({ page }) => {
 
 test('dragging an executor to another level calls save with the new order', async ({ page }) => {
   await installFakeApi(page);
-  await page.goto('/');
+  await openLevels(page);
 
   await expect(page.getByTestId('scheme-canvas')).toHaveAttribute('data-ready', 'true');
   const sourceCard = page.getByTestId('executor-codex-main');
@@ -124,7 +129,7 @@ test('dragging an executor to another level calls save with the new order', asyn
 
 test('toggling an executor off keeps the card in place and saves off: true', async ({ page }) => {
   await installFakeApi(page);
-  await page.goto('/');
+  await openLevels(page);
 
   const card = page.getByTestId('executor-codex-second');
   await expect(card).toBeVisible();
@@ -153,7 +158,7 @@ test('toggling an executor off keeps the card in place and saves off: true', asy
 
 test('Main source resets switch is locked', async ({ page }) => {
   await installFakeApi(page);
-  await page.goto('/');
+  await openLevels(page);
 
   const close = page.getByRole('button', { name: 'Закрыть инспектор' });
   const mainNode = page.getByTestId('source-openai-main');
@@ -212,7 +217,7 @@ test('an agent behind its latest release gets an update button that updates it',
       copilot: { installed: true, via: 'self', current: '1.0.125', latest: '1.0.125', available: false },
     },
   });
-  await page.goto('/');
+  await openLevels(page);
   const button = page.getByTestId('lib-update-codex');
   await expect(button).toBeVisible();
   await expect(button).toHaveAttribute('title', /→ 0\.177\.3/);
@@ -225,7 +230,7 @@ test('an agent behind its latest release gets an update button that updates it',
 
 test('a level accepts a new executor without a drag, undo restores its slot', async ({ page }) => {
   await installFakeApi(page);
-  await page.goto('/');
+  await openLevels(page);
   const slot = page.getByTestId('level-l3').getByRole('button', { name: 'Добавить исполнителя' });
   await slot.click();
   const dialog = page.getByRole('dialog', { name: 'Новый исполнитель' });
@@ -244,7 +249,7 @@ test('a level accepts a new executor without a drag, undo restores its slot', as
 
 test('collapsed panels reopen via settings and search without losing access to sources and rules', async ({ page }) => {
   await installFakeApi(page);
-  await page.goto('/');
+  await openLevels(page);
   await page.getByRole('button', { name: 'Свернуть настройки' }).click();
   await expect(page.getByTestId('inspector')).toHaveCount(0);
   await page.getByRole('button', { name: 'Настройки схемы' }).click();
@@ -269,7 +274,7 @@ test('exhausted, unavailable and unreported sources stay distinct from switches'
   data.status.sources.strata = { ok: false, error: 'Сервер не отвечает' };
   delete data.status.sources.google;
   await installFakeApi(page, data);
-  await page.goto('/');
+  await openLevels(page);
   const copilot = page.getByTestId('executor-copilot');
   await expect(copilot).toContainText('Лимит исчерпан');
   await expect(copilot.getByRole('switch')).toHaveAttribute('aria-checked', 'true');
@@ -288,7 +293,7 @@ test('the initial route fits small and wide windows and resizes with the panels'
   await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
   await installFakeApi(page);
   await page.setViewportSize({ width: 1100, height: 700 });
-  await page.goto('/');
+  await openLevels(page);
   await expect(page.getByTestId('scheme-canvas')).toHaveAttribute('data-ready', 'true');
   const routeFits = () => page.evaluate(() => {
     const canvas = document.querySelector('.canvas-shell').getBoundingClientRect();
@@ -313,7 +318,7 @@ test('the initial route fits small and wide windows and resizes with the panels'
 
 test('dropping an agent on a full level adds a second row and keeps the following level clear', async ({ page }) => {
   await installFakeApi(page);
-  await page.goto('/');
+  await openLevels(page);
   await expect(page.getByTestId('scheme-canvas')).toHaveAttribute('data-ready', 'true');
   await page.getByTestId('lib-agent-copilot').dragTo(page.getByTestId('executor-codex-main'));
   const dialog = page.getByRole('dialog', { name: 'Новый исполнитель' });
@@ -331,7 +336,7 @@ test('dropping an agent on a full level adds a second row and keeps the followin
 
 test('moving an entire level preserves the order of its executors', async ({ page }) => {
   await installFakeApi(page);
-  await page.goto('/');
+  await openLevels(page);
   await expect(page.getByTestId('scheme-canvas')).toHaveAttribute('data-ready', 'true');
   const from = await page.getByTestId('level-l1').locator('.level-header').boundingBox();
   const to = await page.getByTestId('level-l2').locator('.level-header').boundingBox();
@@ -344,4 +349,138 @@ test('moving an entire level preserves the order of its executors', async ({ pag
   )).toEqual(['l2', 'l1', 'l3', 'l4']);
   const saved = await page.evaluate(() => window.__savedCalls.at(-1).scheme.subagents.levels[1]);
   expect(saved).toEqual(fixture.scheme.subagents.levels[0]);
+});
+
+test('edits free-form tags and notes, swaps accounts and keeps the original routing guide', async ({ page }) => {
+  await installFakeApi(page);
+  await page.goto('/');
+  await expect(page.getByTestId('profile-gpt-6.2-sol')).toHaveClass(/lit/);
+  await page.getByRole('button', { name: 'Добавить тег для Sol 6.2' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Новый тег').fill('отладка');
+  await dialog.getByRole('button', { name: 'Добавить' }).click();
+  await page.getByRole('tab', { name: 'Модели' }).click();
+  const editor = page.getByTestId('model-tag-input');
+  await editor.fill('проблемы синхронизации');
+  await editor.press('Enter');
+  await page.getByTestId('model-strong').fill('Многофайловые правки');
+  await page.getByTestId('model-avoid').click();
+  await page.getByTestId('model-account-up-codex-main').click();
+  await expect.poll(() => page.evaluate(() => window.__savedCalls.at(-1)?.scheme.subagents.levels[0].executors[0].id))
+    .toBe('codex-main');
+  const saved = await page.evaluate(() => window.__savedCalls.at(-1).scheme);
+  expect(saved.rules.selection.mode).toBe('lead');
+  expect(saved.rules.selection.models[0]).toMatchObject({
+    model: 'gpt-6.2-sol', tags: ['отладка', 'проблемы синхронизации'], strong: 'Многофайловые правки',
+  });
+  expect(saved.rules.models).toEqual(fixture.scheme.rules.models);
+  expect(saved.rules.guide).toEqual(fixture.scheme.rules.guide);
+  expect(saved.subagents.levels.slice(1)).toEqual(fixture.scheme.subagents.levels.slice(1));
+});
+
+test('shows only connected integration types, supports reserves, and does not fabricate explanations', async ({ page }) => {
+  await installFakeApi(page);
+  await page.goto('/');
+  await expect(page.locator('.pg-host')).toHaveCount(2);
+  await expect(page.getByTestId('run-inspector')).not.toContainText('Почему эта модель');
+  await page.getByRole('button', { name: 'Следующий запуск' }).click();
+  await expect(page.getByTestId('profile-gemini-4-neon-high')).toHaveClass(/lit/);
+  await page.getByRole('tab', { name: 'Агенты' }).click();
+  await expect(page.getByTestId('lead-switch-codex')).toHaveAttribute('aria-checked', 'false');
+  await expect(page.getByTestId('agent-row-antigravity').getByRole('switch')).toHaveCount(0);
+  await page.getByRole('tab', { name: 'Источники' }).click();
+  await page.getByTestId('source-row-openai-main').click();
+  const slider = page.getByTestId('source-reserve');
+  await slider.press('ArrowRight');
+  await expect.poll(() => page.evaluate(() =>
+    window.__savedCalls.at(-1)?.scheme.sources.find(s => s.id === 'openai-main').reservePercent || 0
+  )).toBeGreaterThan(0);
+  await expect(page.getByTestId('source-autoreset')).toBeDisabled();
+});
+
+test('the actual report, including reasons and a failed first choice, can be opened on the graph', async ({ page }) => {
+  const data = structuredClone(fixture);
+  data.status.running = [];
+  data.history.recentRuns = [{
+    ...fixture.status.running[0], status: 'completed', durationMs: 2000, source: 'openai-second',
+    selection: { mode: 'lead', tags: ['тесты'], reason: 'Нужен регрессионный тест' },
+    events: [{ kind: 'skipped', executor: 'codex-main', source: 'openai-main', reason: 'reserve-threshold' }],
+  }];
+  await installFakeApi(page, data);
+  await page.goto('/');
+  await page.getByRole('tab', { name: 'Запуски' }).click();
+  await page.getByTestId('run-row-a1b2').click();
+  await expect(page.getByTestId('run-inspector')).toContainText('Нужен регрессионный тест');
+  await expect(page.getByTestId('run-timeline')).toContainText('Достигнут личный резерв');
+  await page.getByRole('button', { name: 'Показать на схеме' }).click();
+  await expect(page.getByTestId('profile-gpt-6.2-sol')).toHaveClass(/lit/);
+  expect(await page.evaluate(() => window.__savedCalls)).toEqual([]);
+});
+
+test('auto mode changes and model ordering are persisted separately from executor levels', async ({ page }) => {
+  await installFakeApi(page);
+  await page.goto('/');
+  await page.getByTestId('open-selection').click();
+  await page.getByRole('radio', { name: 'Ведущий агент' }).check();
+  await page.getByRole('button', { name: 'Заполнить пустые теги' }).click();
+  await expect(page.getByTestId('profile-gemini-4-neon-high')).toContainText('поиск');
+  await page.getByRole('radio', { name: 'Локальная модель' }).check();
+  await page.getByRole('button', { name: 'Повысить приоритет gemini-4-neon-high' }).click();
+  await expect.poll(() => page.evaluate(() =>
+    window.__savedCalls.at(-1)?.scheme.rules.selection.models[0].model
+  )).toBe('gemini-4-neon-high');
+  const saved = await page.evaluate(() => window.__savedCalls.at(-1).scheme);
+  expect(saved.rules.selection.mode).toBe('local');
+  expect(saved.subagents).toEqual(fixture.scheme.subagents);
+  await page.getByRole('button', { name: 'Вернуться к правилам уровней' }).click();
+  await expect.poll(() => page.evaluate(() => window.__savedCalls.at(-1)?.scheme.rules.selection)).toBeUndefined();
+  await page.getByRole('radio', { name: 'Ведущий агент' }).check();
+  await expect.poll(() => page.evaluate(() => window.__savedCalls.at(-1)?.scheme.rules.selection?.models)).toEqual(saved.rules.selection.models);
+});
+
+test('adds an existing catalog model to the graph with a compatible account', async ({ page }) => {
+  const data = structuredClone(fixture);
+  data.catalog.models = {
+    'claude-code': { anthropic: [{ id: 'claude-opus-5-5', name: 'Opus 5.5' }] },
+    antigravity: { google: [{ id: 'gemini-4-neon-high', name: 'Gemini 4 Neon' }] },
+    copilot: { github: [{ id: 'auto', name: 'Auto' }] },
+  };
+  await installFakeApi(page, data);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Модель', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('combobox', { name: 'Модель', exact: true }).selectOption('claude-opus-5-5');
+  await expect(dialog.getByRole('combobox', { name: 'Агент и источник' }).locator('option:checked')).toContainText('Claude Code');
+  await dialog.getByRole('button', { name: 'Добавить', exact: true }).click();
+  await expect(page.getByTestId('models-view')).toBeVisible();
+  await page.getByRole('tab', { name: 'Схема' }).click();
+  await expect(page.getByTestId('profile-claude-opus-5-5')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => window.__savedCalls.at(-1)?.scheme.subagents.levels.at(-1).executors[0]))
+    .toMatchObject({ model: 'claude-opus-5-5', agent: 'claude-code', source: 'anthropic' });
+});
+
+test('maps the qualified local model in a Copilot report to the right account', async ({ page }) => {
+  const data = structuredClone(fixture);
+  data.status.running = [{
+    ...fixture.status.running[0], model: 'strata/qwen4', executor: 'qwen', agent: 'copilot', source: 'strata',
+  }];
+  await installFakeApi(page, data);
+  await page.goto('/');
+  await expect(page.getByTestId('profile-qwen4').locator('.pg-account.actual')).toBeVisible();
+});
+
+test('preparing notes and tags in the catalog leaves the active rules intact', async ({ page }) => {
+  await installFakeApi(page);
+  await page.goto('/');
+  await page.getByRole('tab', { name: 'Модели' }).click();
+  await page.getByTestId('model-item-claude-opus-5-5').click();
+  await page.getByTestId('model-strong').fill('Работа с персонажами');
+  const field = page.getByTestId('model-tag-input');
+  await field.fill('#сюжет');
+  await field.press('Enter');
+  await expect.poll(() => page.evaluate(() => window.__savedCalls.at(-1)?.scheme.rules.savedSelection?.models.at(-1)))
+    .toMatchObject({ model: 'claude-opus-5-5', strong: 'Работа с персонажами', tags: ['сюжет'] });
+  const saved = await page.evaluate(() => window.__savedCalls.at(-1).scheme);
+  expect(saved.rules.selection).toBeUndefined();
+  expect(saved.subagents).toEqual(fixture.scheme.subagents);
 });

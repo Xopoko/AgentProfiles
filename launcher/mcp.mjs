@@ -19,6 +19,19 @@ const DEFAULT_PROTOCOL_VERSION = '2025-06-18';
 function buildToolDefinitions(startToolDescription) {
   return [
     {
+      name: 'agent_models',
+      description: 'Read current subagent model choices and their ordered tags and notes. Call immediately before choosing an automatic model. Use the same read_only as for agent_start.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          read_only: {
+            type: 'boolean',
+            description: 'True for a read-only task, false for a task that may edit files.',
+          },
+        },
+      },
+    },
+    {
       name: 'agent_start',
       description: startToolDescription,
       inputSchema: {
@@ -35,7 +48,28 @@ function buildToolDefinitions(startToolDescription) {
           model: {
             type: 'string',
             description:
-              'Optional model id or alias (e.g. gpt-6.1-terra, gpt-6.2-sol, qwen4, sonnet, local). Omit to use the default level-1 executor.',
+              'Model ID or alias. Omit for automatic routing with the current settings.',
+          },
+          allow_model_fallback: {
+            type: 'boolean',
+            description: 'True for a suggested model that may be replaced. False to keep an explicitly requested model.',
+          },
+          matched_tags: {
+            type: 'array',
+            items: { type: 'string' },
+            maxItems: 8,
+            description: 'Up to 8 tags from the suggested model that match this task.',
+          },
+          selection_reason: {
+            type: 'string',
+            maxLength: 180,
+            description: 'Short explanation for the user of why the suggested model fits the task.',
+          },
+          alternative_models: {
+            type: 'array',
+            items: { type: 'string' },
+            maxItems: 8,
+            description: 'Other suitable models in preference order, when suggesting a model that may be replaced.',
           },
           effort: {
             type: 'string',
@@ -291,8 +325,13 @@ export function createMcpServer(opts = {}) {
         }
 
         try {
+          if (toolName === 'agent_models') {
+            const choices = await manager.selectionCatalog(args, { signal: controller.signal });
+            sendResult(id, okToolResult(choices));
+            return;
+          }
           if (toolName === 'agent_start') {
-            const started = await manager.start(args);
+            const started = await manager.start(args, { signal: controller.signal });
             sendResult(id, okToolResult(started));
             return;
           }

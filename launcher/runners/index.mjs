@@ -5,11 +5,13 @@ import {
   buildOrchestratorGuidance,
   loadRoutingModelData,
   readRoutingTags,
+  readSelectionCatalog,
   routeNext,
   routeTask,
 } from '../core/route.mjs';
 import { loadScheme, updateUsage } from '../core/scheme.mjs';
-import { liftStaleCodexMarks } from '../core/status.mjs';
+import { liftStaleCodexMarks, refreshReserveSnapshot } from '../core/status.mjs';
+import { readReserveSnapshot, sourceReserve } from '../core/reserve.mjs';
 import { probeAntigravityExhaustion, runAntigravity } from './antigravity.mjs';
 import { runClaudeCode } from './claude-code.mjs';
 import { checkCodexPreRun, runCodex } from './codex.mjs';
@@ -116,8 +118,25 @@ export async function markSourceExhausted(ctx, route, untilMs) {
   return safeUntil;
 }
 
-async function checkPreRunExhaustion(ctx, route, skipPreRunProbe) {
-  if (skipPreRunProbe) return { exhausted: false };
+async function checkPreRunExhaustion(ctx, route, scheme, opts) {
+  if (opts.skipPreRunProbe || opts.customRunner) return { exhausted: false };
+  if (scheme.sources?.some((source) => source.reservePercent > 0) && route.sourceConfig.kind === 'subscription') {
+    const cached = opts.reserveSnapshot ?? await readReserveSnapshot(ctx, scheme);
+    const policy = sourceReserve(route.sourceConfig, cached, ctx.now());
+    if (policy.percent > 0) {
+      const current = opts.reserveSnapshot ?? await refreshReserveSnapshot(ctx, scheme, {
+        sourceIds: [route.source], force: true,
+      }).catch(() => null);
+      const reserve = current ? sourceReserve(route.sourceConfig, current, ctx.now()) : null;
+      if (reserve && !reserve.blocked && reserve.percent > 0) return { exhausted: false };
+      return {
+        exhausted: true,
+        exhaustedUntil: reserve?.resetsAt,
+        reason: reserve?.reason === 'exhausted' ? 'source-exhausted' :
+          reserve?.reason === 'threshold' ? 'reserve-threshold' : 'reserve-unknown',
+      };
+    }
+  }
   if (route.agent === 'codex') {
     return await checkCodexPreRun(ctx, route.sourceConfig);
   }
@@ -126,6 +145,29 @@ async function checkPreRunExhaustion(ctx, route, skipPreRunProbe) {
     return until ? { exhausted: true, exhaustedUntil: until } : { exhausted: false };
   }
   return { exhausted: false };
+}
+
+function routeEvent(kind, at, item, reason = item.reason, resetsAt = item.resetsAt) {
+  const validTime = typeof resetsAt === 'string' ? Date.parse(resetsAt) : resetsAt;
+  return {
+    at,
+    kind,
+    ...Object.fromEntries(['executor', 'source', 'model'].filter((key) => item[key]).map((key) => [key, String(item[key]).slice(0, 100)])),
+    ...(reason ? { reason } : {}),
+    ...(Number.isFinite(validTime) && validTime > 0 && validTime <= 8.64e15
+      ? { resetsAt: new Date(validTime).toISOString() }
+      : {}),
+  };
+}
+
+function assignmentEvents(route, at) {
+  return [
+    ...(route.routingSkipped ?? []).map((item) => routeEvent('skipped', at, item)),
+    ...(route.substituted && route.selectionPlan?.metadata?.requestedModel
+      ? [routeEvent('fallback', at, { model: route.selectionPlan.metadata.requestedModel }, 'model-unavailable')]
+      : []),
+    routeEvent('assigned', at, route),
+  ].slice(-8);
 }
 
 function formatProgressNote(agent, nowMs) {
@@ -205,6 +247,16 @@ export class AgentManager {
     };
   }
 
+  async selectionCatalog(params = {}, { signal } = {}) {
+    const scheme = this.opts.scheme ?? (await loadScheme(this.ctx)).scheme;
+    const opts = { ...this._routeOpts(scheme), signal };
+    if (scheme.rules?.selection && !opts.skipPreRunProbe && !opts.customRunner) {
+      await liftStaleCodexMarks(opts).catch(() => {});
+    }
+    signal?.throwIfAborted();
+    return await readSelectionCatalog({ readOnly: params?.read_only === true }, opts);
+  }
+
   /**
    * Start a subagent in the background and return routing metadata immediately.
    *
@@ -213,23 +265,24 @@ export class AgentManager {
    *   name?: string,
    *   model?: string,
    *   effort?: string,
+   *   allow_model_fallback?: boolean,
+   *   matched_tags?: string[],
+   *   selection_reason?: string,
+   *   alternative_models?: string[],
    *   profile?: string,
    *   read_only?: boolean,
    *   readOnly?: boolean,
    *   cwd?: string,
    * }} params
    */
-  async start(params) {
+  async start(params, { signal } = {}) {
     if (!params || typeof params.task !== 'string' || !params.task.trim()) {
       throw new Error('Parameter "task" is required and must be a non-empty string.');
     }
 
     const tagged = readRoutingTags(params.task);
     const taskText = tagged.text.trim() || params.task.trim();
-    const requestedModel =
-      typeof params.model === 'string' && params.model.trim()
-        ? params.model.trim()
-        : tagged.model;
+    const paramModel = typeof params.model === 'string' ? params.model.trim() : '';
     const requestedEffort =
       typeof params.effort === 'string' && params.effort.trim()
         ? params.effort.trim().toLowerCase()
@@ -238,7 +291,7 @@ export class AgentManager {
       typeof params.profile === 'string' && params.profile.trim()
         ? params.profile.trim()
         : tagged.profile;
-    const readOnly = Boolean(params.read_only ?? params.readOnly);
+    const wantsReadOnly = Boolean(params.read_only ?? params.readOnly);
     const cwd =
       typeof params.cwd === 'string' && params.cwd.trim()
         ? path.resolve(this.defaultCwd, params.cwd.trim())
@@ -247,11 +300,27 @@ export class AgentManager {
     // Re-read scheme before each agent_start so scheme changes apply to new agents
     // while already-running agents keep their snapshot.
     const scheme = this.opts.scheme ?? (await loadScheme(this.ctx)).scheme;
-    if (!this.opts.skipPreRunProbe) await liftStaleCodexMarks(this._routeOpts(scheme)).catch(() => {});
-    const route = await routeTask(
-      { model: requestedModel, effort: requestedEffort, readOnly },
-      this._routeOpts(scheme),
-    );
+    const readOnly = wantsReadOnly || scheme.subagents?.sandbox === 'read-only';
+    const taggedChoice = scheme.rules?.selection && tagged.model;
+    const requestedModel = taggedChoice || paramModel || tagged.model;
+    const routingTask = {
+      text: taskText,
+      model: requestedModel,
+      effort: requestedEffort,
+      readOnly,
+      // A model tag is an explicit choice, even if a caller also passed a recommendation.
+      allowModelFallback: taggedChoice ? false
+        : typeof params.allow_model_fallback === 'boolean' ? params.allow_model_fallback : undefined,
+      matchedTags: params.matched_tags,
+      selectionReason: params.selection_reason,
+      alternativeModels: params.alternative_models,
+    };
+    signal?.throwIfAborted();
+    if (!this.opts.skipPreRunProbe && !this.opts.customRunner) {
+      await liftStaleCodexMarks(this._routeOpts(scheme)).catch(() => {});
+    }
+    const route = await routeTask(routingTask, { ...this._routeOpts(scheme), signal });
+    signal?.throwIfAborted();
 
     if (!route.ok) {
       throw new Error(route.error || 'Could not route task to any executor.');
@@ -270,8 +339,7 @@ export class AgentManager {
       task: taskText,
       cwd,
       readOnly,
-      requestedModel,
-      requestedEffort,
+      routingTask,
       profile,
       profileMissingFor: undefined,
       schemeSnapshot: scheme,
@@ -288,8 +356,10 @@ export class AgentManager {
       commands: 0,
       activity: 'starting',
       fallbackReason: route.substituted
-        ? `model ${requestedModel} exhausted; substituted with ${route.executor}`
+        ? `model ${route.requestedModel || requestedModel} unavailable; substituted with ${route.executor}`
         : null,
+      routingSelection: route.selectionPlan?.metadata,
+      routingEvents: assignmentEvents(route, startedAt),
       triedExecutors: new Set([route.executor]),
       queue: [],
       abortController: null,
@@ -322,6 +392,7 @@ export class AgentManager {
       effort: route.effort || undefined,
       level: route.level,
       ...(route.substituted ? { substituted: true } : {}),
+      ...(agent.routingSelection ? { selection: agent.routingSelection } : {}),
     };
   }
 
@@ -347,6 +418,8 @@ export class AgentManager {
       status: agent.status,
       startedAt: agent.startedAt,
       updatedAt: agent.updatedAt,
+      finishedAt: agent.finishedAt,
+      routing: { selection: agent.routingSelection, events: agent.routingEvents },
       threadId: agent.threadId,
       fallbackReason: agent.fallbackReason,
       files: agent.files,
@@ -380,6 +453,9 @@ export class AgentManager {
         agent.status = outcome.cutOff ? 'cut off' : 'failed';
         agent.error = outcome.error || null;
         agent.finishedAt = new Date(this.ctx.now()).toISOString();
+        if (!outcome.cutOff && agent.routingEvents.at(-1)?.kind !== 'failed') {
+          agent.routingEvents.push(routeEvent('failed', agent.finishedAt, agent.route, 'execution-failed'));
+        }
         await this._writeReport(agent);
         return;
       }
@@ -422,7 +498,8 @@ export class AgentManager {
         const preCheck = await checkPreRunExhaustion(
           this.ctx,
           agent.route,
-          Boolean(this.opts.skipPreRunProbe || this.opts.customRunner),
+          agent.schemeSnapshot,
+          this.opts,
         );
         if (agent.stoppedByUser || controller.signal.aborted) {
           return { ok: false, cutOff: true };
@@ -434,6 +511,7 @@ export class AgentManager {
             previousAnswer,
             message,
             previousAgent,
+            preCheck.reason,
           );
           if (!migrated.ok) return migrated;
           promptForTurn = migrated.prompt;
@@ -540,26 +618,29 @@ export class AgentManager {
     }
   }
 
-  async _handleExhaustion(agent, resetAt, previousAnswer, message, previousAgent) {
+  async _handleExhaustion(agent, resetAt, previousAnswer, message, previousAgent, reason = 'source-exhausted') {
     const failedExecutor = agent.route.executor;
     const failedSource = agent.route.source;
-    await markSourceExhausted(this.ctx, agent.route, resetAt);
-
+    const until = reason === 'source-exhausted' ? await markSourceExhausted(this.ctx, agent.route, resetAt) : resetAt;
+    const at = new Date(this.ctx.now()).toISOString();
+    const previous = agent.route;
     const next = await routeNext(
-      {
-        model: agent.requestedModel,
-        effort: agent.requestedEffort,
-        readOnly: agent.readOnly,
-      },
+      agent.routingTask,
       {
         currentExecutorId: failedExecutor,
         triedExecutorIds: agent.triedExecutors,
         substituted: agent.route.substituted,
+        selectionPlan: agent.route.selectionPlan,
       },
-      this._routeOpts(agent.schemeSnapshot),
+      { ...this._routeOpts(agent.schemeSnapshot), signal: agent.abortController?.signal },
     );
 
     if (!next.ok) {
+      agent.routingEvents.push(
+        routeEvent('skipped', at, previous, reason, until),
+        ...(next.routingSkipped ?? []).map((item) => routeEvent('skipped', at, item)),
+        routeEvent('failed', at, previous, next.reason),
+      );
       return {
         ok: false,
         cutOff: false,
@@ -569,9 +650,14 @@ export class AgentManager {
 
     agent.triedExecutors.add(next.executor);
     const hadSessionOrWork = Boolean(agent.threadId || previousAnswer);
+    agent.routingEvents.push(
+      routeEvent('fallback', at, previous, reason, until),
+      ...assignmentEvents({ ...next, substituted: false }, new Date(this.ctx.now()).toISOString()),
+    );
+    agent.routingEvents = agent.routingEvents.slice(-8);
     agent.route = next;
     agent.threadId = null;
-    agent.fallbackReason = `${failedExecutor} exhausted`;
+    agent.fallbackReason = reason === 'source-exhausted' ? `${failedExecutor} exhausted` : `${failedExecutor}: ${reason}`;
     agent.activity = `migrating to ${next.executor}`;
     await this._writeReport(agent);
     this._notifyWaiters();
@@ -759,6 +845,7 @@ export class AgentManager {
       thread_id: agent.threadId,
       elapsed_sec: elapsedSec,
       report: agent.reportPath,
+      ...(agent.routingSelection ? { selection: agent.routingSelection } : {}),
     };
 
     if (agent.status === 'running') {

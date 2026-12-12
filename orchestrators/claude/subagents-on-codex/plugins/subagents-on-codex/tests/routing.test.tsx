@@ -56,6 +56,11 @@ function fixture($: Engine, on: On) {
   let geminiEvents: object[] | undefined
   let geminiUsage = ''
   let strataHealth = () => true
+  let strataStartExitCode = 0
+  let strataBase = 'http://127.0.0.1:8081'
+  let localModel: string | null = null
+  let localPick = JSON.stringify({ model: null })
+  const classifierRequests: { url: string; input?: string }[] = []
   const supportCalls: string[][] = []
   let strataMutex: { waits: number } | undefined
   let mutexWaits = 0
@@ -202,13 +207,14 @@ function fixture($: Engine, on: On) {
       return result(geminiUsage)
     }
     if (e.argv[0] === 'curl') {
-      expect(e.argv.at(-1)).toBe('http://127.0.0.1:8081/health')
+      const url = e.argv.at(-1)
+      expect(url).toBe(strataBase + '/health')
       supportCalls.push([...e.argv])
-      return result(JSON.stringify({ loaded: strataHealth() }))
+      return result(JSON.stringify({ loaded: strataHealth(), ...(localModel ? { model: localModel } : {}) }))
     }
     if (e.argv[0] === 'pwsh') {
       supportCalls.push([...e.argv])
-      return result('')
+      return result(strataStartExitCode ? 'start failed' : '', strataStartExitCode)
     }
     expect(e.argv).toEqual(['where.exe', 'copilot'])
     const shim = `${root}/VS Code/bin/copilot-shim/copilot`
@@ -262,6 +268,15 @@ function fixture($: Engine, on: On) {
     return { value: undefined }
   })
   on('process.spawn', async function* (_, e) {
+    if (e.argv[0] === 'curl') {
+      const url = e.argv.at(-1)!
+      expect(url).toBe(strataBase + '/v1/chat/completions')
+      expect(e.argv).toContain('--noproxy')
+      expect(e.argv).toContain('@-')
+      classifierRequests.push({ url, input: e.input })
+      yield { stream: 'stdout', text: JSON.stringify({ choices: [{ message: { content: localPick } }] }) }
+      return { value: { code: 0, signal: null } }
+    }
     calls.push(e.cwd === undefined ? e : { ...e, cwd: canon(e.cwd) })
     if (spawnError) throw new Error(`ENOENT: missing ${e.argv.includes('--output-format') ? 'Copilot' : 'Codex'} CLI`)
     try {
@@ -358,6 +373,11 @@ function fixture($: Engine, on: On) {
     set geminiEvents(v: typeof geminiEvents) { geminiEvents = v },
     set geminiUsage(v: string) { geminiUsage = v },
     set strataHealth(v: typeof strataHealth) { strataHealth = v },
+    set strataStartExitCode(v: number) { strataStartExitCode = v },
+    set strataBase(v: string) { strataBase = v },
+    set localModel(v: string | null) { localModel = v },
+    set localPick(v: string) { localPick = v },
+    classifierRequests,
     set mutexWaits(v: number) { mutexWaits = v },
     get mutexCloses() { return mutexCloses },
     set beforeCopilotExit(v: (() => Promise<void>) | undefined) { beforeCopilotExit = v },
@@ -2788,6 +2808,263 @@ check('rules section in prompt.compose includes syntax, guide and only models of
   expect(section).toContain('`claude-sonnet-5-5` (effort: `high`): Claude native edits.')
   expect(section).not.toContain('gemini-4-neon-high')
   expect(section).not.toContain('unknown-model')
+})
+
+function preferenceScheme(f: Fixture, mode = 'lead') {
+  const { main, second } = testAccounts(f)
+  return {
+    version: 2,
+    sources: [
+      { id: 'openai-second', kind: 'subscription', vendor: 'openai', name: 'Second', home: second, reservePercent: 0 },
+      { id: 'openai-main', kind: 'subscription', vendor: 'openai', name: 'Main', home: main, reservePercent: 0 },
+      { id: 'anthropic', kind: 'subscription', vendor: 'anthropic', name: 'Claude' },
+      { id: 'strata', kind: 'local', vendor: 'strata', name: 'Strata', url: 'http://127.0.0.1:8081' },
+    ],
+    orchestrators: [{ id: 'claude', agent: 'claude-code', source: 'anthropic', off: false, models: [{ model: 'claude-opus-5-5' }] }],
+    subagents: { levels: [
+      { id: 'l1', executors: [
+        { id: 'codex-second', agent: 'codex', source: 'openai-second', model: 'gpt-6.3-astra' },
+        { id: 'codex-main', agent: 'codex', source: 'openai-main', model: 'gpt-6.3-astra' },
+      ] },
+      { id: 'l2', executors: [
+        { id: 'claude-writes', agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-5', tasks: 'writers' },
+      ] },
+    ] },
+    rules: { selection: { mode, useNotes: true, fallback: 'gpt-6.3-astra', models: [
+      { model: 'claude-opus-5-5', tags: ['сюжет', 'режиссура'], strong: 'Сцены и диалоги', avoid: 'Логи' },
+      { model: 'gpt-6.3-astra', tags: ['код', 'отладка'] },
+    ] } },
+  }
+}
+
+const routingFrom = (report: string) => JSON.parse(/^- Routing: (.*)$/m.exec(report)?.[1] ?? '{}')
+
+check('lead matching uses free tags and notes but account failover keeps the chosen model', async ($, f) => {
+  const scheme = preferenceScheme(f)
+  f.put(schemePath(f), JSON.stringify(scheme))
+  f.rpcHandler = home => ({
+    rateLimits: { primary: { usedPercent: home.endsWith('/second') ? 100 : 30, resetsAt: Math.floor(Date.now() / 1000) + 3600 } },
+  })
+  await f.start()
+  const guide = (await $.prompt.compose(composeFor(['Agent']))).sections.at(-1)?.text
+  expect(guide).toContain('[route-model: <id>]')
+  expect(guide).toContain('режиссура')
+  expect(guide).toContain('Сцены и диалоги')
+  await f.spawn({ prompt: '[route-model: gpt-6.3-astra] [route-tags: код, чужой] [route-reason: Исправление фильтра]\nfix filter' })
+  await f.step()
+  expect(f.calls[0]?.env?.CODEX_HOME).toBe(scheme.sources[1]?.home)
+  expect(option(f.calls[0]!.argv, '-m')).toBe('gpt-6.3-astra')
+  expect(f.calls[0]?.input).not.toContain('route-reason')
+  const { selection, events } = routingFrom(f.report())
+  expect(selection).toEqual({ mode: 'lead', requestedModel: 'gpt-6.3-astra', tags: ['код'], reason: 'Исправление фильтра' })
+  expect(events.map(({ kind, source, reason }: { kind: string; source: string; reason?: string }) => [kind, source, reason])).toEqual([
+    ['skipped', 'openai-second', 'source-exhausted'], ['assigned', 'openai-main', undefined],
+  ])
+})
+
+check('an explicit model stays strict and read-only routing excludes writer-only choices', async (_, f) => {
+  f.put(schemePath(f), JSON.stringify(preferenceScheme(f)))
+  await f.start()
+  await f.spawn({ subagentType: 'Explore', prompt: '[model: claude-opus-5-5] read files' }, 'strict')
+  await f.step(0, 'strict')
+  expect(f.calls).toEqual([])
+  expect(f.engineSteps).toEqual([])
+  expect(f.report('strict')).toContain('No permitted executor offers the requested model')
+  expect(f.report('strict')).toContain('- Read only: true')
+  await f.spawn({ subagentType: 'Explore', prompt: '[route-model: claude-opus-5-5] read files' }, 'automatic')
+  await f.step(0, 'automatic')
+  expect(option(f.calls[0]!.argv, '-m')).toBe('gpt-6.3-astra')
+  expect(f.calls[0]!.argv).toContain('sandbox_mode="read-only"')
+})
+
+check('a personal reserve skips a Codex account and does not mark its limit spent', async (_, f) => {
+  const scheme = preferenceScheme(f, 'priority')
+  scheme.rules.selection.models.reverse()
+  scheme.sources[0]!.reservePercent = 20
+  f.put(schemePath(f), JSON.stringify(scheme))
+  f.rpcHandler = home => ({
+    rateLimits: { primary: { usedPercent: home.endsWith('/second') ? 80 : 30, resetsAt: Math.floor(Date.now() / 1000) + 3600 } },
+  })
+  await f.start()
+  await f.spawn()
+  await f.step()
+  expect(f.calls[0]?.env?.CODEX_HOME).toBe(scheme.sources[1]?.home)
+  expect(routingFrom(f.report()).events[0]).toMatchObject({ kind: 'skipped', reason: 'reserve' })
+  expect(f.files.has(usagePath(f))).toBe(false)
+})
+
+check('a shared-login alias uses its account reserve from a fresh matching snapshot', async (_, f) => {
+  const scheme = preferenceScheme(f, 'priority')
+  scheme.rules.selection.models.reverse()
+  const second = scheme.sources[0]!
+  const main = scheme.sources[1]!
+  f.put(main.home + '/auth.json', jwtAuthJson('acct-second'))
+  main.reservePercent = 20
+  f.put(schemePath(f), JSON.stringify(scheme))
+  const input = new TextEncoder().encode('openai:acct-second')
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', input))
+  const identity = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
+  const checkedAt = Date.now()
+  f.put(schemePath(f).replace(/scheme\.json$/, 'reserve.json'), JSON.stringify({ version: 1, sources: {
+    [second.id]: { identity, identityKnown: true, checkedAt,
+      windows: [{ remaining: 20, resetsAt: checkedAt + 3_600_000 }], accountSources: [second.id, main.id] },
+  } }))
+  await f.start()
+  await f.spawn()
+  await f.step()
+  const { events } = routingFrom(f.report())
+  expect(events).toEqual(expect.arrayContaining([
+    expect.objectContaining({ source: second.id, kind: 'skipped', reason: 'reserve' }),
+    expect.objectContaining({ source: main.id, kind: 'skipped', reason: 'reserve-unknown' }),
+  ]))
+  expect(f.calls).toEqual([])
+  expect(f.engineSteps.at(-1)?.model).toBe('claude-opus-5-5')
+})
+
+check('a fresh exhausted source is skipped at zero reserve and a stale reading is ignored', async (_, f) => {
+  const scheme = preferenceScheme(f, 'priority')
+  scheme.sources.push({ id: 'github', kind: 'subscription', vendor: 'github', name: 'Copilot' })
+  scheme.subagents.levels[0]!.executors.unshift({ id: 'copilot', agent: 'copilot', source: 'github', model: 'auto', tasks: 'all' })
+  scheme.rules.selection.models.reverse().unshift({ model: 'auto', tags: [] })
+  f.put(schemePath(f), JSON.stringify(scheme))
+  const reservePath = schemePath(f).replace(/scheme\.json$/, 'reserve.json')
+  const checkedAt = Date.now()
+  const github = { identity: 'subscription:github', identityKnown: true, checkedAt,
+    windows: [{ remaining: 0, resetsAt: checkedAt + 3_600_000 }] }
+  const setReserve = () => f.put(reservePath, JSON.stringify({ version: 1, selection: true, sources: { github } }))
+  setReserve()
+  await f.start()
+  await f.spawn({}, 'spent')
+  await f.step(0, 'spent')
+  expect(f.calls[0]?.argv[0]).toBe('fake-codex')
+  expect(routingFrom(f.report('spent')).events[0]).toMatchObject({ kind: 'skipped', source: 'github', reason: 'source-exhausted' })
+  github.checkedAt = checkedAt - 121_000
+  setReserve()
+  await f.spawn({}, 'stale')
+  await f.step(0, 'stale')
+  expect(f.calls[1]?.argv[0]).toBe('fake-copilot')
+})
+
+check('a refused preferred native model falls back while a strict native request does not', async (_, f) => {
+  f.put(schemePath(f), JSON.stringify(preferenceScheme(f)))
+  f.refusedModels.add('claude-opus-5-5')
+  f.spentModels.add('claude-opus-5-5')
+  await f.start()
+  await f.spawn({ prompt: '[route-model: claude-opus-5-5] suggest a scene' }, 'native-auto')
+  await f.step(0, 'native-auto')
+  expect(f.engineSteps.map(step => step.model)).toEqual(['claude-opus-5-5'])
+  expect(option(f.calls[0]!.argv, '-m')).toBe('gpt-6.3-astra')
+  expect(routingFrom(f.report('native-auto')).events).toEqual(expect.arrayContaining([
+    expect.objectContaining({ kind: 'fallback', reason: 'model-exhausted' }),
+  ]))
+  await f.spawn({ prompt: '[model: claude-opus-5-5] suggest a scene' }, 'native-strict')
+  await f.step(0, 'native-strict')
+  expect(f.calls.length).toBe(1)
+  expect(f.report('native-strict')).toContain('- Status: failed')
+})
+
+check('native Claude cannot launch under a different configured account', async (_, f) => {
+  const scheme = preferenceScheme(f)
+  scheme.sources.push({ id: 'other-claude', kind: 'subscription', vendor: 'anthropic', name: 'Other' })
+  scheme.orchestrators[0]!.source = 'other-claude'
+  f.put(schemePath(f), JSON.stringify(scheme))
+  await f.start()
+  await f.spawn({ prompt: '[model: claude-opus-5-5] suggest a scene' })
+  await f.step()
+  expect(f.engineSteps).toEqual([])
+  expect(f.calls).toEqual([])
+  expect(f.report()).toContain('No permitted executor offers the requested model')
+})
+
+check('read-only scheme mode permits native Claude only when the engine already restricts writes', async (_, f) => {
+  const scheme = preferenceScheme(f)
+  f.put(schemePath(f), JSON.stringify({
+    ...scheme,
+    subagents: { sandbox: 'read-only', levels: [{ id: 'l1', executors: [
+      { id: 'claude-reads', agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-5' },
+    ] }] },
+  }))
+  await f.start()
+  await f.spawn({ prompt: '[model: claude-opus-5-5] read' }, 'default-mode')
+  await f.step(0, 'default-mode')
+  expect(f.engineSteps).toEqual([])
+  expect(f.report('default-mode')).toContain('No permitted executor')
+  await f.spawn({ prompt: '[model: claude-opus-5-5] read', permissionMode: 'plan' }, 'plan-mode')
+  await f.step(0, 'plan-mode')
+  expect(f.engineSteps.at(-1)?.model).toBe('claude-opus-5-5')
+  expect(f.report('plan-mode')).toContain('- Read only: true')
+})
+
+check('disabling Claude as a leader hides routing guidance and keeps its native Agent tool', async ($, f) => {
+  const scheme = preferenceScheme(f)
+  scheme.orchestrators[0]!.off = true
+  f.put(schemePath(f), JSON.stringify(scheme))
+  await f.start()
+  const guide = (await $.prompt.compose(composeFor(['Agent']))).sections
+  expect(guide.some(section => section.id === 'subagents-on-codex:native-agents')).toBe(false)
+  await f.spawn({ prompt: '[route-model: gpt-6.3-astra] fix the filter' })
+  await f.step()
+  expect(f.calls).toEqual([])
+  expect(f.engineSteps.map(step => step.model)).toEqual(['claude'])
+})
+
+check('automatic routing skips Strata when it cannot start, while an explicit request stays on Strata', async (_, f) => {
+  const scheme = preferenceScheme(f, 'priority')
+  scheme.subagents.levels[0]!.executors.unshift({ id: 'strata-worker', agent: 'copilot', source: 'strata', model: 'strata/qwen4', tasks: 'all' })
+  scheme.rules.selection.models.reverse().unshift({ model: 'strata/qwen4', tags: [] })
+  f.put(schemePath(f), JSON.stringify(scheme))
+  f.put(f.root + '/.copilot/providers.json', providersJson(qwen))
+  f.strataHealth = () => false
+  await f.start({ LOCALAPPDATA: f.root + '/LocalAppData' })
+  await f.spawn({}, 'missing-script')
+  await f.step(0, 'missing-script')
+  expect(f.calls[0]?.argv[0]).toBe('fake-codex')
+  expect(routingFrom(f.report('missing-script')).events).toEqual(expect.arrayContaining([
+    expect.objectContaining({ kind: 'skipped', source: 'strata', reason: 'local-unavailable' }),
+  ]))
+  f.put(f.root + '/LocalAppData/Programs/llama.cpp/qwen4-server.ps1', '')
+  f.strataStartExitCode = 1
+  await f.spawn({}, 'broken-script')
+  await f.step(0, 'broken-script')
+  expect(f.calls[1]?.argv[0]).toBe('fake-codex')
+  await f.spawn({ prompt: '[model: strata/qwen4] do work' }, 'explicit-local')
+  await f.step(0, 'explicit-local')
+  expect(f.calls).toHaveLength(2)
+  expect(f.report('explicit-local')).toContain('Strata failed to start')
+})
+
+check('local selection sends the task over loopback and falls back on invalid IDs', async (_, f) => {
+  const scheme = preferenceScheme(f, 'local')
+  f.put(schemePath(f), JSON.stringify(scheme))
+  f.localModel = 'local-model-35b'
+  f.localPick = JSON.stringify({ model: 'claude-opus-5-5', tags: ['сюжет'], reason: 'Финал сцены' })
+  await f.start()
+  await f.spawn({ prompt: 'Вот сцена. Придумай финал' }, 'local-selected')
+  await f.step(0, 'local-selected')
+  expect(f.classifierRequests[0]?.input).toContain('Вот сцена. Придумай финал')
+  expect(f.classifierRequests[0]?.input).toContain('local-model-35b')
+  expect(f.engineSteps.at(-1)?.model).toBe('claude-opus-5-5')
+  expect(f.report('local-selected')).toContain('- Status: completed')
+  expect(routingFrom(f.report('local-selected')).selection).toMatchObject({ mode: 'local', tags: ['сюжет'] })
+  f.localPick = JSON.stringify({ model: 'not-offered' })
+  scheme.sources[3]!.url = undefined
+  f.put(schemePath(f), JSON.stringify(scheme))
+  await f.spawn({ prompt: 'Придумай другие варианты' }, 'local-invalid')
+  await f.step(0, 'local-invalid')
+  expect(option(f.calls[0]!.argv, '-m')).toBe('gpt-6.3-astra')
+  expect(routingFrom(f.report('local-invalid')).selection.reason).toBe('local-unavailable')
+  scheme.sources[3]!.url = 'http://localhost:8081/strata/v1/'
+  f.strataBase = 'http://127.0.0.1:8081/strata'
+  f.put(schemePath(f), JSON.stringify(scheme))
+  await f.spawn({ prompt: 'Сделай ещё один эскиз' }, 'local-subpath')
+  await f.step(0, 'local-subpath')
+  expect(f.classifierRequests[2]?.url).toBe('http://127.0.0.1:8081/strata/v1/chat/completions')
+  scheme.sources[3]!.url = 'https://strata.example'
+  f.put(schemePath(f), JSON.stringify(scheme))
+  await f.spawn({ prompt: 'Сделай ещё один эскиз' }, 'local-non-loopback')
+  await f.step(0, 'local-non-loopback')
+  expect(f.classifierRequests).toHaveLength(3)
+  expect(option(f.calls[2]!.argv, '-m')).toBe('gpt-6.3-astra')
 })
 
 check('reports record Executor, Source, Level, Orchestrator and Started, and preserve Started across updates', async (_, f) => {

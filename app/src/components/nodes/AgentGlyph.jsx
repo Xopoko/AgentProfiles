@@ -7,6 +7,7 @@ import gemini from '@lobehub/icons-static-svg/icons/gemini-color.svg?url';
 import openai from '@lobehub/icons-static-svg/icons/openai.svg?url';
 import opencode from '@lobehub/icons-static-svg/icons/opencode.svg?url';
 import qwen from '@lobehub/icons-static-svg/icons/qwen.svg?url';
+import { inferModelVendor } from '../../domain/catalog.js';
 import './AgentGlyph.css';
 
 const AGENT_MARKS = {
@@ -27,6 +28,12 @@ const VENDOR_MARKS = {
 
 export function AgentGlyph({ agentId, size = 15, className = '' }) {
   return <Glyph mark={AGENT_MARKS[agentId]} Icon={Cpu} size={size} className={className} />;
+}
+
+export function ModelGlyph({ modelId, agentId, size = 24, catalog }) {
+  const vendor = inferModelVendor(modelId, catalog);
+  const mark = /^qwen/i.test(modelId) ? AGENT_MARKS.qwen : VENDOR_MARKS[vendor] || AGENT_MARKS[agentId];
+  return <Glyph mark={mark} Icon={Box} size={size} />;
 }
 
 export function VendorGlyph({ vendor, size = 18 }) {

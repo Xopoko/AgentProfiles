@@ -4,6 +4,59 @@ import { createContext } from './paths.mjs';
 import { slugify } from './seed.mjs';
 
 const MAX_SANE_DURATION_MS = 24 * 60 * 60_000;
+const RECENT_RUN_LIMIT = 100;
+export const REPORT_HEADER_BYTES = 8192;
+
+const TERMINAL_STATUSES = new Set(['completed', 'failed', 'cutOff']);
+const SELECTION_MODES = new Set(['lead', 'priority', 'local', 'explicit']);
+const ROUTING_EVENT_KINDS = new Set(['assigned', 'skipped', 'fallback', 'failed']);
+
+const toIso = (ms) => Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+const dateField = (field) => typeof field === 'string' ? Date.parse(field) : NaN;
+const reportText = (value, max = 256) => typeof value === 'string' && value.trim()
+  ? value.trim().slice(0, max)
+  : null;
+
+function parseRouting(raw) {
+  if (!raw) return { selection: null, events: [] };
+  let routing;
+  try {
+    routing = JSON.parse(raw);
+  } catch {
+    return { selection: null, events: [] };
+  }
+  const choice = routing?.selection;
+  const selection = SELECTION_MODES.has(choice?.mode) ? {
+    mode: choice.mode,
+    requestedModel: reportText(choice.requestedModel),
+    tags: Array.isArray(choice.tags)
+      ? [...new Set(choice.tags.map((tag) => reportText(tag, 64)).filter(Boolean))].slice(0, 16)
+      : [],
+    reason: reportText(choice.reason, 512),
+  } : null;
+  const events = (Array.isArray(routing?.events) ? routing.events.slice(-8) : []).flatMap((event) => {
+    const at = toIso(dateField(event?.at));
+    if (!at || !ROUTING_EVENT_KINDS.has(event.kind)) return [];
+    return [{
+      at,
+      kind: event.kind,
+      executor: reportText(event.executor),
+      source: reportText(event.source),
+      model: reportText(event.model),
+      reason: reportText(event.reason, 512),
+      resetsAt: toIso(dateField(event.resetsAt)),
+    }];
+  });
+  return { selection, events };
+}
+
+function parseReadOnly(fields) {
+  const sandbox = fields.get('Sandbox')?.toLowerCase();
+  const readOnly = fields.get('Read only')?.toLowerCase();
+  if (sandbox === 'read-only' || readOnly === 'true') return true;
+  if (readOnly === 'false' || sandbox === 'workspace-write' || sandbox === 'full access') return false;
+  return null;
+}
 
 /**
  * Parse only the bullet header of a subagent report markdown file.
@@ -47,12 +100,10 @@ export function parseReportHeader(headerText, meta) {
               ? 'native'
               : 'other';
 
-  const updatedRaw = fields.get('Updated');
-  const updatedParsed = updatedRaw ? Date.parse(updatedRaw) : NaN;
+  const updatedParsed = dateField(fields.get('Updated'));
   const updatedMs = Number.isFinite(updatedParsed) ? updatedParsed : meta.mtimeMs;
 
-  const startedRaw = fields.get('Started');
-  const startedParsed = startedRaw ? Date.parse(startedRaw) : NaN;
+  const startedParsed = dateField(fields.get('Started'));
   let startedMs = null;
   if (Number.isFinite(startedParsed)) {
     startedMs = startedParsed;
@@ -60,15 +111,21 @@ export function parseReportHeader(headerText, meta) {
     startedMs = meta.birthtimeMs;
   }
 
+  const finishedParsed = dateField(fields.get('Finished'));
+  const terminal = TERMINAL_STATUSES.has(status);
+  const finishedMs = terminal
+    ? Number.isFinite(finishedParsed) ? finishedParsed : updatedParsed
+    : null;
+  const durationEndMs = Number.isFinite(finishedMs) ? finishedMs : updatedMs;
   let durationMs = null;
   if (
+    terminal &&
     startedMs !== null &&
-    Number.isFinite(updatedMs) &&
-    updatedMs >= startedMs &&
-    updatedMs - startedMs <= MAX_SANE_DURATION_MS &&
-    (status === 'completed' || status === 'failed' || status === 'cutOff')
+    Number.isFinite(durationEndMs) &&
+    durationEndMs >= startedMs &&
+    durationEndMs - startedMs <= MAX_SANE_DURATION_MS
   ) {
-    durationMs = updatedMs - startedMs;
+    durationMs = durationEndMs - startedMs;
   }
 
   const harnessRaw = (fields.get('Harness') || '').toLowerCase();
@@ -116,15 +173,51 @@ export function parseReportHeader(headerText, meta) {
     status,
     agent,
     executor,
+    explicitExecutor,
     model,
     orchestrator,
     account,
+    source: fields.get('Source') || null,
+    task: fields.get('Task') || '',
+    readOnly: parseReadOnly(fields),
     cwd,
     fallback,
     usageResets,
     timestampMs,
     updatedMs,
+    startedMs,
+    finishedMs,
+    reportedUpdatedMs: updatedParsed,
     durationMs,
+    ...parseRouting(fields.get('Routing')),
+  };
+}
+
+// Report headers use historical harness names for native and local launches.
+export function reportRun(rec) {
+  let agent = rec.agent;
+  if (agent === 'native' || agent === 'claude') agent = 'claude-code';
+  else if (agent === 'local') agent = 'copilot';
+
+  return {
+    id: rec.id,
+    task: rec.task,
+    orchestrator: rec.orchestrator,
+    executor: rec.explicitExecutor || (agent === 'claude-code' ? 'claude' : rec.executor),
+    agent,
+    model: rec.model === 'unknown' ? null : rec.model,
+    source: rec.source,
+    account: rec.account,
+    startedAt: toIso(rec.startedMs ?? rec.timestampMs),
+    finishedAt: toIso(rec.finishedMs),
+    updatedAt: toIso(rec.updatedMs),
+    durationMs: rec.durationMs,
+    cwd: rec.cwd,
+    status: rec.status,
+    readOnly: rec.readOnly,
+    selection: rec.selection,
+    events: rec.events,
+    fallback: rec.fallback,
   };
 }
 
@@ -194,7 +287,7 @@ function finalizeBuckets(map) {
  * Aggregate statistics from subagent reports in both
  * `~/.claude/codex-subagents/reports` and `~/.orchestration/reports`.
  *
- * Reads only the bullet header (first 4KB) of each file in parallel batches for speed.
+ * Reads only the start of each report in parallel batches for speed.
  *
  * @param {{ days?: number | null } & import('./paths.mjs').CoreContextOptions} [options]
  * @param {import('./paths.mjs').CoreContextOptions} [envOpts]
@@ -232,7 +325,7 @@ export async function history(options = {}, envOpts) {
   let cursor = 0;
 
   async function worker() {
-    const buf = Buffer.alloc(4096);
+    const buf = Buffer.alloc(REPORT_HEADER_BYTES);
     while (cursor < files.length) {
       const item = files[cursor++];
       let fh;
@@ -359,6 +452,12 @@ export async function history(options = {}, envOpts) {
 
   const byDay = [...dayMap.values()].sort((a, b) => a.date.localeCompare(b.date));
   resetEvents.sort((a, b) => String(b.at ?? '').localeCompare(String(a.at ?? '')));
+  const recentRuns = records.sort((a, b) =>
+    (b.timestampMs || 0) - (a.timestampMs || 0) ||
+    (b.updatedMs || 0) - (a.updatedMs || 0) ||
+    a.orchestrator.localeCompare(b.orchestrator) ||
+    a.id.localeCompare(b.id)
+  ).slice(0, RECENT_RUN_LIMIT).map(reportRun);
 
   return {
     days: days ?? null,
@@ -381,6 +480,7 @@ export async function history(options = {}, envOpts) {
     byAgent: finalizeBuckets(agentMap),
     byModel: finalizeBuckets(modelMap),
     byProject: [...projectMap.values()].sort((a, b) => b.total - a.total || a.project.localeCompare(b.project)),
+    recentRuns,
   };
 }
 

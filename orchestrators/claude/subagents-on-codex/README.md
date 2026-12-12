@@ -13,6 +13,7 @@ The mod routes delegation in the engine. A subagent runs through the selected CL
 - Built-in Explore, Plan and general-purpose agents, plugin agents, teammates and workflow agents use the same routing.
 - You keep the Agent tool, task list and SendMessage. Tasks appear as `Codex · <description>` or `Copilot · <description>`. Agent rows show the active CLI, model, effort and sandbox when available.
 - Dynamic Workflow `agent()` schema outputs return through `StructuredOutput`, with up to three correction requests per agent turn.
+- Starting with 0.20.0, an AgentProfiles scheme can choose models from free-form tags and notes, reserve subscription quota, and record why it switched accounts or models.
 - Use `[model: <slug>]` at the start of a line in an Agent prompt, workflow prompt or message. A match in Copilot's `providers.json` selects Copilot. Use `[effort: X]` or the Agent tool's `effort` to set reasoning effort.
 - Writing agents default to `workspace-write`. Read-only agents stay read-only. CLI failures return as agent errors.
 

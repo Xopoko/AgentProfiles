@@ -121,6 +121,10 @@ export function validateScheme(scheme) {
         if (src.off !== undefined && typeof src.off !== 'boolean') {
           problems.push(`Флаг off у источника ${id} должен быть true или false.`);
         }
+        if (src.reservePercent !== undefined &&
+            (!Number.isInteger(src.reservePercent) || src.reservePercent < 0 || src.reservePercent > 100)) {
+          problems.push(`Резерв источника ${id} должен быть целым числом от 0 до 100.`);
+        }
         if (src.resets !== undefined && typeof src.resets !== 'boolean') {
           problems.push(`Флаг resets у источника ${id} должен быть true или false.`);
         }
@@ -269,6 +273,33 @@ export function validateScheme(scheme) {
     } else {
       if (scheme.rules.guide !== undefined && typeof scheme.rules.guide !== 'string') {
         problems.push('rules.guide должен быть строкой.');
+      }
+      for (const key of ['selection', 'savedSelection']) {
+        const selection = scheme.rules[key];
+        if (selection === undefined) continue;
+        if (!isPlainObject(selection) || !['lead', 'priority', 'local'].includes(selection.mode) ||
+            !Array.isArray(selection.models) ||
+            (selection.useNotes !== undefined && typeof selection.useNotes !== 'boolean') ||
+            (selection.fallback !== undefined && !isNonEmptyString(selection.fallback))) {
+          problems.push(`Проверьте режим выбора, список моделей и модель по умолчанию в rules.${key}.`);
+        } else {
+          const seen = new Set();
+          for (const profile of selection.models) {
+            if (!isPlainObject(profile) || !isNonEmptyString(profile.model) || seen.has(profile.model.trim())) {
+              problems.push(`У каждого профиля в rules.${key}.models должен быть уникальный идентификатор модели.`);
+              continue;
+            }
+            seen.add(profile.model.trim());
+            const { tags = [], strong = '', avoid = '' } = profile;
+            if (!Array.isArray(tags) || tags.length > 32 ||
+                !tags.every((tag) => isNonEmptyString(tag) && tag.length <= 64 && !/[\r\n]/.test(tag))) {
+              problems.push(`У ${profile.model} допустимо до 32 непустых тегов по 64 символа.`);
+            }
+            if (![strong, avoid].every((v) => typeof v === 'string' && v.length <= 2000)) {
+              problems.push(`У ${profile.model} допустимо до 2000 символов в каждой заметке.`);
+            }
+          }
+        }
       }
       if (scheme.rules.models !== undefined) {
         if (!Array.isArray(scheme.rules.models)) {

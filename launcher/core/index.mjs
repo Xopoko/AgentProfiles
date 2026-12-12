@@ -34,6 +34,7 @@ export {
   planRoute,
   probeGateway,
   readRoutingTags,
+  readSelectionCatalog,
   resolveModelAlias,
   routeNext,
   routeTask,

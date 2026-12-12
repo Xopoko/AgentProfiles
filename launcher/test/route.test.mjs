@@ -345,3 +345,207 @@ describe('routing algorithm (core/route.mjs)', () => {
     assert.equal(geminiEffort('minimal'), 'low');
   });
 });
+
+function taggedScheme(mode = 'lead') {
+  const scheme = makeScheme();
+  scheme.rules.selection = {
+    mode,
+    useNotes: true,
+    fallback: 'gpt-6.2-sol',
+    models: [
+      { model: 'gpt-6.2-sol', tags: ['код', 'отладка'], strong: 'Сложные правки', avoid: 'Пересказы' },
+      { model: 'claude-sonnet-5-5', tags: ['сценарий'], strong: 'Диалоги' },
+      { model: 'gemini-4-neon-high', tags: ['поиск'] },
+      { model: 'qwen4', tags: ['логи'] },
+    ],
+  };
+  return scheme;
+}
+
+describe('model preferences and source order', () => {
+  it('lets an explicit model use a compatible executor when it has no assignment', () => {
+    const scheme = taggedScheme();
+    const opus = 'claude-opus-5-5';
+    scheme.rules.selection.models.push({ model: opus, tags: ['длинные тексты'] });
+    const state = { ...makeModelData(), now: 1_000_000 };
+
+    const catalogRoute = planRoute(scheme, { model: opus }, state);
+    assert.equal(catalogRoute.executor, 'claude-writers');
+    assert.equal(catalogRoute.model, opus);
+
+    const executors = scheme.subagents.levels[3].executors;
+    const sonnet = executors[0];
+    executors.push({ ...sonnet, id: 'claude-opus', model: opus });
+    assert.equal(planRoute(scheme, { model: opus }, state).executor, 'claude-opus');
+
+    executors.pop();
+    sonnet.models = ['claude-sonnet-5-5'];
+    assert.equal(planRoute(scheme, { model: opus }, state).reason, 'model-not-offered');
+  });
+
+  it('preserves the assigned default for lead and priority even with a separate explicit allowlist', () => {
+    const scheme = taggedScheme('priority');
+    const sonnet = scheme.subagents.levels[3].executors[0];
+    sonnet.model = 'sonnet';
+    sonnet.models = ['claude-opus-5-5'];
+    scheme.rules.selection.models.shift();
+    const state = { ...makeModelData(), now: 1_000_000 };
+
+    const priority = planRoute(scheme, {}, state);
+    assert.equal(priority.executor, sonnet.id);
+    assert.equal(priority.model, 'claude-sonnet-5-5');
+
+    scheme.rules.selection.mode = 'lead';
+    const lead = planRoute(scheme, { model: 'claude-sonnet-5-5', allowModelFallback: true }, state);
+    assert.equal(lead.executor, sonnet.id);
+    assert.equal(lead.model, 'claude-sonnet-5-5');
+    assert.equal(planRoute(scheme, { model: 'sonnet' }, state).reason, 'model-not-offered');
+    assert.equal(planRoute(scheme, { model: 'opus' }, state).model, 'claude-opus-5-5');
+
+    const strata = scheme.subagents.levels[2].executors[0];
+    strata.model = 'strata/qwen4';
+    strata.models = ['another-local-model'];
+    const local = planRoute(scheme, { model: 'qwen4', allowModelFallback: true }, state);
+    assert.equal(local.executor, strata.id);
+    assert.equal(local.cliModel, 'strata/qwen4');
+  });
+
+  it('skips an exhausted account and its aliases from fresh desktop quota without a personal reserve', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'routing-quota-'));
+    const now = 1_000_000;
+    const scheme = taggedScheme('priority');
+    const google = scheme.sources.find((source) => source.id === 'google');
+    const agy = scheme.subagents.levels[1].executors[0];
+    scheme.sources.push({ ...google, id: 'google-alias' });
+    scheme.subagents.levels[1].executors.push({ ...agy, id: 'agy-alias', source: 'google-alias' });
+    const [gemini] = scheme.rules.selection.models.splice(2, 1);
+    scheme.rules.selection.models.unshift(gemini);
+    const opts = {
+      ...makeModelData(), scheme, usage: {}, skipPreRunProbe: true, now: () => now,
+      home, env: { ORCHESTRATION_HOME: home },
+    };
+    const reset = now + 60_000;
+    const quota = (checkedAt) => fs.writeFile(path.join(home, 'reserve.json'), JSON.stringify({
+      version: 1,
+      selection: true,
+      sources: { google: { identity: 'subscription:google', checkedAt, windows: [{ remaining: 0, resetsAt: reset }] } },
+    }));
+    try {
+      await quota(now);
+      const route = await routeTask({}, opts);
+      assert.equal(route.executor, 'codex-second');
+      assert.deepEqual(route.routingSkipped.map(({ executor, reason, resetsAt }) => [executor, reason, resetsAt]), [
+        ['agy', 'source-exhausted', reset],
+        ['agy-alias', 'source-exhausted', reset],
+      ]);
+      await quota(now - 120_000);
+      assert.equal((await routeTask({}, opts)).executor, 'agy');
+    } finally {
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it('tries another account on the same model before using an allowed substitute', () => {
+    const now = 1_000_000;
+    const scheme = taggedScheme();
+    scheme.sources[0].reservePercent = 20;
+    // Keep an alternate catalog entry available on another CLI. The card for
+    // this model still uses only the executors expressly configured for it.
+    scheme.subagents.levels[1].executors[1].models = ['auto', 'gpt-6.2-sol'];
+    const selected = {
+      model: 'gpt-6.2-sol', allowModelFallback: true,
+      matchedTags: ['ОТЛАДКА', 'фальшивый тег'], selectionReason: 'Починить фильтр',
+    };
+    const state = {
+      ...makeModelData(), now,
+      reserveSnapshot: {
+        sources: {
+          'openai-second': { checkedAt: now, windows: [{ remaining: 20, resetsAt: now + 60_000 }] },
+        },
+      },
+    };
+    const route = planRoute(scheme, selected, state);
+    assert.equal(route.executor, 'codex-main');
+    assert.equal(route.model, 'gpt-6.2-sol');
+    assert.deepEqual(route.selectionPlan.metadata, {
+      mode: 'lead', requestedModel: 'gpt-6.2-sol', tags: ['отладка'], reason: 'Починить фильтр',
+    });
+    assert.equal(route.routingSkipped[0].reason, 'reserve-threshold');
+    assert.equal(route.routingSkipped[0].resetsAt, 1_060_000);
+
+    state.usage = { sources: { 'openai-main': { exhaustedUntil: now + 60_000 } } };
+    assert.equal(planRoute(scheme, selected, state).executor, 'claude-writers');
+    assert.equal(planRoute(scheme, { model: 'gpt-6.2-sol' }, state).ok, false);
+    assert.equal(planRoute(scheme, {
+      ...selected, alternativeModels: ['unknown', 'gemini-4-neon-high'],
+    }, state).executor, 'agy');
+    assert.equal(planRoute(scheme, { ...selected, readOnly: true }, state).executor, 'agy');
+  });
+
+  it('preserves the ordered selection across account changes and uses priority with no recommendation', async () => {
+    const scheme = taggedScheme('priority');
+    const opts = { ...makeModelData(), scheme, usage: {}, skipPreRunProbe: true };
+    const primary = await routeTask({}, opts);
+    assert.equal(primary.executor, 'codex-second');
+    assert.equal(primary.selectionPlan.metadata.mode, 'priority');
+    const next = await routeNext({}, {
+      currentExecutorId: primary.executor, selectionPlan: primary.selectionPlan,
+    }, opts);
+    assert.equal(next.executor, 'codex-main');
+    const reserve = await routeNext({}, {
+      currentExecutorId: next.executor, triedExecutorIds: [primary.executor], selectionPlan: next.selectionPlan,
+    }, opts);
+    assert.equal(reserve.executor, 'claude-writers');
+    assert.equal(reserve.model, 'claude-sonnet-5-5');
+  });
+
+  it('gives the local selector only allowed model cards and validates its response', async () => {
+    const scheme = taggedScheme('local');
+    scheme.rules.selection.useNotes = false;
+    scheme.sources[1].off = true;
+    const now = 2_000_000;
+    let calls = 0;
+    let proposed = 'gemini-4-neon-high';
+    const opts = {
+      ...makeModelData(), scheme, now: () => now, skipPreRunProbe: true,
+      usage: { sources: { 'openai-second': { exhaustedUntil: now + 60_000 } } },
+      unavailableSources: ['strata'],
+      selectLocally: async ({ task, candidates }) => {
+        calls++;
+        assert.equal(task, 'Find the causes in documents');
+        assert.deepEqual(candidates, [{ model: 'gemini-4-neon-high', tags: ['поиск'] }]);
+        return { model: proposed, tags: ['поиск', 'сценарий'], reason: 'Поиск по документам' };
+      },
+    };
+    const task = { text: 'Find the causes in documents', readOnly: true };
+    const accepted = await routeTask(task, opts);
+    assert.deepEqual(accepted.selectionPlan.metadata, {
+      mode: 'local', requestedModel: 'gemini-4-neon-high', tags: ['поиск'], reason: 'Поиск по документам',
+    });
+    proposed = 'claude-sonnet-5-5';
+    const result = await routeTask(task, opts);
+    assert.equal(result.executor, 'agy');
+    assert.deepEqual(result.selectionPlan.metadata, {
+      mode: 'local', requestedModel: 'gpt-6.2-sol', reason: 'Локальная модель предложила недоступный вариант',
+    });
+    await routeTask({ text: 'Fix file', model: 'gemini-4-neon-high' }, opts);
+    assert.equal(calls, 2);
+  });
+
+  it('applies the same reserve and active exhaustion to aliases of an account', () => {
+    const now = 3_000_000;
+    const scheme = taggedScheme();
+    const env = {
+      ...makeModelData(), now,
+      reserveSnapshot: { sources: {
+        'openai-main': { percent: 10, accountSources: ['openai-main', 'openai-second'],
+          checkedAt: now, windows: [{ remaining: 66, resetsAt: now + 100_000 }] },
+      } },
+      usage: { sources: { 'openai-second': { exhaustedUntil: now + 40_000 } } },
+    };
+    const route = planRoute(scheme, { model: 'gpt-6.2-sol', allowModelFallback: true }, env);
+    assert.equal(route.executor, 'claude-writers');
+    assert.equal(route.routingSkipped[1].reason, 'source-exhausted');
+    assert.equal(route.routingSkipped[1].source, 'openai-main');
+  });
+});

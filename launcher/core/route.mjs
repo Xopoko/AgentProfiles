@@ -1,7 +1,10 @@
 import { readCodexModelsCache, readCopilotProviders } from './catalog.mjs';
 import { createContext } from './paths.mjs';
 import { loadScheme, readUsage } from './scheme.mjs';
-import { CLAUDE_MODELS } from './seed.mjs';
+import { CLAUDE_MODELS, DEFAULT_STRATA_URL } from './seed.mjs';
+import { sourceReserve, readReserveSnapshot } from './reserve.mjs';
+import { refreshReserveSnapshot } from './status.mjs';
+import { selectLocally } from './local-selector.mjs';
 
 export const SUPPORTED_AGENTS = new Set([
   'codex',
@@ -209,6 +212,8 @@ export async function probeGateway(ctx) {
  * Resolve the list of models offered by a single executor, plus matching rules.
  *
  * Model offering contract:
+ * The configured default is available to automatic selection.
+ * For explicit model requests:
  * - If `exec.models` is set: ONLY those models.
  * - Else: default `exec.model` +
  *   - codex: models from that source home's `models_cache.json`
@@ -252,57 +257,51 @@ export function offeredModelsForExecutor(exec, source, modelData = {}) {
   const ids = new Set();
   /** @type {Map<string, { model: string, cliModel?: string }>} */
   const lookup = new Map();
+  const defaultLookup = new Map();
 
-  const register = (alias, canonical, cliModel) => {
+  const register = (alias, canonical, cliModel, entries = lookup) => {
     if (!alias) return;
     const key = alias.toLowerCase();
-    if (!lookup.has(key)) {
-      lookup.set(key, { model: canonical, ...(cliModel ? { cliModel } : {}) });
+    if (!entries.has(key)) {
+      entries.set(key, { model: canonical, ...(cliModel ? { cliModel } : {}) });
     }
   };
 
-  if (explicit) {
-    for (const raw of explicit) {
-      const resolved =
-        exec.agent === 'claude-code' && source?.vendor === 'anthropic'
-          ? resolveModelAlias(raw)
-          : raw;
-      ids.add(resolved);
-      const cli = resolveCopilotCliModel(exec, source, resolved, byokEntries);
-      register(raw, resolved, cli);
-      register(resolved, resolved, cli);
-      if (byokProviderName && resolved.includes('/')) {
-        const bare = resolved.slice(resolved.indexOf('/') + 1);
-        register(bare, resolved, cli);
-      } else if (byokProviderName && !resolved.includes('/')) {
-        register(`${byokProviderName}/${resolved}`, resolved, cli);
-      }
+  const registerConfiguredModel = (raw, entries) => {
+    const model = exec.agent === 'claude-code' && source?.vendor === 'anthropic'
+      ? resolveModelAlias(raw)
+      : raw;
+    const cliModel = resolveCopilotCliModel(exec, source, model, byokEntries);
+    register(raw, model, cliModel, entries);
+    register(model, model, cliModel, entries);
+    if (byokProviderName) {
+      register(cliModel, model, cliModel, entries);
+      const alias = model.includes('/') ? model.slice(model.indexOf('/') + 1) : `${byokProviderName}/${model}`;
+      register(alias, model, cliModel, entries);
     }
+    return model;
+  };
+
+  const matchDefault = (requested) => matchAgainstLookup(requested, defaultLookup, false, exec, source, byokEntries);
+  if (defaultModel) {
+    const model = registerConfiguredModel(defaultModel, defaultLookup);
+    if (!explicit) {
+      ids.add(model);
+      for (const [alias, match] of defaultLookup) lookup.set(alias, match);
+    }
+  }
+
+  if (explicit) {
+    for (const raw of explicit) ids.add(registerConfiguredModel(raw, lookup));
     return {
       ids: [...ids],
       allowsAnyClaude: false,
       effortsByModel,
+      matchDefault,
       match(requested) {
         return matchAgainstLookup(requested, lookup, false, exec, source, byokEntries);
       },
     };
-  }
-
-  // Default model is always offered
-  if (defaultModel) {
-    const resolvedDefault =
-      exec.agent === 'claude-code' && source?.vendor === 'anthropic'
-        ? resolveModelAlias(defaultModel)
-        : defaultModel;
-    ids.add(resolvedDefault);
-    const cli = resolveCopilotCliModel(exec, source, resolvedDefault, byokEntries);
-    register(defaultModel, resolvedDefault, cli);
-    register(resolvedDefault, resolvedDefault, cli);
-    if (byokProviderName && !resolvedDefault.includes('/')) {
-      register(`${byokProviderName}/${resolvedDefault}`, resolvedDefault, cli);
-    } else if (byokProviderName && resolvedDefault.includes('/')) {
-      register(resolvedDefault.slice(resolvedDefault.indexOf('/') + 1), resolvedDefault, cli);
-    }
   }
 
   let allowsAnyClaude = false;
@@ -348,6 +347,7 @@ export function offeredModelsForExecutor(exec, source, modelData = {}) {
     ids: [...ids],
     allowsAnyClaude,
     effortsByModel,
+    matchDefault,
     match(requested) {
       return matchAgainstLookup(requested, lookup, allowsAnyClaude, exec, source, byokEntries);
     },
@@ -495,12 +495,15 @@ function finalizeSelection(candidate, selectedModel, requestedEffort, substitute
 /**
  * Determine active exhaustion timestamp (ms) for a candidate on a given model.
  */
+function sourceExhaustedUntil(usage, source, now, accountSources = [source.id]) {
+  const limits = [...new Set([source.id, ...accountSources])].map((id) => usage?.sources?.[id]?.exhaustedUntil);
+  return Math.max(0, ...limits.filter((until) => Number.isFinite(until) && until > now && until <= 8.64e15));
+}
+
 function getCandidateExhaustedUntil(usage, source, agent, model, now) {
   let until = 0;
-  const srcEntry = usage?.sources?.[source.id];
-  if (typeof srcEntry?.exhaustedUntil === 'number' && srcEntry.exhaustedUntil > now && srcEntry.exhaustedUntil <= 8.64e15) {
-    until = Math.max(until, srcEntry.exhaustedUntil);
-  }
+  const sourceUntil = sourceExhaustedUntil(usage, source, now);
+  if (sourceUntil) until = sourceUntil;
   if (agent === 'claude-code' && source.vendor === 'anthropic' && model) {
     const modEntry = usage?.models?.[model.toLowerCase()] ?? usage?.models?.[model];
     const modUntil =
@@ -550,46 +553,214 @@ function buildNoExecutorError(eligible, skipped, usage, now, requestedModel, ext
   return `Не осталось доступных исполнителей: ${details.join('; ')}.`;
 }
 
-/**
- * Pure synchronous routing planner implementing the algorithm in docs/orchestration.md.
- * Exported for both the launcher runtime and the Electron app's "where would this task go" preview.
- *
- * @param {object} scheme
- * @param {{ model?: string, effort?: string, readOnly?: boolean }} [task]
- * @param {{
- *   usage?: { sources?: Record<string, any>, models?: Record<string, any> },
- *   now?: number,
- *   gatewayUp?: boolean,
- *   codexModelsByHome?: Map<string, any[]> | Record<string, any[]>,
- *   copilotProviders?: Record<string, any[]>,
- *   agyModels?: Array<{ id: string }>,
- *   triedExecutorIds?: Iterable<string>,
- *   afterExecutorId?: string,
- *   substituted?: boolean,
- * }} [envState]
- */
-export function planRoute(scheme, task = {}, envState = {}) {
-  const subagents = scheme?.subagents;
-  if (subagents?.enabled === false) {
+function legacyRouteError(eligible, skipped, usage, now, requestedModel) {
+  return skipped.some((item) => item.reason === 'reserve-threshold' || item.reason === 'reserve-unknown')
+    ? describeRouteSkips(skipped)
+    : buildNoExecutorError(eligible, skipped, usage, now, requestedModel);
+}
+
+function optionalText(value) {
+  return typeof value === 'string' ? value.trim() || undefined : undefined;
+}
+
+function modelKey(value) {
+  return value == null ? '' : resolveModelAlias(String(value).trim()).toLowerCase();
+}
+
+function uniqueModels(models) {
+  const seen = new Set();
+  return models.filter((model) => {
+    const key = modelKey(model);
+    if (!key || seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+function selectionRules(selection) {
+  return Array.isArray(selection?.models) ? selection.models.filter((rule) => optionalText(rule?.model)) : [];
+}
+
+function selectionProfile(rule, useNotes) {
+  return {
+    model: rule.model,
+    tags: Array.isArray(rule.tags) ? rule.tags : [],
+    ...(useNotes && rule.strong ? { strong: rule.strong } : {}),
+    ...(useNotes && rule.avoid ? { avoid: rule.avoid } : {}),
+  };
+}
+
+function candidateBlock(candidate, model, state) {
+  const { usage, reserveSnapshot, now } = state;
+  const { source, executor } = candidate;
+  const reserve = sourceReserve(source, reserveSnapshot, now);
+  const sourceUntil = sourceExhaustedUntil(usage, source, now, reserve.accountSources);
+  const until = Math.max(sourceUntil, getCandidateExhaustedUntil(usage, source, executor.agent, model, now));
+  if (until) {
+    return { reason: sourceUntil >= until ? 'source-exhausted' : 'model-exhausted', resetsAt: until };
+  }
+  if (reserve.blocked) {
     return {
-      ok: false,
-      reason: 'disabled',
-      error: 'Маршрутизация субагентов выключена (subagents.enabled = false).',
-      eligible: [],
-      skipped: [],
+      reason: reserve.reason === 'exhausted' ? 'source-exhausted' :
+        reserve.reason === 'threshold' ? 'reserve-threshold' : 'reserve-unknown',
+      remaining: reserve.remaining,
+      resetsAt: reserve.resetsAt,
     };
   }
+  if (state.unavailableSources?.has(source.id)) return { reason: 'source-unavailable' };
+  return null;
+}
 
-  const now = envState.now ?? Date.now();
-  const usage = envState.usage ?? { sources: {}, models: {} };
+function noteSkipped(candidate, model, block) {
+  const { executor, source, level } = candidate;
+  return { executor: executor.id, source: source.id, model, level, ...block };
+}
+
+function legacyBlock(candidate, model, usage, now, state, skipped) {
+  const block = candidateBlock(candidate, model, { ...state, usage, now });
+  if (!block) return false;
+  skipped.push(noteSkipped(candidate, model, block));
+  return true;
+}
+
+function selectionMetadata({ selection, task, requestedModel, rules, plan }) {
+  if (plan?.metadata) return plan.metadata;
+  let mode = selection?.mode ?? 'explicit';
+  if (requestedModel && !task.localChoice && !(mode === 'lead' && task.allowModelFallback === true)) {
+    mode = 'explicit';
+  }
+  const local = task.localChoice;
+  const manual = requestedModel && mode === 'explicit';
+  const automatic = requestedModel || local?.model;
+  const chosen = automatic || (mode !== 'priority' ? selection?.fallback : undefined);
+  const rule = rules.find((r) => modelKey(r.model) === modelKey(chosen));
+  const canonicalTags = new Map((Array.isArray(rule?.tags) ? rule.tags : [])
+    .filter((tag) => typeof tag === 'string').map((tag) => [tag.toLowerCase(), tag]));
+  const rawTags = local ? local.model ? local.tags : [] : mode === 'lead' ? task.matchedTags : [];
+  const tags = Array.isArray(rawTags)
+    ? [...new Set(rawTags.filter((tag) => typeof tag === 'string').map((tag) => canonicalTags.get(tag.trim().toLowerCase())).filter(Boolean))].slice(0, 8)
+    : [];
+  const suppliedReason = local?.reason ?? (mode === 'lead' && automatic ? task.selectionReason : undefined);
+  const reason = optionalText(suppliedReason)?.replace(/[\r\n\u2028\u2029\u0000-\u001f]/g, ' ').slice(0, 180);
+  return {
+    mode,
+    ...(chosen && { requestedModel: chosen }),
+    ...(tags.length && { tags }),
+    ...(reason && !manual && { reason }),
+  };
+}
+
+function planSelectionRoute({ eligible, skipped, selection, task, envState, now, usage, tried, requestedModel, requestedEffort }) {
+  const rules = selectionRules(selection);
+  const declared = new Set(rules.map((r) => modelKey(r.model)));
+  const plan = envState.selectionPlan;
+  const metadata = selectionMetadata({ selection, task, requestedModel, rules, plan });
+  const primary = metadata.requestedModel;
+  const alternatives = metadata.mode === 'lead' && task.allowModelFallback === true && Array.isArray(task.alternativeModels)
+    ? task.alternativeModels.filter((model) => typeof model === 'string' && declared.has(modelKey(model))).slice(0, 8)
+    : [];
+  const allowFallback = !requestedModel || task.allowModelFallback === true;
+  const invalidSuggestion = metadata.mode === 'lead' && requestedModel && !declared.has(modelKey(requestedModel));
+  const ordered = plan?.order ?? uniqueModels([
+    invalidSuggestion ? selection?.fallback : primary,
+    ...(allowFallback ? [...alternatives, ...rules.map((r) => r.model), ...eligible.map((c) => c.executor.model)] : []),
+  ]);
+  const inspected = new Set();
+  const routingSkipped = [];
+  let offered = false;
+  for (const [index, model] of ordered.entries()) {
+    const key = modelKey(model);
+    const explicit = metadata.mode === 'explicit' && key === modelKey(primary);
+    const matches = eligible.flatMap((candidate) => {
+      const assigned = candidate.offered.matchDefault(model);
+      const match = explicit ? candidate.offered.match(model) : assigned;
+      return match ? [{ candidate, match, assigned: Boolean(assigned) }] : [];
+    });
+    // Prefer actual assignments for a named model, without letting catalog
+    // metadata change which unassigned models can be requested explicitly.
+    const assignedOnly = selection && explicit && matches.some((item) => item.assigned);
+    // Structural eligibility was checked before matching. Report related skips, not
+    // unrelated executors that happen to be disabled or require different access.
+    for (const skip of skipped) {
+      if (modelKey(skip.model) !== key || inspected.has(skip.executor) || tried.has(skip.executor)) continue;
+      inspected.add(skip.executor);
+      routingSkipped.push(skip);
+    }
+    for (const { candidate, match, assigned } of matches) {
+      if (assignedOnly && !assigned) continue;
+      offered = true;
+      if (tried.has(candidate.executor.id)) continue;
+      const block = candidateBlock(candidate, match.model, { ...envState, usage, now });
+      if (block) {
+        const skippedCandidate = noteSkipped(candidate, match.model, block);
+        const skipKey = JSON.stringify([candidate.executor.id, block.reason === 'model-exhausted' ? match.model : '']);
+        if (!inspected.has(skipKey)) routingSkipped.push(skippedCandidate);
+        inspected.add(skipKey);
+        continue;
+      }
+      const substituted = Boolean(primary && modelKey(primary) !== key);
+      return {
+        ...finalizeSelection(candidate, match.model, requestedEffort, substituted, primary, match.cliModel),
+        skipped: [...skipped, ...routingSkipped.filter((item) => !skipped.includes(item))],
+        routingSkipped,
+        selectionPlan: { metadata, order: ordered.slice(index) },
+      };
+    }
+  }
+
+  return {
+    ok: false,
+    reason: eligible.length === 0 ? 'no-eligible' : offered ? 'exhausted' : 'model-not-offered',
+    error: routingSkipped.length > 0
+      ? describeRouteSkips(routingSkipped)
+      : buildNoExecutorError(eligible, skipped, usage, now, requestedModel,
+        requestedModel ? `Ни один доступный исполнитель не предлагает модель «${requestedModel}»` : undefined),
+    ...(primary ? { requestedModel: primary } : {}),
+    eligible: eligible.map((c) => c.executor.id),
+    skipped: [...skipped, ...routingSkipped.filter((item) => !skipped.includes(item))],
+    routingSkipped,
+  };
+}
+
+function describeRouteSkips(skipped) {
+  const descriptions = {
+    'executor-off': 'исполнитель выключен',
+    'source-off': 'источник выключен',
+    'missing-source': 'источник отсутствует',
+    'unsupported-agent': 'агент недоступен для этой схемы',
+    'tasks-mismatch': 'права на файлы не подходят',
+    'gateway-down': 'локальный шлюз не запущен',
+    'source-unavailable': 'источник не отвечает',
+    'source-exhausted': 'лимит источника исчерпан',
+    'model-exhausted': 'лимит модели исчерпан',
+    'reserve-threshold': 'достигнут личный резерв',
+    'reserve-unknown': 'не удалось проверить личный резерв',
+  };
+  return 'Не осталось доступных исполнителей. ' + skipped.slice(0, 8).map((item) => {
+    const reset = typeof item.resetsAt === 'number' && item.resetsAt <= 8.64e15
+      ? ` (сброс ${new Date(item.resetsAt).toISOString()})`
+      : '';
+    return `${item.executor}: ${descriptions[item.reason] ?? item.reason}${reset}.`;
+  }).join(' ');
+}
+
+function availableSelectionModels(scheme, task, state) {
+  if (scheme.subagents?.enabled === false) return [];
+  const selection = scheme.rules?.selection;
+  const { eligible } = collectRouteCandidates(scheme, task, state);
+  const rules = selectionRules(selection);
+  return rules
+    .filter((rule) => eligible.some((candidate) => {
+      const matched = candidate.offered.matchDefault(rule.model);
+      return matched && !candidateBlock(candidate, matched.model, state);
+    }))
+    .map((rule) => selectionProfile(rule, selection.useNotes !== false));
+}
+
+function collectRouteCandidates(scheme, task, envState) {
   const gatewayUp = envState.gatewayUp === true;
-  const readOnly = Boolean(task?.readOnly);
-  const requestedModel = typeof task?.model === 'string' && task.model.trim() ? task.model.trim() : undefined;
-  const requestedEffort = typeof task?.effort === 'string' && task.effort.trim() ? task.effort.trim().toLowerCase() : undefined;
-  const tried = new Set(envState.triedExecutorIds ?? []);
-  if (envState.afterExecutorId) tried.add(envState.afterExecutorId);
-  const alreadySubstituted = Boolean(envState.substituted);
-
+  const readOnly = Boolean(task?.readOnly) || scheme?.subagents?.sandbox === 'read-only';
+  const subagents = scheme?.subagents;
   const sourcesById = new Map();
   for (const src of Array.isArray(scheme?.sources) ? scheme.sources : []) {
     if (src && typeof src.id === 'string') sourcesById.set(src.id, src);
@@ -615,26 +786,26 @@ export function planRoute(scheme, task = {}, envState = {}) {
     for (const exec of executors) {
       if (!exec || typeof exec.id !== 'string') continue;
 
+      const skip = (reason, detail = {}) => skipped.push({
+        executor: exec.id, source: exec.source, model: exec.model, level: levelNum, reason, ...detail,
+      });
       if (exec.off === true) {
-        skipped.push({ executor: exec.id, level: levelNum, reason: 'executor-off' });
+        skip('executor-off');
         continue;
       }
 
       const source = sourcesById.get(exec.source);
       if (!source) {
-        skipped.push({ executor: exec.id, level: levelNum, reason: 'missing-source' });
+        skip('missing-source');
         continue;
       }
       if (source.off === true) {
-        skipped.push({ executor: exec.id, level: levelNum, reason: 'source-off', source: source.id });
+        skip('source-off');
         continue;
       }
 
       if (!SUPPORTED_AGENTS.has(exec.agent)) {
-        skipped.push({
-          executor: exec.id,
-          level: levelNum,
-          reason: 'unsupported-agent',
+        skip('unsupported-agent', {
           detail: UNSUPPORTED_AGENT_REASONS[exec.agent] ?? `неподдерживаемый агент ${exec.agent}`,
         });
         continue;
@@ -642,16 +813,16 @@ export function planRoute(scheme, task = {}, envState = {}) {
 
       const scope = exec.tasks || 'all';
       if (scope === 'writers' && readOnly) {
-        skipped.push({ executor: exec.id, level: levelNum, reason: 'tasks-mismatch', tasks: scope });
+        skip('tasks-mismatch', { tasks: scope });
         continue;
       }
       if (scope === 'read-only' && !readOnly) {
-        skipped.push({ executor: exec.id, level: levelNum, reason: 'tasks-mismatch', tasks: scope });
+        skip('tasks-mismatch', { tasks: scope });
         continue;
       }
 
       if (executorNeedsGateway(exec, source) && !gatewayUp) {
-        skipped.push({ executor: exec.id, level: levelNum, reason: 'gateway-down', source: source.id });
+        skip('gateway-down');
         continue;
       }
 
@@ -665,6 +836,57 @@ export function planRoute(scheme, task = {}, envState = {}) {
         offered,
       });
     }
+  }
+
+  return { eligible, skipped };
+}
+
+/**
+ * Pure synchronous routing planner implementing the algorithm in docs/orchestration.md.
+ * Exported for both the launcher runtime and the Electron app's "where would this task go" preview.
+ *
+ * @param {object} scheme
+ * @param {{ model?: string, effort?: string, readOnly?: boolean, text?: string, allowModelFallback?: boolean, matchedTags?: string[], selectionReason?: string, alternativeModels?: string[] }} [task]
+ * @param {{
+ *   usage?: { sources?: Record<string, any>, models?: Record<string, any> },
+ *   now?: number,
+ *   gatewayUp?: boolean,
+ *   codexModelsByHome?: Map<string, any[]> | Record<string, any[]>,
+ *   copilotProviders?: Record<string, any[]>,
+ *   agyModels?: Array<{ id: string }>,
+ *   triedExecutorIds?: Iterable<string>,
+ *   afterExecutorId?: string,
+ *   substituted?: boolean,
+ *   selectionPlan?: { metadata: object, order: string[] },
+ *   reserveSnapshot?: object,
+ *   unavailableSources?: Set<string>,
+ * }} [envState]
+ */
+export function planRoute(scheme, task = {}, envState = {}) {
+  const subagents = scheme?.subagents;
+  if (subagents?.enabled === false) {
+    return {
+      ok: false,
+      reason: 'disabled',
+      error: 'Маршрутизация субагентов выключена (subagents.enabled = false).',
+      eligible: [],
+      skipped: [],
+    };
+  }
+
+  const now = envState.now ?? Date.now();
+  const usage = envState.usage ?? { sources: {}, models: {} };
+  const requestedModel = optionalText(task?.model);
+  const requestedEffort = optionalText(task?.effort)?.toLowerCase();
+  const tried = new Set(envState.triedExecutorIds ?? []);
+  if (envState.afterExecutorId) tried.add(envState.afterExecutorId);
+  const alreadySubstituted = Boolean(envState.substituted);
+  const { eligible, skipped } = collectRouteCandidates(scheme, task, envState);
+  const selection = scheme?.rules?.selection;
+  if (selection || (requestedModel && task.allowModelFallback === false)) {
+    return planSelectionRoute({
+      eligible, skipped, selection, task, envState, now, usage, tried, requestedModel, requestedEffort,
+    });
   }
 
   const afterIdx = envState.afterExecutorId
@@ -705,7 +927,7 @@ export function planRoute(scheme, task = {}, envState = {}) {
     // First offering executor whose source is not exhausted and not already tried
     for (const { cand, matched } of offering) {
       if (tried.has(cand.executor.id)) continue;
-      if (getCandidateExhaustedUntil(usage, cand.source, cand.executor.agent, matched.model, now)) {
+      if (legacyBlock(cand, matched.model, usage, now, envState, skipped)) {
         continue;
       }
       return {
@@ -721,7 +943,7 @@ export function planRoute(scheme, task = {}, envState = {}) {
     for (let i = firstOfferingIdx + 1; i < eligible.length; i++) {
       const cand = eligible[i];
       if (tried.has(cand.executor.id)) continue;
-      if (getCandidateExhaustedUntil(usage, cand.source, cand.executor.agent, cand.executor.model, now)) {
+      if (legacyBlock(cand, cand.executor.model, usage, now, envState, skipped)) {
         continue;
       }
       return {
@@ -733,7 +955,7 @@ export function planRoute(scheme, task = {}, envState = {}) {
     return {
       ok: false,
       reason: 'exhausted',
-      error: buildNoExecutorError(eligible, skipped, usage, now, requestedModel),
+      error: legacyRouteError(eligible, skipped, usage, now, requestedModel),
       requestedModel,
       eligible: eligible.map((c) => c.executor.id),
       skipped,
@@ -750,7 +972,7 @@ export function planRoute(scheme, task = {}, envState = {}) {
   for (let i = startIdx; i < eligible.length; i++) {
     const cand = eligible[i];
     if (tried.has(cand.executor.id)) continue;
-    if (getCandidateExhaustedUntil(usage, cand.source, cand.executor.agent, cand.executor.model, now)) {
+    if (legacyBlock(cand, cand.executor.model, usage, now, envState, skipped)) {
       continue;
     }
     return {
@@ -762,7 +984,7 @@ export function planRoute(scheme, task = {}, envState = {}) {
   return {
     ok: false,
     reason: eligible.length === 0 ? 'no-eligible' : 'exhausted',
-    error: buildNoExecutorError(eligible, skipped, usage, now, requestedModel),
+    error: legacyRouteError(eligible, skipped, usage, now, requestedModel),
     ...(requestedModel ? { requestedModel } : {}),
     eligible: eligible.map((c) => c.executor.id),
     skipped,
@@ -852,6 +1074,98 @@ export async function loadRoutingModelData(scheme, ctx, overrides = {}) {
   };
 }
 
+async function findUnavailableLocalSources(scheme, ctx, opts) {
+  if (opts.unavailableSources) return new Set(opts.unavailableSources);
+  if (!scheme.rules?.selection || opts.skipPreRunProbe || opts.customRunner) return new Set();
+  const activeSourceIds = new Set(scheme.subagents?.levels?.flatMap((level) =>
+    level.executors.filter((executor) => !executor.off).map((executor) => executor.source),
+  ) ?? []);
+  const sources = scheme.sources?.filter((s) =>
+    !s.off && s.kind === 'local' && s.vendor === 'strata' && activeSourceIds.has(s.id),
+  ) ?? [];
+  const checks = new Map();
+  const unavailable = new Set();
+  await Promise.all(sources.map(async (source) => {
+    let url;
+    try {
+      url = new URL(source.url || DEFAULT_STRATA_URL);
+    } catch {
+      unavailable.add(source.id);
+      return;
+    }
+    // Probe the configured local server. Other endpoints are handled by their
+    // executor, without forwarding a request from the model selector.
+    if (!['http:', 'https:'].includes(url.protocol) || !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || url.username || url.password) return;
+    const endpoint = url.origin + url.pathname.replace(/\/+$/, '').replace(/\/v1$/, '') + '/health';
+    if (!checks.has(endpoint)) {
+      checks.set(endpoint, (async () => {
+        try {
+          const signal = AbortSignal.timeout(1600);
+          const response = await ctx.fetch(endpoint, {
+            signal: opts.signal ? AbortSignal.any([signal, opts.signal]) : signal,
+            redirect: 'error',
+          });
+          if (!response.ok) return false;
+          const health = await response.json();
+          return health != null && typeof health === 'object' && health.loaded !== false && health.status !== 'error';
+        } catch {
+          return false;
+        }
+      })());
+    }
+    if (!await checks.get(endpoint)) unavailable.add(source.id);
+  }));
+  return unavailable;
+}
+
+async function planningState(scheme, ctx, opts) {
+  const hasSelection = Boolean(scheme.rules?.selection);
+  const usesReserves = scheme.sources?.some((source) => source.reservePercent > 0);
+  const readSnapshot = () => readReserveSnapshot(ctx, scheme);
+  const needsRefresh = usesReserves && !opts.skipPreRunProbe && !opts.customRunner;
+  let reserveSnapshot = opts.reserveSnapshot;
+  if (reserveSnapshot == null && (usesReserves || hasSelection)) {
+    reserveSnapshot = needsRefresh
+      ? refreshReserveSnapshot(ctx, scheme).catch(readSnapshot)
+      : readSnapshot();
+  }
+  const [usage, modelData, reserve, unavailableSources] = await Promise.all([
+    opts.usage ?? readUsage(ctx),
+    loadRoutingModelData(scheme, ctx, {
+      ...opts,
+      // Current model cards require known gateway availability. Legacy planning
+      // defers the probe until it picks a gateway-backed executor.
+      skipGatewayProbe: !hasSelection || Boolean(opts.skipPreRunProbe || opts.customRunner),
+    }),
+    reserveSnapshot,
+    findUnavailableLocalSources(scheme, ctx, opts),
+  ]);
+  return {
+    ...modelData,
+    usage,
+    now: ctx.now(),
+    reserveSnapshot: reserve,
+    unavailableSources,
+    triedExecutorIds: opts.triedExecutorIds,
+    afterExecutorId: opts.afterExecutorId,
+    substituted: opts.substituted,
+    selectionPlan: opts.selectionPlan,
+  };
+}
+
+export async function readSelectionCatalog(task = {}, opts = {}) {
+  const ctx = createContext(opts);
+  const scheme = opts.scheme ?? (await loadScheme(ctx)).scheme;
+  const selection = scheme.rules?.selection;
+  if (!selection || scheme.subagents?.enabled === false) {
+    return { enabled: scheme.subagents?.enabled !== false, mode: selection?.mode ?? 'legacy', models: [] };
+  }
+  const state = await planningState(scheme, ctx, opts);
+  const models = availableSelectionModels(scheme, task, state);
+  const fallback = models.find((profile) => modelKey(profile.model) === modelKey(selection.fallback))?.model;
+  return { enabled: true, mode: selection.mode, models, ...(fallback ? { fallback } : {}) };
+}
+
 /**
  * Route a task against the current orchestration scheme and usage.json.
  *
@@ -871,49 +1185,49 @@ export async function loadRoutingModelData(scheme, ctx, overrides = {}) {
 export async function routeTask(task = {}, opts = {}) {
   const ctx = createContext(opts);
   const scheme = opts.scheme ?? (await loadScheme(ctx)).scheme;
-  const usage = opts.usage ?? (await readUsage(ctx));
-  const modelData = await loadRoutingModelData(scheme, ctx, {
-    ...opts,
-    // Defer the localhost HTTP gateway probe until routing would actually pick a gateway-backed executor.
-    skipGatewayProbe: opts.gatewayUp === undefined,
-  });
-
-  const baseState = {
-    usage,
-    now: ctx.now(),
-    codexModelsByHome: modelData.codexModelsByHome,
-    copilotProviders: modelData.copilotProviders,
-    agyModels: modelData.agyModels,
-    triedExecutorIds: opts.triedExecutorIds,
-    afterExecutorId: opts.afterExecutorId,
-    substituted: opts.substituted,
-  };
-
-  if (opts.gatewayUp !== undefined) {
-    return planRoute(scheme, task, { ...baseState, gatewayUp: Boolean(opts.gatewayUp) });
+  if (scheme.subagents?.enabled === false) return planRoute(scheme, task);
+  const state = await planningState(scheme, ctx, opts);
+  opts.signal?.throwIfAborted();
+  const selection = scheme.rules?.selection;
+  if (selection || opts.gatewayUp !== undefined) {
+    if (
+      selection?.mode === 'local' &&
+      !state.selectionPlan &&
+      !optionalText(task.model) &&
+      optionalText(task.text)
+    ) {
+      const candidates = availableSelectionModels(scheme, task, state);
+      const pick = opts.selectLocally ?? selectLocally;
+      if (candidates.length > 0) {
+        const suggested = await pick({
+          scheme, task: task.text, candidates, signal: opts.signal, fetchImpl: ctx.fetch,
+        });
+        opts.signal?.throwIfAborted();
+        const model = candidates.find((candidate) => modelKey(candidate.model) === modelKey(suggested?.model))?.model;
+        const reason = suggested?.model && !model ? 'Локальная модель предложила недоступный вариант' : suggested?.reason;
+        state.now = ctx.now();
+        if (opts.usage === undefined) state.usage = await readUsage(ctx);
+        task = { ...task, localChoice: { model, reason, tags: model ? suggested.tags : [] } };
+      }
+    }
+    return planRoute(scheme, task, state);
   }
 
-  const optimistic = planRoute(scheme, task, { ...baseState, gatewayUp: true });
+  const optimistic = planRoute(scheme, task, { ...state, gatewayUp: true });
   const needsLiveCheck =
     (optimistic.ok && executorNeedsGateway(optimistic.executorConfig, optimistic.sourceConfig)) ||
     task?.model?.trim().toLowerCase() === GATEWAY_LOCAL_MODEL;
-
-  if (!needsLiveCheck) {
-    return optimistic;
-  }
+  if (!needsLiveCheck) return optimistic;
 
   const gateway = await probeGateway(ctx);
-  if (gateway.up) {
-    return optimistic;
-  }
-  return planRoute(scheme, task, { ...baseState, gatewayUp: false });
+  return gateway.up ? optimistic : planRoute(scheme, task, { ...state, gatewayUp: false });
 }
 
 /**
  * Compute the next executor after mid-run exhaustion on `currentExecutorId`.
  *
  * @param {{ model?: string, effort?: string, readOnly?: boolean }} task
- * @param {{ currentExecutorId: string, triedExecutorIds?: Iterable<string>, substituted?: boolean }} state
+ * @param {{ currentExecutorId: string, triedExecutorIds?: Iterable<string>, substituted?: boolean, selectionPlan?: { metadata: object, order: string[] } }} state
  * @param {Parameters<typeof routeTask>[1]} [opts]
  */
 export async function routeNext(task, state, opts = {}) {
@@ -924,6 +1238,7 @@ export async function routeNext(task, state, opts = {}) {
     triedExecutorIds: tried,
     afterExecutorId: state?.currentExecutorId,
     substituted: Boolean(state?.substituted),
+    selectionPlan: state?.selectionPlan,
   });
 }
 
@@ -969,6 +1284,7 @@ export function isModelOfferedByEnabledExecutors(scheme, modelSlug, modelData = 
 export function buildOrchestratorGuidance(scheme, modelData = {}) {
   const rules = scheme?.rules ?? {};
   const guide = typeof rules.guide === 'string' ? rules.guide.trim() : '';
+  const selection = rules.selection;
   const rawModelRules = Array.isArray(rules.models) ? rules.models : [];
 
   const offeredModelRules = rawModelRules.filter(
@@ -983,29 +1299,41 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
 
   // First line stays <= 245 chars because Codex truncates deferred MCP namespace
   // summaries under <tools> at ~250 characters.
-  const modelNames = offeredModelRules.map((r) => r.model).join(', ');
+  const modelNames = selection ? '' : offeredModelRules.map((r) => r.model).join(', ');
   const baseFirst =
-    'Subagent orchestration across scheme levels: agent_start (parallel, non-blocking), agent_wait (all/any), agent_message (follow-up), agent_list, agent_stop.';
+    'Subagent orchestration: agent_models (current choices), agent_start (parallel, non-blocking), agent_wait (all/any), agent_message (follow-up), agent_list, agent_stop.';
   const withModels = modelNames ? `${baseFirst} Models: ${modelNames}.` : baseFirst;
   const firstLine = withModels.length <= 245 ? withModels : baseFirst;
 
+  const selectionAdvice = selection ? [
+    'Call agent_models shortly before delegating, with the same read_only you intend to use for agent_start. It returns current model IDs, free-form tags and optional user notes in preference order.',
+    'For lead mode, choose a model whose tags and notes match the meaning of the task. Use the earlier model when more than one fits equally. When none fits, omit model so the configured fallback is applied.',
+    'For a recommendation, pass model, allow_model_fallback: true, up to 8 matching tags as matched_tags, and a short user-facing selection_reason. Do not include hidden reasoning. You may send other suitable model IDs as alternative_models, in preference order.',
+    'If the user explicitly names a model, pass that model with allow_model_fallback: false unless the user allows a replacement. In local or priority mode, omit model for automatic routing.',
+    'The launcher checks permissions, availability, and limits itself. Model notes only describe preferences.',
+  ].join('\n') : '';
   const toolUsage = [
     firstLine,
     '',
     '## Tools',
     '- `agent_start`: launch a subagent in the background (returns `{ id, executor, agent, source, model, effort, level }` immediately). Start several independent subagents in parallel before waiting.',
+    '- `agent_models`: refresh available model choices before choosing a model. Settings may change during the session.',
     '- `agent_wait`: wait for finished subagents (`mode: "all"` or `"any"`, optional `ids`, `timeout_sec`). Returns final answers for completed agents and progress notes for still-running ones.',
     '- `agent_message`: send a follow-up message on an agent\'s existing thread/session (queued automatically if the agent is still running).',
     '- `agent_list`: list tracked agents and their current status/progress.',
     '- `agent_stop`: cancel a running subagent.',
-    'Pass `read_only: true` for read-only exploration/review tasks. Pass `model` and `effort` according to the rules below, or omit them for the default level-1 executor. Reports are written to `~/.orchestration/reports/<id>.md`.',
+    selection
+      ? 'Pass `read_only: true` for read-only exploration/review tasks. Reports are written to `~/.orchestration/reports/<id>.md`.'
+      : 'Pass `read_only: true` for read-only exploration/review tasks. Pass `model` and `effort` according to the rules below, or omit them for the default level-1 executor. Reports are written to `~/.orchestration/reports/<id>.md`.',
   ].join('\n');
 
   const sections = [toolUsage];
   if (guide) {
     sections.push(`## Orchestrator guide\n${guide}`);
   }
-  if (modelLines.length > 0) {
+  if (selectionAdvice) {
+    sections.push(`## Model selection\n${selectionAdvice}`);
+  } else if (modelLines.length > 0) {
     sections.push(`## Model selection rules\n${modelLines.join('\n')}`);
   }
 
@@ -1014,7 +1342,9 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
   const startParts = [
     'Start a delegated subagent in the background along the orchestration scheme levels. Returns `{ id, executor, agent, source, model, effort, level }` immediately so you can launch multiple independent subagents in parallel and then call `agent_wait`. Set `read_only: true` for read-only investigation/review tasks.',
   ];
-  if (modelLines.length > 0) {
+  if (selectionAdvice) {
+    startParts.push(selectionAdvice);
+  } else if (modelLines.length > 0) {
     startParts.push('Available model rules:\n' + modelLines.join('\n'));
   }
   if (guide) {

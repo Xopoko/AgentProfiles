@@ -1,5 +1,14 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertCircle, RefreshCw } from 'lucide-react';
+import './components/Profiles.css';
+import { ProfileGraph } from './components/ProfileGraph.jsx';
+import { ModelsView } from './components/ModelsView.jsx';
+import { SourcesView } from './components/SourcesView.jsx';
+import { AgentsView } from './components/AgentsView.jsx';
+import { RunsView } from './components/RunsView.jsx';
+import { ModelDialog } from './components/ModelDialog.jsx';
+import { addBinding, buildProfiles, mergeRuns, moveAccount, updateModelProfile, updateSelection } from './domain/selection.js';
+import { makeUniqueId } from './domain/catalog.js';
 import { TopBar } from './components/TopBar.jsx';
 import { SchemeView } from './components/SchemeView.jsx';
 import { MonitoringView } from './components/MonitoringView.jsx';
@@ -21,7 +30,12 @@ const clone = (obj) => structuredClone(obj);
 export default function App() {
   const api = window.api;
 
-  const [view, setView] = useState('scheme');
+  const [view, setView] = useState('graph');
+  const [panel, setPanel] = useState('default');
+  const [modelId, setModelId] = useState(null);
+  const [sourceId, setSourceId] = useState(null);
+  const [runId, setRunId] = useState(null);
+  const [dialog, setDialog] = useState(null);
   const [loading, setLoading] = useState(true);
   const [bootError, setBootError] = useState(null);
 
@@ -205,12 +219,21 @@ export default function App() {
   // Reload history when period changes or Stats/Monitoring view opens
   useEffect(() => {
     if (loading || bootError) return;
-    if (view === 'stats') {
+    if (view === 'runs' || (view === 'graph' && panel === 'run')) {
+      loadHistory(7);
+    } else if (view === 'stats') {
       loadHistory(statsDays);
     } else if (view === 'monitoring') {
       loadHistory(1, { updateEvents: true });
     }
-  }, [view, statsDays, loading, bootError, loadHistory]);
+  }, [view, panel, statsDays, loading, bootError, loadHistory]);
+
+  const liveIds = status.running.map((run) => run.id).join(',');
+  const previousLive = useRef('');
+  useEffect(() => {
+    if (previousLive.current && liveIds !== previousLive.current && view !== 'stats') loadHistory(7);
+    previousLive.current = liveIds;
+  }, [liveIds, loadHistory, view]);
 
   // Subscribe to external scheme changes & main-process status updates
   useEffect(() => {
@@ -262,7 +285,7 @@ export default function App() {
   useEffect(() => {
     if (view === 'stats') return undefined;
     setNowMs(Date.now());
-    const t = setInterval(() => setNowMs(Date.now()), view === 'monitoring' ? 1000 : STATUS_POLL_MS);
+    const t = setInterval(() => setNowMs(Date.now()), ['monitoring', 'graph', 'runs'].includes(view) ? 1000 : STATUS_POLL_MS);
     return () => clearInterval(t);
   }, [view]);
 
@@ -337,6 +360,7 @@ export default function App() {
       if (!prev) return;
       const next = clone(prev);
       mutator(next);
+      if (next.rules?.selection) updateSelection(next);
       setUndoStack((stack) => [...stack.slice(-(UNDO_LIMIT - 1)), prev]);
       setRedoStack([]);
       schemeRef.current = next;
@@ -376,10 +400,62 @@ export default function App() {
     });
   }, [scheduleSave, showToast]);
 
-  const handleSelectSourceFromAnywhere = useCallback((sourceId) => {
+  const profiles = useMemo(() => buildProfiles(scheme), [scheme]);
+  const runs = useMemo(() => mergeRuns(status, statsHistory.recentRuns, scheme), [status, statsHistory.recentRuns, scheme]);
+
+  const navigate = (next, id) => {
+    setView(next);
+    if (next === 'graph') {
+      setRunId(id ?? null);
+      setPanel(id ? 'run' : 'default');
+    }
+    if (next === 'models' && id) setModelId(id);
+    if (next === 'sources' && id) setSourceId(id);
+    if (next === 'runs') setRunId(id ?? null);
+    if (next === 'scheme') selectEntity(null);
+  };
+  const openSelection = () => {
+    setView('graph');
+    setPanel('auto');
+  };
+  const edit = (type, id) => {
     setView('scheme');
-    selectEntity({ type: 'source', id: sourceId });
-  }, [selectEntity]);
+    selectEntity(type ? { type, id } : null);
+  };
+  const addSource = () => {
+    let id;
+    mutateScheme('Добавлен новый источник', (draft) => {
+      id = makeUniqueId('source', draft.sources.map((s) => s.id));
+      draft.sources.push({ id, kind: 'api', vendor: 'openrouter', name: 'Новый API', keyEnv: 'API_KEY' });
+    });
+    edit('source', id);
+  };
+  const updateProfile = (id, patch) => {
+    let enabled;
+    mutateScheme(() => enabled ? 'Включён выбор по тегам' : 'Профиль модели обновлён', (draft) => {
+      enabled = updateModelProfile(draft, id, patch);
+    });
+    setDialog(null);
+  };
+  const common = {
+    scheme, catalog, status, nowMs: Math.max(nowMs, statusUpdatedAt || 0),
+    runs, runId, onPick: setRunId, onNavigate: navigate, onEdit: edit,
+    onMutate: mutateScheme, profiles,
+    onAddModel: (id) => setDialog({ kind: 'model', model: id }),
+  };
+
+  useEffect(() => {
+    if (view === 'scheme' || dialog) return undefined;
+    const keyDown = (event) => {
+      if (!(event.ctrlKey || event.metaKey) || event.target.closest('input,textarea,select,[contenteditable=true]')) return;
+      if (event.code !== 'KeyZ' && event.code !== 'KeyY') return;
+      event.preventDefault();
+      if (event.code === 'KeyY' || event.shiftKey) handleRedo();
+      else handleUndo();
+    };
+    window.addEventListener('keydown', keyDown);
+    return () => window.removeEventListener('keydown', keyDown);
+  }, [view, dialog, handleUndo, handleRedo]);
 
   const platform = api?.platform || 'win32';
 
@@ -387,11 +463,9 @@ export default function App() {
     <div className="app-shell" data-platform={platform}>
       <TopBar
         view={view}
-        onChangeView={setView}
-        onOpenSettings={() => {
-          setView('scheme');
-          selectEntity(null);
-        }}
+        onChangeView={navigate}
+        runningCount={status.running.length}
+        onOpenSettings={view === 'scheme' ? () => selectEntity(null) : openSelection}
         saveState={saveState}
         saveError={saveError}
         canUndo={undoStack.length > 0}
@@ -421,8 +495,23 @@ export default function App() {
               </button>
             </div>
           </div>
+        ) : view === 'graph' ? (
+          <ProfileGraph {...common} problems={problems} onPanel={setPanel}
+            panel={panel === 'default' ? (status.running.length ? 'run' : 'auto') : panel}
+            onTag={(model) => setDialog({ kind: 'tag', model })} />
+        ) : view === 'models' ? (
+          <ModelsView {...common} modelId={modelId} onUpdateProfile={updateProfile} onAuto={openSelection}
+            onMoveAccount={(id, from, to) => mutateScheme('Порядок аккаунтов изменён', (draft) => moveAccount(draft, id, from, to))} />
+        ) : view === 'sources' ? (
+          <SourcesView {...common} sourceId={sourceId} onAddSource={addSource} />
+        ) : view === 'agents' ? (
+          <AgentsView {...common} agentUpdates={agentUpdates} updatingAgents={updatingAgents} onUpdateAgent={updateAgent} />
+        ) : view === 'runs' ? (
+          <RunsView {...common} />
         ) : view === 'scheme' ? (
           <SchemeView
+            onBack={() => navigate('graph')}
+            onAddSource={addSource}
             scheme={scheme}
             schemeSource={schemeSource}
             catalog={catalog}
@@ -463,7 +552,7 @@ export default function App() {
               refreshStatus(true);
               loadHistory(1, { updateEvents: true });
             }}
-            onSelectSourceOnScheme={handleSelectSourceFromAnywhere}
+            onSelectSourceOnScheme={(id) => edit('source', id)}
             nowMs={nowMs}
           />
         ) : (
@@ -480,6 +569,15 @@ export default function App() {
         )}
       </main>
 
+      {dialog && (
+        <ModelDialog dialog={dialog} scheme={scheme} catalog={catalog} onCancel={() => setDialog(null)}
+          onTag={updateProfile}
+          onAdd={(model, agent, source, tasks) => {
+            mutateScheme('Исполнитель добавлен', (draft) => addBinding(draft, model, agent, source, tasks));
+            setDialog(null);
+            navigate('models', model);
+          }} />
+      )}
       <Toast
         toast={toast}
         onUndo={() => {

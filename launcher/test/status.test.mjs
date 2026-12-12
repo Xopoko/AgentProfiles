@@ -12,7 +12,7 @@ import {
   parseAgyUsage,
   parseCopilotUserQuota,
   status,
-} from '../core/index.mjs';
+} from '../core/status.mjs';
 
 function makeFakeJwt(claims) {
   const header = Buffer.from(JSON.stringify({ alg: 'none' })).toString('base64url');
@@ -197,6 +197,9 @@ describe('status probes, mapping, and running agents', () => {
           '- Working directory: D:\\Repo2',
           '- Harness: antigravity',
           '- Model: gemini-4-neon-high',
+          '- Source: google',
+          '- Sandbox: read-only',
+          '- Routing: {"selection":{"mode":"lead","tags":["поиск"]},"events":[{"kind":"assigned","at":"2026-12-11T11:55:00.000Z","executor":"agy","source":"google"}]}',
         ].join('\n'),
         'utf8',
       );
@@ -310,10 +313,19 @@ describe('status probes, mapping, and running agents', () => {
       assert.equal(st.running[0].id, 'codex1');
       assert.equal(st.running[0].orchestrator, 'codex');
       assert.equal(st.running[0].executor, 'agy');
+      assert.equal(st.running[0].source, 'google');
+      assert.equal(st.running[0].status, 'running');
+      assert.equal(st.running[0].readOnly, true);
+      assert.equal(st.running[0].finishedAt, null);
+      assert.deepEqual(st.running[0].selection.tags, ['поиск']);
+      assert.deepEqual(st.running[0].events.map(({ kind }) => kind), ['assigned']);
       assert.equal(st.running[1].id, 'fresh1');
       assert.equal(st.running[1].orchestrator, 'claude');
       assert.equal(st.running[1].executor, 'codex-second');
       assert.equal(st.running[1].model, 'gpt-6.2-sol');
+      assert.equal(st.running[1].source, null);
+      assert.equal(st.running[1].account, 'Second');
+      assert.equal(st.running[1].selection, null);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

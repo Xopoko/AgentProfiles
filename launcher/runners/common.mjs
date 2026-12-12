@@ -488,6 +488,8 @@ function oneLine(value) {
  *   status: 'running' | 'completed' | 'failed' | 'cut off',
  *   startedAt: string,
  *   updatedAt?: string,
+ *   finishedAt?: string | null,
+ *   routing?: { selection?: object, events: object[] },
  *   threadId?: string | null,
  *   fallbackReason?: string | null,
  *   files?: string[],
@@ -522,8 +524,19 @@ export async function saveOrchestrationReport(ctx, rec) {
     `- Model: ${oneLine(rec.model || 'default')}`,
     `- Effort: ${oneLine(rec.effort || 'default')}`,
     `- Sandbox: ${sandboxLabel(rec.readOnly, rec.sandbox)}`,
+    `- Read only: ${Boolean(rec.readOnly || rec.sandbox === 'read-only')}`,
   ];
 
+  if (rec.finishedAt) lines.push(`- Finished: ${oneLine(rec.finishedAt)}`);
+  if (rec.routing) {
+    const events = rec.routing.events.slice(-8);
+    let json = JSON.stringify({ selection: rec.routing.selection, events });
+    while (Buffer.byteLength(json) > 3000 && events.length > 0) {
+      events.shift();
+      json = JSON.stringify({ selection: rec.routing.selection, events });
+    }
+    if (Buffer.byteLength(json) <= 3000) lines.push(`- Routing: ${json}`);
+  }
   if (rec.agent === 'codex' && rec.sourceName) {
     lines.push(`- Account: ${oneLine(rec.sourceName)}`);
   }

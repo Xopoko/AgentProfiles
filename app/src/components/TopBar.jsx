@@ -1,10 +1,14 @@
 import React, { useRef } from 'react';
-import { Activity, ChartColumn, CloudCheck, Redo2, Settings, Undo2, Workflow } from 'lucide-react';
+import { Activity, Box, ChartColumn, CloudCheck, Monitor, Redo2, Server, Settings2, SquareTerminal, Undo2, Workflow } from 'lucide-react';
 import './TopBar.css';
 
 const VIEWS = [
-  { id: 'scheme', label: 'Схема', Icon: Workflow },
-  { id: 'monitoring', label: 'Мониторинг', Icon: Activity },
+  { id: 'graph', label: 'Схема', Icon: Workflow },
+  { id: 'models', label: 'Модели', Icon: Box },
+  { id: 'sources', label: 'Источники', Icon: Server },
+  { id: 'agents', label: 'Агенты', Icon: SquareTerminal },
+  { id: 'runs', label: 'Запуски', Icon: Activity },
+  { id: 'monitoring', label: 'Мониторинг', Icon: Monitor },
   { id: 'stats', label: 'Статистика', Icon: ChartColumn },
 ];
 
@@ -12,6 +16,7 @@ export function TopBar({
   view,
   onChangeView,
   onOpenSettings,
+  runningCount,
   saveState,
   saveError,
   canUndo,
@@ -19,6 +24,7 @@ export function TopBar({
   onUndo,
   onRedo,
 }) {
+  const active = view === 'scheme' ? 'graph' : view;
   const tabsRef = useRef(null);
 
   const saveLabel =
@@ -53,7 +59,7 @@ export function TopBar({
           <rect y="19" width="10" height="10" rx="2.7" fill="currentColor" />
           <rect x="24" y="19" width="10" height="10" rx="2.7" fill="currentColor" />
         </svg>
-        <span>Оркестрация</span>
+        <span>AgentProfiles</span>
       </div>
 
       <nav ref={tabsRef} className="topbar-tabs" role="tablist" aria-label="Разделы">
@@ -62,13 +68,16 @@ export function TopBar({
             key={id}
             type="button"
             role="tab"
-            aria-selected={view === id}
-            tabIndex={view === id ? 0 : -1}
+            aria-label={label}
+            title={label}
+            aria-selected={active === id}
+            tabIndex={active === id ? 0 : -1}
             onClick={() => onChangeView(id)}
             onKeyDown={(event) => handleTabKey(event, index)}
           >
             <Icon size={20} strokeWidth={1.85} aria-hidden="true" />
-            {label}
+            <span>{label}</span>
+            {id === 'runs' && runningCount > 0 && <small><i className="ap-dot" />{runningCount}</small>}
           </button>
         ))}
       </nav>
@@ -110,10 +119,10 @@ export function TopBar({
           type="button"
           className="icon-btn"
           onClick={onOpenSettings}
-          title="Настройки схемы"
-          aria-label="Настройки схемы"
+          title={view === 'scheme' ? 'Настройки схемы' : 'Настроить автовыбор'}
+          aria-label={view === 'scheme' ? 'Настройки схемы' : 'Настроить автовыбор'}
         >
-          <Settings size={19} aria-hidden="true" />
+          <Settings2 size={20} aria-hidden="true" />
         </button>
       </div>
     </header>

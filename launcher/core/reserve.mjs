@@ -1,0 +1,219 @@
+import { createHash } from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { normPathKey, readJsonFile, writeFileAtomic } from './paths.mjs';
+import { accountIdFromCodexAuth } from './seed.mjs';
+
+export const RESERVE_FRESH_MS = 120_000;
+
+const knownSubscriptionVendors = new Set(['openai', 'anthropic', 'google', 'github']);
+const isCodexAccount = (source) => source.kind === 'subscription' && source.vendor === 'openai';
+
+export function reservePercent(source) {
+  const percent = source?.reservePercent;
+  return source?.kind !== 'local' && Number.isInteger(percent) && percent > 0 && percent <= 100
+    ? percent
+    : 0;
+}
+
+function epoch(value) {
+  const number = typeof value === 'string' ? Date.parse(value) : value;
+  return Number.isFinite(number) ? number : null;
+}
+
+function codexHome(ctx, source) {
+  return source.home?.trim() || ctx.codexHome;
+}
+
+export async function codexQuotaIdentity(home) {
+  const accountId = await accountIdFromCodexAuth(home);
+  return accountId
+    ? createHash('sha256').update('openai:' + accountId.toLowerCase()).digest('hex')
+    : null;
+}
+
+/**
+ * Collect sources that consume a single provider account. Only stable hashed
+ * identities are persisted. The auth files remain local to the account reader.
+ */
+export async function resolveReserveAccounts(ctx, sources) {
+  const homes = new Map();
+  const codexIdentities = await Promise.all(sources.map(async (source) => {
+    if (!isCodexAccount(source)) return null;
+    const home = codexHome(ctx, source);
+    const key = normPathKey(home, ctx.platform);
+    if (!homes.has(key)) homes.set(key, codexQuotaIdentity(home));
+    return homes.get(key);
+  }));
+  const groups = new Map();
+  const unknownProtected = sources.filter((source, i) =>
+    isCodexAccount(source) && !codexIdentities[i] && reservePercent(source) > 0,
+  );
+  const protectedCodex = sources.filter((source) => isCodexAccount(source) && reservePercent(source) > 0);
+
+  const definitions = sources.map((source, i) => {
+    const isSharedVendor = source.kind === 'subscription' && knownSubscriptionVendors.has(source.vendor);
+    const identity = isCodexAccount(source) ? codexIdentities[i] : `${source.kind}:${source.vendor}`;
+    const key = isSharedVendor && identity ? identity : source;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(source);
+    return { source, isSharedVendor, identity, key };
+  });
+
+  return definitions.map(({ source, identity, key, isSharedVendor }) => {
+    const group = groups.get(key);
+    const uncertain = isCodexAccount(source) ? identity ? unknownProtected : protectedCodex : [];
+    return {
+      source,
+      isSharedVendor,
+      identity,
+      identityKnown: Boolean(identity) && !uncertain.length,
+      accountSources: group.map((alias) => alias.id),
+      percent: Math.max(...group.map(reservePercent), ...uncertain.map(reservePercent)),
+    };
+  });
+}
+
+export function reserveObservation(result) {
+  const checkedAt = epoch(result?.observedAt ?? result?.at);
+  if (checkedAt === null) return null;
+  const reported = result.ok && Array.isArray(result.windows) ? result.windows : [];
+  const windows = reported.flatMap((window) => {
+    if (!window || typeof window !== 'object') return [{ remaining: null, resetsAt: null }];
+    const resetsAt = epoch(window.resetsAt);
+    if (window.unlimited === true) return [{ remaining: 100, resetsAt: null }];
+    if (window.hasQuota === false || !Number.isFinite(window.usedPercent)) return [{ remaining: null, resetsAt }];
+    const remaining = Math.min(100, Math.max(0, 100 - window.usedPercent));
+    return [{ remaining: Math.round(remaining * 100) / 100, resetsAt }];
+  });
+  return { checkedAt, windows };
+}
+
+function fresh(observation, now) {
+  const at = observation?.checkedAt;
+  return Number.isFinite(at) && at <= now && now - at < RESERVE_FRESH_MS;
+}
+
+/**
+ * A fresh reading in every measured window is required to spend a protected
+ * account. A window that has elapsed needs confirmation of the new quota.
+ */
+export function sourceReserve(source, snapshot, now = Date.now()) {
+  const rows = snapshot?.sources;
+  const entry = rows && Object.hasOwn(rows, source.id) ? rows[source.id] : null;
+  const percent = source.kind === 'local' ? 0
+    : Math.max(reservePercent(source), reservePercent({ reservePercent: entry?.percent }));
+  const accountSources = entry?.accountSources ?? [source.id];
+  const windows = fresh(entry, now) && Array.isArray(entry.windows) && entry.identityKnown !== false ? entry.windows : [];
+  const current = windows.filter((window) =>
+    Number.isFinite(window?.remaining) && window.remaining >= 0 && window.remaining <= 100
+    && (window.resetsAt === null || window.resetsAt > now),
+  );
+  const exhausted = snapshot?.selection === true && source.kind !== 'local'
+    ? current.filter(({ remaining }) => remaining === 0)
+    : [];
+  const limited = exhausted.length ? exhausted
+    : percent > 0 ? current.filter(({ remaining }) => remaining <= percent) : [];
+  const remaining = current.length ? Math.min(...current.map((window) => window.remaining)) : null;
+  const resetsAt = limited.length && limited.every((window) => Number.isFinite(window.resetsAt))
+    ? Math.max(...limited.map((window) => window.resetsAt))
+    : null;
+  const reason = exhausted.length ? 'exhausted'
+    : limited.length ? 'threshold'
+    : percent > 0 && (current.length === 0 || current.length !== windows.length) ? 'unknown'
+      : null;
+  return { percent, remaining, blocked: Boolean(reason), reason, resetsAt, accountSources };
+}
+
+/** Rebind saved observations to the current source IDs and logins. */
+export function assembleReserveSnapshot(accounts, cached, observations = new Map(), { fallback, selection = false } = {}) {
+  const stored = [cached, fallback].flatMap((snapshot) =>
+    snapshot?.version === 1 ? Object.values(snapshot.sources || {}) : [],
+  );
+  const pairs = [];
+  for (const { source, isSharedVendor, identity, identityKnown, accountSources, percent } of accounts) {
+    if (source.kind === 'local') continue;
+    const candidates = identityKnown && isSharedVendor
+      ? [...accountSources.map((id) => observations.get(id)), ...stored.filter((entry) => entry?.identity === identity)]
+      : [];
+    const best = candidates.reduce((chosen, reading) =>
+      Number.isFinite(reading?.checkedAt) && (!chosen || reading.checkedAt > chosen.checkedAt) ? reading : chosen,
+    null);
+    pairs.push([source.id, {
+        identity,
+        identityKnown,
+        accountSources,
+        percent,
+        checkedAt: best?.checkedAt ?? null,
+        windows: Array.isArray(best?.windows) ? best.windows : [],
+    }]);
+  }
+  return { version: 1, ...(selection && { selection: true }), sources: Object.fromEntries(pairs) };
+}
+
+const reservePath = (ctx) => path.join(ctx.orchestrationHome, 'reserve.json');
+
+export async function readReserveFile(ctx) {
+  return readJsonFile(reservePath(ctx));
+}
+
+/**
+ * Merge quota observations while holding a short file lock. All probing happens
+ * before the lock, so the UI and launcher never overwrite a newer observation.
+ */
+export async function publishReserveSnapshot(ctx, accounts, observations, options) {
+  const file = reservePath(ctx);
+  const lockPath = file + '.lock';
+  let lock;
+  try {
+    await fs.mkdir(ctx.orchestrationHome, { recursive: true });
+    for (let attempt = 0; attempt < 10; attempt++) {
+      try {
+        lock = await fs.open(lockPath, 'wx');
+        break;
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+        const stat = await fs.stat(lockPath).catch(() => null);
+        if (stat && Date.now() - stat.mtimeMs > 10_000) await fs.unlink(lockPath).catch(() => {});
+        await delay(25);
+      }
+    }
+    const snapshot = assembleReserveSnapshot(accounts, await readReserveFile(ctx), observations, options);
+    if (lock) await writeFileAtomic(file, JSON.stringify(snapshot) + '\n').catch(() => {});
+    return snapshot;
+  } catch {
+    return assembleReserveSnapshot(accounts, await readReserveFile(ctx), observations, options);
+  } finally {
+    if (lock) {
+      await lock.close().catch(() => {});
+      await fs.unlink(lockPath).catch(() => {});
+    }
+  }
+}
+
+/**
+ * Claude usage can be updated by its own session while the desktop window is
+ * closed. Prefer that telemetry to the desktop's cached copy.
+ */
+export async function readReserveSnapshot(ctx, scheme, resolvedAccounts) {
+  const sources = scheme?.sources ?? [];
+  const selection = Boolean(scheme?.rules?.selection);
+  if (!selection && !sources.some(reservePercent)) return null;
+  const needsClaude = sources.some((source) =>
+    source.kind === 'subscription' && source.vendor === 'anthropic' && (selection || reservePercent(source) > 0),
+  );
+  const [accounts, cached, claude] = await Promise.all([
+    resolvedAccounts ?? resolveReserveAccounts(ctx, sources),
+    readReserveFile(ctx),
+    needsClaude ? readJsonFile(ctx.claudeUsagePath) : null,
+  ]);
+  const observations = new Map();
+  if (claude && claude.ok !== false) {
+    const reading = reserveObservation({ ...claude, ok: true });
+    for (const source of sources) {
+      if (source.kind === 'subscription' && source.vendor === 'anthropic') observations.set(source.id, reading);
+    }
+  }
+  return assembleReserveSnapshot(accounts, cached, observations, { selection });
+}

@@ -224,23 +224,47 @@ if (args[0] === 'features' && args[1] === 'list') {
       const listRes = await rpc.request('tools/list', {});
       const toolNames = listRes.result.tools.map((t) => t.name);
       assert.deepEqual(toolNames, [
+        'agent_models',
         'agent_start',
         'agent_wait',
         'agent_message',
         'agent_list',
         'agent_stop',
       ]);
-      const startTool = listRes.result.tools[0];
+      const startTool = listRes.result.tools.find((tool) => tool.name === 'agent_start');
       assert.ok(startTool.description.includes('gpt-6.1-terra'));
       assert.ok(startTool.description.includes('Launch parallel subagents before waiting.'));
       assert.ok(!startTool.description.includes('`qwen4`'));
+
+      // Updated settings are read by an already connected MCP session.
+      scheme.rules.selection = {
+        mode: 'lead',
+        useNotes: true,
+        fallback: 'gpt-6.2-sol',
+        models: [
+          { model: 'gpt-6.2-sol', tags: ['код'], strong: 'Поиск по проекту', avoid: 'Длинные сводки' },
+          { model: 'qwen4', tags: ['логи'] },
+        ],
+      };
+      await fs.writeFile(path.join(orchHome, 'scheme.json'), JSON.stringify(scheme), 'utf8');
+      const choices = await rpc.request('tools/call', {
+        name: 'agent_models', arguments: { read_only: true },
+      });
+      assert.deepEqual(JSON.parse(choices.result.content[0].text), {
+        enabled: true, mode: 'lead',
+        models: [{ model: 'gpt-6.2-sol', tags: ['код'], strong: 'Поиск по проекту', avoid: 'Длинные сводки' }],
+        fallback: 'gpt-6.2-sol',
+      });
 
       // 3. agent_start (returns immediately)
       const startRes = await rpc.request('tools/call', {
         name: 'agent_start',
         arguments: {
           task: 'Read README',
-          model: 'gpt-6.1-terra',
+          model: 'gpt-6.2-sol',
+          allow_model_fallback: true,
+          matched_tags: ['код', 'чужой тег'],
+          selection_reason: 'Поиск по проекту',
           read_only: true,
           cwd: dir,
         },
@@ -251,7 +275,10 @@ if (args[0] === 'features' && args[1] === 'list') {
       assert.equal(started.executor, 'codex-second');
       assert.equal(started.agent, 'codex');
       assert.equal(started.source, 'openai-second');
-      assert.equal(started.model, 'gpt-6.1-terra');
+      assert.equal(started.model, 'gpt-6.2-sol');
+      assert.deepEqual(started.selection, {
+        mode: 'lead', requestedModel: 'gpt-6.2-sol', tags: ['код'], reason: 'Поиск по проекту',
+      });
       assert.equal(started.level, 1);
 
       // 4. agent_wait returns final answer and child saw ORCHESTRATION_DEPTH=1
@@ -268,6 +295,12 @@ if (args[0] === 'features' && args[1] === 'list') {
       const reportContent = await fs.readFile(path.join(orchHome, 'reports', `${started.id}.md`), 'utf8');
       assert.ok(reportContent.includes('- Orchestrator: codex'));
       assert.ok(reportContent.includes('- Status: completed'));
+      assert.ok(reportContent.includes('- Read only: true'));
+      const recorded = JSON.parse(reportContent.match(/^- Routing: (.*)$/m)[1]);
+      assert.deepEqual(recorded.selection, started.selection);
+      assert.equal(recorded.events.length, 1);
+      assert.equal(recorded.events[0].kind, 'assigned');
+      assert.equal(recorded.events[0].source, 'openai-second');
       assert.ok(reportContent.includes('HELLO_FROM_FAKE_CODEX(depth=1)'));
 
       // 5. agent_message resumes on thread

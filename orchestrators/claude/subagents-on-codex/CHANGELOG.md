@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.20.0 — 2026-12-12
+
+- Choose subagent models by free-form tags and optional notes in Claude Code or on a local Strata model. The configured model order can also be used directly.
+- Try compatible accounts for the chosen model before moving to another model. An explicit model request stays on that model.
+- Skip exhausted accounts and protect the configured subscription reserve, including across Codex homes signed into one account.
+- Record model choices, accounts and fallback reasons in agent reports.
+
 ## 0.19.1 — 2026-12-12
 
 - Drop a Codex source's exhaustion mark once its live limits show an early reset: every window under 90% and none ending at the marked time. The first sight of a mark starts its clock and live limits are read every ten minutes after, so routing past a spent account still opens no app-server each time. Before, a reset ahead of schedule left both accounts skipped until the old mark ran out.
