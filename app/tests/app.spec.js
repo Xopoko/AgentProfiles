@@ -36,6 +36,12 @@ async function installFakeApi(page, initialFixture = fixture) {
       catalog: async () => JSON.parse(JSON.stringify(data.catalog)),
       status: async () => JSON.parse(JSON.stringify(data.status)),
       history: async () => JSON.parse(JSON.stringify(data.history)),
+      updates: async () => JSON.parse(JSON.stringify(data.updates || {})),
+      updateAgent: async (agentId) => {
+        window.__updatedAgents = [...(window.__updatedAgents || []), agentId];
+        data.updates = { ...data.updates, [agentId]: { installed: true, available: false } };
+        return { ok: true, output: 'done' };
+      },
       onSchemeChanged: () => () => {},
       onStatusUpdated: () => () => {},
     };
@@ -191,4 +197,23 @@ test('monitoring shows running agents and stats renders chart', async ({ page })
   await page.getByRole('tab', { name: 'Статистика' }).click();
   await expect(page.getByTestId('stats-view')).toBeVisible();
   await expect(page.locator('.stacked-svg rect')).not.toHaveCount(0);
+});
+
+test('an agent behind its latest release gets an update button that updates it', async ({ page }) => {
+  await installFakeApi(page, {
+    ...fixture,
+    updates: {
+      codex: { installed: true, via: 'npm', current: '0.174.0', latest: '0.177.3', available: true },
+      copilot: { installed: true, via: 'self', current: '1.0.125', latest: '1.0.125', available: false },
+    },
+  });
+  await page.goto('/');
+  const button = page.getByTestId('lib-update-codex');
+  await expect(button).toBeVisible();
+  await expect(button).toHaveAttribute('title', /→ 0\.177\.3/);
+  await expect(page.getByTestId('lib-update-copilot')).toHaveCount(0);
+
+  await button.click();
+  await expect.poll(() => page.evaluate(() => window.__updatedAgents)).toEqual(['codex']);
+  await expect(button).toHaveCount(0);
 });

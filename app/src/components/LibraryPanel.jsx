@@ -8,6 +8,8 @@ import {
   Server,
   Plus,
   X,
+  ArrowUpCircle,
+  Loader2,
 } from 'lucide-react';
 import { AgentGlyph } from './nodes/AgentGlyph.jsx';
 import { VENDOR_GROUPS, inferModelVendor, modelLabel } from '../domain/catalog.js';
@@ -28,6 +30,9 @@ export function LibraryPanel({
   onStartDragPayload,
   onEndDragPayload,
   onAddSource,
+  agentUpdates,
+  updatingAgents,
+  onUpdateAgent,
 }) {
   const [query, setQuery] = useState('');
   const q = query.trim().toLowerCase();
@@ -158,9 +163,18 @@ export function LibraryPanel({
                   >
                     <AgentGlyph agentId={agent.id} size={13} />
                     <span className="lib-item-name">{agent.name}</span>
-                    <span className="lib-item-meta" title={agent.version || ''}>
-                      {agent.installed ? shortVersion(agent.version) || 'установлен' : 'не установлен'}
-                    </span>
+                    {agent.installed && (agentUpdates?.[agent.id]?.available || updatingAgents?.has(agent.id)) ? (
+                      <UpdateButton
+                        agent={agent}
+                        update={agentUpdates?.[agent.id]}
+                        busy={updatingAgents?.has(agent.id)}
+                        onUpdate={onUpdateAgent}
+                      />
+                    ) : (
+                      <span className="lib-item-meta" title={agent.version || ''}>
+                        {agent.installed ? shortVersion(agent.version) || 'установлен' : 'не установлен'}
+                      </span>
+                    )}
                   </div>
                 </li>
               ))}
@@ -250,5 +264,34 @@ export function LibraryPanel({
         </section>
       </div>
     </aside>
+  );
+}
+
+function UpdateButton({ agent, update, busy, onUpdate }) {
+  const from = shortVersion(agent.version) || update?.current;
+  const target = update?.latest ? ` ${from ? `${from} → ` : 'до '}${update.latest}` : '';
+  const title = busy
+    ? `Обновляю ${agent.name}…`
+    : update?.note
+      ? `${agent.name}: ${update.note} Обновить${target}`
+      : `Обновить ${agent.name}${target}`;
+  return (
+    <button
+      type="button"
+      className="lib-update"
+      draggable={false}
+      disabled={busy}
+      title={title}
+      aria-label={title}
+      data-testid={`lib-update-${agent.id}`}
+      onMouseDown={(e) => e.stopPropagation()}
+      onClick={(e) => {
+        e.stopPropagation();
+        onUpdate?.(agent.id, agent.name);
+      }}
+    >
+      {busy ? <Loader2 size={12} className="is-spinning" /> : <ArrowUpCircle size={12} />}
+      {busy ? 'Обновляю' : 'Обновить'}
+    </button>
   );
 }

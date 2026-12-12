@@ -8,7 +8,9 @@ contextBridge.exposeInMainWorld(
       load: () => ipcRenderer.invoke('orch:scheme:load'),
       save: (scheme, etag) => ipcRenderer.invoke('orch:scheme:save', scheme, etag),
     }),
-    catalog: () => ipcRenderer.invoke('orch:catalog'),
+    catalog: (opts) => ipcRenderer.invoke('orch:catalog', opts),
+    updates: (opts) => ipcRenderer.invoke('orch:updates', opts),
+    updateAgent: (agentId) => ipcRenderer.invoke('orch:agent:update', agentId),
     status: (opts) => ipcRenderer.invoke('orch:status', opts),
     history: (days) => ipcRenderer.invoke('orch:history', days),
     onSchemeChanged: (callback) => {

@@ -497,3 +497,22 @@ export async function updateUsage(updater, envOpts) {
     await fs.unlink(ctx.usageLockPath).catch(() => {});
   }
 }
+
+/**
+ * Drop a source's exhaustion mark once live limits show it lifted. Only the mark that was
+ * seen is removed: a newer one written meanwhile by another process stays.
+ *
+ * @param {string} sourceId
+ * @param {number} untilMs
+ * @param {import('./paths.mjs').CoreContextOptions} [envOpts]
+ */
+export async function clearExhaustion(sourceId, untilMs, envOpts) {
+  await updateUsage((usage) => {
+    const entry = usage.sources[sourceId];
+    if (!isPlainObject(entry) || entry.exhaustedUntil !== untilMs) return usage;
+    const { exhaustedUntil: _dropped, ...rest } = entry;
+    if (Object.keys(rest).length) usage.sources[sourceId] = rest;
+    else delete usage.sources[sourceId];
+    return usage;
+  }, envOpts);
+}

@@ -6,6 +6,8 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, it } from 'node:test';
 import {
+  exhaustionLifted,
+  liftStaleCodexMarks,
   mapCodexRateLimits,
   parseAgyUsage,
   parseCopilotUserQuota,
@@ -365,6 +367,84 @@ describe('status probes, mapping, and running agents', () => {
       assert.equal(st.sources.strata.ok, false);
       assert.equal(st.services.gateway.up, false);
       assert.equal(st.services.strata.up, false);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('exhaustion marks after an early reset', () => {
+  const now = Date.parse('2026-12-12T08:00:00.000Z');
+  const day = 86_400_000;
+  const at = (ms) => new Date(ms).toISOString();
+
+  it('a mark is lifted only when every window has room and none ends at the mark', () => {
+    assert.equal(exhaustionLifted(now + 5 * day, [{ usedPercent: 0, resetsAt: at(now + 7 * day) }]), true);
+    assert.equal(exhaustionLifted(now + 5 * day, [{ usedPercent: 0, resetsAt: at(now + 5 * day) }]), false);
+    assert.equal(exhaustionLifted(now + 5 * day, [{ usedPercent: 95, resetsAt: at(now + 7 * day) }]), false);
+    assert.equal(exhaustionLifted(now + 5 * day, []), false);
+  });
+
+  it('status and the bridge drop lifted marks from usage.json and keep the rest', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-lift-'));
+    try {
+      const homes = { second: path.join(dir, 'second'), main: path.join(dir, 'main') };
+      await Promise.all(Object.values(homes).map((h) => fs.mkdir(h, { recursive: true })));
+      await fs.mkdir(path.join(dir, '.orchestration'), { recursive: true });
+      const usagePath = path.join(dir, '.orchestration', 'usage.json');
+      const attempt = { at: now - day, outcome: 'reset' };
+      const writeUsage = () =>
+        fs.writeFile(
+          usagePath,
+          JSON.stringify({
+            sources: {
+              'openai-second': { exhaustedUntil: now + 5 * day, lastResetAttempt: attempt },
+              'openai-main': { exhaustedUntil: now + 7 * day },
+            },
+            models: {},
+          }),
+          'utf8',
+        );
+      const opts = {
+        home: dir,
+        platform: 'win32',
+        env: { USERPROFILE: dir },
+        userEnv: {},
+        now: () => now,
+        spawn: () =>
+          makeFakeCodexRpcProcess(
+            { rateLimits: { primary: { usedPercent: 0, windowDurationMins: 10080, resetsAt: (now + 7 * day) / 1000 } } },
+            [],
+          ),
+        runCommand: async (cmd, args) =>
+          cmd === 'where.exe' && args[0] === 'codex'
+            ? { stdout: 'C:\\tools\\codex.exe\n', stderr: '', exitCode: 0 }
+            : { stdout: '', stderr: '', exitCode: 1 },
+        fetch: async () => {
+          throw new Error('ECONNREFUSED');
+        },
+        scheme: {
+          version: 2,
+          sources: [
+            { id: 'openai-second', kind: 'subscription', vendor: 'openai', name: 'Second', home: homes.second },
+            { id: 'openai-main', kind: 'subscription', vendor: 'openai', name: 'Main', home: homes.main },
+          ],
+        },
+      };
+      const expected = {
+        'openai-second': { lastResetAttempt: attempt },
+        'openai-main': { exhaustedUntil: now + 7 * day },
+      };
+
+      await writeUsage();
+      const st = await status(opts);
+      assert.equal(st.sources['openai-second'].exhaustedUntil, null);
+      assert.equal(st.sources['openai-main'].exhaustedUntil, at(now + 7 * day));
+      assert.deepEqual(JSON.parse(await fs.readFile(usagePath, 'utf8')).sources, expected);
+
+      await writeUsage();
+      await liftStaleCodexMarks(opts);
+      assert.deepEqual(JSON.parse(await fs.readFile(usagePath, 'utf8')).sources, expected);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

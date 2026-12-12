@@ -185,10 +185,30 @@ function registerIpc() {
     { isWrite: true }
   );
 
-  handle('catalog', async () => {
+  handle('catalog', async (opts) => {
     const mod = await ensureCore();
+    if (opts?.force) mod.clearCatalogCache?.();
     return await mod.catalog();
   });
+
+  handle('updates', async (opts) => {
+    const mod = await ensureCore();
+    if (typeof mod.checkUpdates !== 'function') return {};
+    if (opts?.force) mod.clearUpdatesCache?.();
+    return await mod.checkUpdates();
+  });
+
+  handle(
+    'agent:update',
+    async (agentId) => {
+      const mod = await ensureCore();
+      if (typeof agentId !== 'string' || typeof mod.updateAgent !== 'function') {
+        return { ok: false, error: 'Неизвестный агент.' };
+      }
+      return await mod.updateAgent(agentId);
+    },
+    { isWrite: true }
+  );
 
   handle('status', async (opts) => {
     const force = Boolean(opts && opts.force);

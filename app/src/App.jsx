@@ -9,6 +9,10 @@ import { normalizeCatalog, normalizeHistory, normalizeStatus } from './domain/no
 
 const SAVE_DEBOUNCE_MS = 400;
 const STATUS_POLL_MS = 15000;
+const CATALOG_POLL_MS = 5 * 60_000;
+
+// The last line of a CLI's output says why an update failed.
+const lastLine = (text) => String(text || '').trim().split(/\r?\n/).filter(Boolean).pop()?.slice(0, 160) || 'неизвестная ошибка';
 const UNDO_LIMIT = 50;
 
 const clone = (obj) => structuredClone(obj);
@@ -26,6 +30,8 @@ export default function App() {
   const [problems, setProblems] = useState([]);
 
   const [catalog, setCatalog] = useState(() => normalizeCatalog(null));
+  const [agentUpdates, setAgentUpdates] = useState({});
+  const [updatingAgents, setUpdatingAgents] = useState(() => new Set());
   const [status, setStatus] = useState(() => normalizeStatus(null));
   const [statusUpdatedAt, setStatusUpdatedAt] = useState(null);
   const [statusLoading, setStatusLoading] = useState(false);
@@ -106,6 +112,39 @@ export default function App() {
     [api]
   );
 
+  // Agents and models change when a CLI updates or a provider ships a model: re-read them.
+  const refreshCatalog = useCallback(
+    async (force = false) => {
+      if (!api?.catalog) return;
+      const [cat, upd] = await Promise.allSettled([api.catalog({ force }), api.updates?.({ force })]);
+      if (cat.status === 'fulfilled') setCatalog(normalizeCatalog(cat.value));
+      if (upd.status === 'fulfilled' && upd.value) setAgentUpdates(upd.value);
+    },
+    [api]
+  );
+
+  const updateAgent = useCallback(
+    async (agentId, name) => {
+      if (!api?.updateAgent) return;
+      setUpdatingAgents((prev) => new Set(prev).add(agentId));
+      try {
+        const res = await api.updateAgent(agentId);
+        if (res?.ok) showToast(`${name} обновлён`);
+        else showToast(`${name} не обновился: ${lastLine(res?.error)}`, { tone: 'error' });
+      } catch (err) {
+        showToast(`${name} не обновился: ${lastLine(err?.message || err)}`, { tone: 'error' });
+      } finally {
+        await refreshCatalog(true);
+        setUpdatingAgents((prev) => {
+          const next = new Set(prev);
+          next.delete(agentId);
+          return next;
+        });
+      }
+    },
+    [api, refreshCatalog, showToast]
+  );
+
   const bootstrap = useCallback(async () => {
     if (!api?.scheme?.load) {
       setBootError('Мост приложения (window.api) недоступен.');
@@ -123,18 +162,29 @@ export default function App() {
       setSaveState(loaded.problems?.length ? 'error' : 'saved');
       setLoading(false);
 
-      if (api.catalog) {
-        api.catalog()
-          .then((catRaw) => setCatalog(normalizeCatalog(catRaw)))
-          .catch(() => {});
-      }
+      refreshCatalog(false);
       refreshStatus(false);
       loadHistory(7);
     } catch (err) {
       setBootError(err?.message || 'Не удалось загрузить схему оркестрации.');
       setLoading(false);
     }
-  }, [api, refreshStatus, loadHistory]);
+  }, [api, refreshCatalog, refreshStatus, loadHistory]);
+
+  // Re-read agents, models and limits every few minutes and whenever the window comes back.
+  useEffect(() => {
+    if (loading || bootError) return undefined;
+    const timer = setInterval(() => refreshCatalog(false), CATALOG_POLL_MS);
+    const onFocus = () => {
+      refreshCatalog(false);
+      refreshStatus(false);
+    };
+    window.addEventListener('focus', onFocus);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [loading, bootError, refreshCatalog, refreshStatus]);
 
   useEffect(() => {
     bootstrap();
@@ -377,6 +427,9 @@ export default function App() {
             onUndo={handleUndo}
             onRedo={handleRedo}
             nowMs={nowMs}
+            agentUpdates={agentUpdates}
+            updatingAgents={updatingAgents}
+            onUpdateAgent={updateAgent}
           />
         ) : view === 'monitoring' ? (
           <MonitoringView

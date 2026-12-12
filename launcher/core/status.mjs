@@ -7,7 +7,7 @@ import {
   isDir,
   readJsonFile,
 } from './paths.mjs';
-import { loadScheme, mainAccountSources, readUsage } from './scheme.mjs';
+import { clearExhaustion, loadScheme, mainAccountSources, readUsage } from './scheme.mjs';
 import { DEFAULT_STRATA_URL, planFromCodexAuth, slugify } from './seed.mjs';
 
 const PROBE_TIMEOUT_MS = 15_000;
@@ -215,6 +215,26 @@ async function probeCodexRateLimitsRpc(ctx, codexBin, codexHome) {
     } catch (err) {
       finish(reject, err);
     }
+  });
+}
+
+const LIFTED_BELOW_PERCENT = 90;
+
+/**
+ * A saved exhaustion mark is lifted when live limits no longer show it: every window has
+ * room and none ends at the marked time. Marks are written at the end of a full window, or
+ * of the nearest window when Codex refused without a full one, so a mark that matches no
+ * live window means the limits were reset early.
+ *
+ * @param {number} untilMs
+ * @param {Array<{ usedPercent?: number, resetsAt?: string | null }>} windows
+ */
+export function exhaustionLifted(untilMs, windows) {
+  if (!Array.isArray(windows) || windows.length === 0) return false;
+  if (windows.some((w) => Number(w?.usedPercent ?? 0) >= LIFTED_BELOW_PERCENT)) return false;
+  return !windows.some((w) => {
+    const at = w?.resetsAt ? Date.parse(w.resetsAt) : NaN;
+    return Number.isFinite(at) && Math.abs(at - untilMs) <= 60_000;
   });
 }
 
@@ -551,6 +571,70 @@ async function findRunningAgents(ctx, now) {
   return running;
 }
 
+async function probeOpenAiSource(ctx, codexBin, home, now) {
+  return await cachedProbe(ctx, `openai:${home}`, async () => {
+    const plan = await planFromCodexAuth(home);
+    if (!(await isDir(home))) {
+      return { ok: false, ...(plan ? { plan } : {}), error: 'Папка аккаунта не найдена.' };
+    }
+    if (!codexBin) {
+      return { ok: false, ...(plan ? { plan } : {}), error: 'Codex CLI не найден.' };
+    }
+    try {
+      const rpcRes = await probeCodexRateLimitsRpc(ctx, codexBin, home);
+      return mapCodexRateLimits(rpcRes, { plan, now });
+    } catch (err) {
+      return {
+        ok: false,
+        ...(plan ? { plan } : {}),
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  });
+}
+
+const sourceHome = (ctx, src) => (typeof src.home === 'string' && src.home.trim() ? src.home.trim() : ctx.codexHome);
+
+/**
+ * Remove the exhaustion mark of a Codex source whose live limits show it lifted.
+ * Returns the mark that is still in force, as an ISO string, or null.
+ */
+async function settleCodexMark(ctx, src, exhaustedUntil, live) {
+  if (!exhaustedUntil || !live?.ok) return exhaustedUntil;
+  const untilMs = Date.parse(exhaustedUntil);
+  if (!exhaustionLifted(untilMs, live.windows)) return exhaustedUntil;
+  await clearExhaustion(src.id, untilMs, ctx).catch(() => {});
+  return null;
+}
+
+/**
+ * Check every Codex source marked as exhausted against its live limits and drop the
+ * marks that a reset has lifted, so routing uses the account again. Probes only marked sources.
+ *
+ * @param {import('./paths.mjs').CoreContextOptions & { scheme?: object }} [envOpts]
+ */
+export async function liftStaleCodexMarks(envOpts = {}) {
+  const ctx = createContext(envOpts);
+  const now = ctx.now();
+  const scheme = envOpts?.scheme ?? (await loadScheme(ctx)).scheme;
+  const sources = (Array.isArray(scheme?.sources) ? scheme.sources : []).filter(
+    (s) => s?.vendor === 'openai' && s?.kind === 'subscription' && !s.off,
+  );
+  const usage = await readUsage(ctx);
+  const marked = sources.filter((s) => {
+    const until = usage.sources?.[s.id]?.exhaustedUntil;
+    return typeof until === 'number' && until > now && until <= 8.64e15;
+  });
+  if (marked.length === 0) return;
+  const codexBin = await resolveAgentBinary(ctx, 'codex');
+  await Promise.all(
+    marked.map(async (src) => {
+      const live = await probeOpenAiSource(ctx, codexBin, sourceHome(ctx, src), now);
+      await settleCodexMark(ctx, src, new Date(usage.sources[src.id].exhaustedUntil).toISOString(), live);
+    }),
+  );
+}
+
 /**
  * Probe live usage, resets, services, and running agents.
  * Read-only, parallel probes, 15s timeout per probe, 60s probe cache.
@@ -583,27 +667,9 @@ export async function status(envOpts = {}) {
       const exh = bySourceId.get(src.id) ?? { exhaustedUntil: null, lastResetAttempt: null };
 
       if (src.vendor === 'openai' && src.kind === 'subscription') {
-        const home = typeof src.home === 'string' && src.home.trim() ? src.home.trim() : ctx.codexHome;
-        const result = await cachedProbe(ctx, `openai:${home}`, async () => {
-          const plan = await planFromCodexAuth(home);
-          if (!(await isDir(home))) {
-            return { ok: false, ...(plan ? { plan } : {}), error: 'Папка аккаунта не найдена.' };
-          }
-          if (!codexBin) {
-            return { ok: false, ...(plan ? { plan } : {}), error: 'Codex CLI не найден.' };
-          }
-          try {
-            const rpcRes = await probeCodexRateLimitsRpc(ctx, codexBin, home);
-            return mapCodexRateLimits(rpcRes, { plan, now });
-          } catch (err) {
-            return {
-              ok: false,
-              ...(plan ? { plan } : {}),
-              error: err instanceof Error ? err.message : String(err),
-            };
-          }
-        });
-        return [src.id, { ...result, exhaustedUntil: exh.exhaustedUntil, ...(mainAccounts.main.has(src.id) ? { mainAccount: true } : {}) }];
+        const result = await probeOpenAiSource(ctx, codexBin, sourceHome(ctx, src), now);
+        const exhaustedUntil = await settleCodexMark(ctx, src, exh.exhaustedUntil, result);
+        return [src.id, { ...result, exhaustedUntil, ...(mainAccounts.main.has(src.id) ? { mainAccount: true } : {}) }];
       }
 
       if (src.vendor === 'google') {

@@ -9,6 +9,7 @@ import {
   routeTask,
 } from '../core/route.mjs';
 import { loadScheme, updateUsage } from '../core/scheme.mjs';
+import { liftStaleCodexMarks } from '../core/status.mjs';
 import { probeAntigravityExhaustion, runAntigravity } from './antigravity.mjs';
 import { runClaudeCode } from './claude-code.mjs';
 import { checkCodexPreRun, runCodex } from './codex.mjs';
@@ -246,6 +247,7 @@ export class AgentManager {
     // Re-read scheme before each agent_start so scheme changes apply to new agents
     // while already-running agents keep their snapshot.
     const scheme = this.opts.scheme ?? (await loadScheme(this.ctx)).scheme;
+    if (!this.opts.skipPreRunProbe) await liftStaleCodexMarks(this._routeOpts(scheme)).catch(() => {});
     const route = await routeTask(
       { model: requestedModel, effort: requestedEffort, readOnly },
       this._routeOpts(scheme),

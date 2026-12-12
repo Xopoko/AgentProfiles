@@ -39,6 +39,7 @@ export {
   routeTask,
 } from './route.mjs';
 export {
+  clearExhaustion,
   etagOf,
   isMainSource,
   loadScheme,
@@ -60,8 +61,11 @@ export {
 export {
   clearStatusCache,
   codexWindowName,
+  exhaustionLifted,
+  liftStaleCodexMarks,
   mapCodexRateLimits,
   parseAgyUsage,
   parseCopilotUserQuota,
   status,
 } from './status.mjs';
+export { checkUpdates, clearUpdatesCache, isNewer, updateAgent, versionNumber } from './updates.mjs';

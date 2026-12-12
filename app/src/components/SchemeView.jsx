@@ -31,6 +31,9 @@ export function SchemeView({
   onUndo,
   onRedo,
   nowMs,
+  agentUpdates,
+  updatingAgents,
+  onUpdateAgent,
 }) {
   const [libCollapsed, setLibCollapsed] = useState(false);
   const [pickerPopover, setPickerPopover] = useState(null);
@@ -614,6 +617,9 @@ export function SchemeView({
           setDropHover(null);
         }}
         onAddSource={handleAddSource}
+        agentUpdates={agentUpdates}
+        updatingAgents={updatingAgents}
+        onUpdateAgent={onUpdateAgent}
       />
 
       <div className="canvas-column">
