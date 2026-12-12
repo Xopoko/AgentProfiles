@@ -1,13 +1,12 @@
 import React, { useState } from 'react';
-import { Handle, Position } from '@xyflow/react';
-import { AlertCircle, ChevronRight } from 'lucide-react';
+import { AlertCircle, ArrowRight, Ellipsis } from 'lucide-react';
 import { AgentGlyph } from './AgentGlyph.jsx';
 import { useCanvasActions } from '../CanvasContext.js';
 import { agentLabel, modelLabel } from '../../domain/catalog.js';
 
 export function OrchestratorNode({ id, data }) {
   const actions = useCanvasActions();
-  const { orchestrator, source, catalog, isSelected, isDropHot, isDropInvalid, problems } = data;
+  const { orchestrator, source, catalog, isSelected, isLinked, connected, isDropHot, isDropInvalid, problems } = data;
   const [dragChipIndex, setDragChipIndex] = useState(null);
   const [overChipIndex, setOverChipIndex] = useState(null);
 
@@ -43,6 +42,8 @@ export function OrchestratorNode({ id, data }) {
       className={[
         'rf-card orch-card',
         isOff && 'is-off',
+        connected && 'primary',
+        isLinked && 'is-linked',
         isSelected && 'is-selected',
         isDropHot && 'is-drop-hot',
         isDropInvalid && 'is-drop-invalid',
@@ -59,15 +60,20 @@ export function OrchestratorNode({ id, data }) {
         actions?.onSelect({ type: 'orchestrator', id: orchestrator.id });
       }}
     >
-      <Handle type="source" position={Position.Bottom} id="bottom" className="rf-handle-hidden" />
-      <Handle type="source" position={Position.Right} id="right" className="rf-handle-hidden" />
-
       <div className="orch-head">
-        <AgentGlyph agentId={orchestrator.agent} size={15} className="is-orch" />
-        <div className="orch-title-wrap">
-          <div className="orch-title">{agentLabel(orchestrator.agent, catalog)}</div>
-          <div className="orch-sub">{source?.name || orchestrator.source}</div>
-        </div>
+        <AgentGlyph agentId={orchestrator.agent} size={isCodex ? 27 : 31} />
+        <button type="button" className="orch-title" title={source?.name || orchestrator.source}>
+          {agentLabel(orchestrator.agent, catalog)}
+        </button>
+        {!isCodex && (
+          <>
+            {connected && <span className="status-dot tone-ok" title="Оркестратор включён" />}
+            <span className="orch-chain-label">Смена модели при лимите</span>
+            <button type="button" className="icon-btn" aria-label="Настроить оркестратор">
+              <Ellipsis size={21} />
+            </button>
+          </>
+        )}
 
         {isCodex && (
           <label
@@ -79,10 +85,9 @@ export function OrchestratorNode({ id, data }) {
             }
             onClick={(e) => e.stopPropagation()}
           >
-            <span className="connect-label">Подключён</span>
             <button
               type="button"
-              className="switch sm"
+              className="switch"
               role="switch"
               aria-checked={!isOff}
               aria-label="Codex оркестратор: подключён"
@@ -100,18 +105,15 @@ export function OrchestratorNode({ id, data }) {
         )}
       </div>
 
-      <div className="orch-chain-label">
-        {isCodex ? 'Модель и effort · MCP-мост к уровням' : 'Основная модель и цепочка при лимите'}
-      </div>
-
-      <div className="orch-chain nodrag nopan">
+      <div className="orch-chain nodrag nopan nowheel">
         {models.map((entry, idx) => {
           const isMain = idx === firstActiveIdx;
           return (
             <React.Fragment key={`${entry.model}-${idx}`}>
-              {idx > 0 && <ChevronRight size={12} className="chain-arrow" aria-hidden="true" />}
+              {idx > 0 && <ArrowRight size={17} className="chain-arrow" aria-hidden="true" />}
               <button
                 type="button"
+                aria-pressed={!entry.off}
                 draggable={!isCodex && models.length > 1}
                 className={[
                   'chain-chip',

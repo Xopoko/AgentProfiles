@@ -1,0 +1,21 @@
+.agent-glyph {
+  --glyph-claude: light-dark(#a8472a, #fa9168);
+  --glyph-copilot: light-dark(#7244b1, #c495ff);
+  --glyph-qwen: light-dark(#5541cc, #918aff);
+  display: inline-grid;
+  place-items: center;
+  inline-size: var(--glyph-size);
+  block-size: var(--glyph-size);
+  flex: 0 0 var(--glyph-size);
+}
+.agent-glyph.is-mask {
+  background-color: currentColor;
+  mask-size: contain;
+  mask-position: center;
+  mask-repeat: no-repeat;
+}
+.agent-glyph img {
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}

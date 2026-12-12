@@ -127,7 +127,7 @@ export function StatsView({
             <p className="page-sub">Отчёты субагентов по всем оркестраторам</p>
           </div>
           <div className="page-actions">
-            <div className="segmented" role="radiogroup" aria-label="Период статистики">
+            <div className="seg-inline stats-period" role="radiogroup" aria-label="Период статистики">
               <button
                 type="button"
                 role="radio"
@@ -184,10 +184,10 @@ export function StatsView({
             <span className="kpi-sub">на одного субагента</span>
           </div>
           <div className="kpi-tile">
-            <span className="kpi-label">Переездов на запасные</span>
+            <span className="kpi-label">Переходы на резерв</span>
             <strong className="kpi-value">{history?.fallbacks ?? 0}</strong>
             <span className="kpi-sub">
-              {history?.resets > 0 ? `ресетов: ${history.resets}` : 'при исчерпании usage'}
+              {history?.resets > 0 ? `сбросов: ${history.resets}` : 'при исчерпании лимита'}
             </span>
           </div>
         </section>

@@ -1,0 +1,186 @@
+.library > .panel-head {
+  min-height: 75px;
+  padding: 0 12px 0 24px;
+  border-bottom: 0;
+}
+
+.library > .panel-head h2 {
+  font-size: 20px;
+  font-weight: 630;
+  letter-spacing: -.5px;
+}
+
+.library > .panel-head .icon-btn { width: 40px; height: 40px; }
+
+.lib-search-wrap { padding: 0 19px; }
+
+.lib-search {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 41px;
+  padding: 0 10px 0 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--bg);
+  color: var(--text-3);
+}
+.lib-search:focus-within { outline: 2px solid var(--accent); outline-offset: -1px; }
+.lib-search input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: none;
+  color: var(--text);
+  font-size: 15px;
+}
+.lib-search input::-webkit-search-cancel-button { display: none; }
+.lib-search input::placeholder { color: var(--text-3); }
+.lib-search kbd, .lib-search-clear {
+  display: inline-grid;
+  place-items: center;
+  width: 23px;
+  height: 23px;
+  flex: none;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--inset);
+  color: var(--text-2);
+  font: inherit;
+  font-size: 13px;
+}
+.lib-search-clear:hover { color: var(--text); background: var(--inset-hover); }
+
+.lib-scroll {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 17px 19px 18px;
+}
+.lib-section + .lib-section {
+  margin-top: 12px;
+  padding-top: 11px;
+  border-top: 1px solid var(--line);
+}
+.lib-sec-head, .lib-disclosure {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 43px;
+  padding: 0 5px;
+  text-align: start;
+  font-size: 16.5px;
+  font-weight: 610;
+}
+.lib-sec-head h3 { font: inherit; }
+.lib-sec-head > .icon-btn { margin-inline-start: auto; }
+.lib-disclosure {
+  border: 0;
+  background: none;
+  border-radius: 7px;
+}
+.lib-disclosure:disabled { opacity: 1; }
+.lib-disclosure:enabled:hover { background: var(--lane); }
+.lib-disclosure:focus-visible { outline-offset: -2px; }
+.lib-disclosure > svg:last-child { margin-inline-start: auto; color: var(--text-3); }
+.lib-count {
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--inset);
+  color: var(--text-3);
+  font-size: 12.5px;
+  font-weight: 560;
+  font-variant-numeric: tabular-nums;
+}
+
+.lib-list { padding: 2px 0 0; }
+.lib-item {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  min-height: 43px;
+  padding: 0 5px 0 7px;
+  border-radius: 7px;
+  user-select: none;
+  cursor: grab;
+}
+.lib-item:hover { background: var(--inset); }
+.lib-item:active { cursor: grabbing; }
+.lib-item.is-dim { opacity: .6; }
+.lib-item-name, .lib-item-meta {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.lib-item-name {
+  flex: 1;
+  color: var(--text);
+  font-size: 15.5px;
+  font-weight: 505;
+}
+.lib-item-meta {
+  color: var(--text-3);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.lib-src-icon { color: var(--text-2); }
+.lib-empty { padding: 10px 5px 14px; color: var(--text-3); font-size: 14px; }
+.lib-update {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 27px;
+  padding: 0 7px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--inset);
+  color: var(--accent);
+  font-size: 12px;
+}
+.lib-update:not(:disabled):hover { background: var(--inset-hover); }
+.lib-update:disabled { cursor: progress; opacity: .8; }
+.lib-update .is-spinning { animation: spin 900ms linear infinite; }
+
+.lib-groups { padding-top: 6px; }
+.lib-group + .lib-group { margin-top: 13px; }
+.lib-group-title {
+  min-height: 38px;
+  color: var(--text-2);
+  font-size: 14.5px;
+  font-weight: 545;
+  gap: 13px;
+}
+.lib-model-list {
+  margin-inline-start: 16px;
+  padding: 0 0 0 11px;
+  border-inline-start: 1px solid var(--line-strong);
+}
+.lib-model-list .lib-item, .lib-more-models {
+  min-height: 35px;
+  padding-inline-start: 7px;
+}
+.lib-model-list .lib-item-name { font-size: 15px; font-weight: 455; }
+.lib-more-models {
+  display: block;
+  width: 100%;
+  text-align: start;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--accent);
+  font-size: 14px;
+}
+.lib-more-models:hover { background: var(--inset); }
+
+@media (max-width: 1480px) {
+  .library > .panel-head { padding-inline: 16px 8px; }
+  .lib-search-wrap, .lib-scroll { padding-inline: 12px; }
+  .lib-item { gap: 8px; }
+  .lib-item-name { font-size: 14px; }
+}

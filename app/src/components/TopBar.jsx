@@ -1,28 +1,25 @@
-import React from 'react';
-import { Undo2, Redo2 } from 'lucide-react';
-import { getSourceUsage } from '../domain/format.js';
+import React, { useRef } from 'react';
+import { Activity, ChartColumn, CloudCheck, Redo2, Settings, Undo2, Workflow } from 'lucide-react';
+import './TopBar.css';
 
 const VIEWS = [
-  { id: 'scheme', label: 'Схема' },
-  { id: 'monitoring', label: 'Мониторинг' },
-  { id: 'stats', label: 'Статистика' },
+  { id: 'scheme', label: 'Схема', Icon: Workflow },
+  { id: 'monitoring', label: 'Мониторинг', Icon: Activity },
+  { id: 'stats', label: 'Статистика', Icon: ChartColumn },
 ];
 
 export function TopBar({
   view,
   onChangeView,
-  sources,
-  status,
+  onOpenSettings,
   saveState,
   saveError,
   canUndo,
   canRedo,
   onUndo,
   onRedo,
-  onSelectSource,
-  nowMs,
 }) {
-  const subSources = (sources || []).filter((s) => s.kind === 'subscription' && !s.off);
+  const tabsRef = useRef(null);
 
   const saveLabel =
     saveState === 'saving'
@@ -33,69 +30,61 @@ export function TopBar({
           ? 'Сохранено'
           : 'Готово';
 
+  const handleTabKey = (event, index) => {
+    let next;
+    switch (event.key) {
+      case 'ArrowLeft': next = (index - 1 + VIEWS.length) % VIEWS.length; break;
+      case 'ArrowRight': next = (index + 1) % VIEWS.length; break;
+      case 'Home': next = 0; break;
+      case 'End': next = VIEWS.length - 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    onChangeView(VIEWS[next].id);
+    tabsRef.current.children[next].focus();
+  };
+
   return (
-    <header className="titlebar" role="banner">
-      <div className="brand">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-          <rect x="9" y="2.5" width="6" height="5.5" rx="1.4" />
-          <rect x="2.5" y="15.5" width="6" height="5.5" rx="1.4" />
-          <rect x="15.5" y="15.5" width="6" height="5.5" rx="1.4" />
-          <path d="M12 8v3.5M5.5 15.5V14a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1.5" />
+    <header className="titlebar">
+      <div className="topbar-brand">
+        <svg width="34" height="30" viewBox="0 0 34 30" aria-hidden="true">
+          <path d="M17 7v4c0 8-12 4-12 13m12-13c0 8 12 4 12 13" fill="none" stroke="currentColor" strokeWidth="3.3" strokeLinecap="round" />
+          <rect x="12" y="0" width="10" height="10" rx="2.7" fill="var(--titlebar-mark)" />
+          <rect y="19" width="10" height="10" rx="2.7" fill="currentColor" />
+          <rect x="24" y="19" width="10" height="10" rx="2.7" fill="currentColor" />
         </svg>
         <span>Оркестрация</span>
       </div>
 
-      <nav className="segmented" role="tablist" aria-label="Разделы">
-        {VIEWS.map((item) => (
+      <nav ref={tabsRef} className="topbar-tabs" role="tablist" aria-label="Разделы">
+        {VIEWS.map(({ id, label, Icon }, index) => (
           <button
-            key={item.id}
+            key={id}
             type="button"
             role="tab"
-            aria-selected={view === item.id}
-            onClick={() => onChangeView(item.id)}
+            aria-selected={view === id}
+            tabIndex={view === id ? 0 : -1}
+            onClick={() => onChangeView(id)}
+            onKeyDown={(event) => handleTabKey(event, index)}
           >
-            {item.label}
+            <Icon size={20} strokeWidth={1.85} aria-hidden="true" />
+            {label}
           </button>
         ))}
       </nav>
 
-      <div className="titlebar-right">
-        <div className="usage-chips" aria-label="Использование подписок">
-          {subSources.map((src) => {
-            const st = status?.sources?.[src.id];
-            const usage = getSourceUsage(src, st, nowMs);
-            const pctText = usage.exhausted
-              ? '100%'
-              : usage.percent !== null
-                ? `${usage.percent}%`
-                : '—';
-            return (
-              <button
-                key={src.id}
-                type="button"
-                className={`usage-chip tone-${usage.tone}`}
-                title={`${src.name}: ${usage.summary}`}
-                onClick={() => onSelectSource(src.id)}
-              >
-                <span className="usage-chip-dot" aria-hidden="true" />
-                <span className="usage-chip-name">{src.name}</span>
-                <span className="usage-chip-pct">{pctText}</span>
-              </button>
-            );
-          })}
-        </div>
-
+      <div className="topbar-controls">
         <div
-          className={`save-state is-${saveState}`}
+          className={`topbar-save is-${saveState}`}
           title={saveError || saveLabel}
           role="status"
           aria-live="polite"
         >
-          <span className="save-dot" aria-hidden="true" />
+          {saveState === 'saved' ? <CloudCheck size={21} strokeWidth={1.8} aria-hidden="true" /> : <i aria-hidden="true" />}
           <span>{saveLabel}</span>
         </div>
 
-        <div className="history-btns">
+        <div className="topbar-history">
           <button
             type="button"
             className="icon-btn"
@@ -104,7 +93,7 @@ export function TopBar({
             title="Отменить (Ctrl+Z)"
             aria-label="Отменить"
           >
-            <Undo2 size={15} />
+            <Undo2 size={19} aria-hidden="true" />
           </button>
           <button
             type="button"
@@ -114,9 +103,18 @@ export function TopBar({
             title="Повторить (Ctrl+Shift+Z)"
             aria-label="Повторить"
           >
-            <Redo2 size={15} />
+            <Redo2 size={19} aria-hidden="true" />
           </button>
         </div>
+        <button
+          type="button"
+          className="icon-btn"
+          onClick={onOpenSettings}
+          title="Настройки схемы"
+          aria-label="Настройки схемы"
+        >
+          <Settings size={19} aria-hidden="true" />
+        </button>
       </div>
     </header>
   );

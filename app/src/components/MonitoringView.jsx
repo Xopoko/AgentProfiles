@@ -1,9 +1,6 @@
 import React, { useMemo } from 'react';
 import {
   RefreshCw,
-  CreditCard,
-  KeyRound,
-  Server,
   Lock,
   Zap,
   ArrowUpRight,
@@ -25,21 +22,16 @@ import {
   formatShortDateTime,
   formatTimeHM,
   getSourceUsage,
+  quotaPercent,
   shortFolderName,
   windowLabel,
 } from '../domain/format.js';
-import { AgentGlyph } from './nodes/AgentGlyph.jsx';
-
-const KIND_ICON = {
-  subscription: CreditCard,
-  api: KeyRound,
-  local: Server,
-};
+import { AgentGlyph, SourceGlyph } from './nodes/AgentGlyph.jsx';
 
 const COUNTER_LABELS = {
   requests: 'запросов',
   routed: 'перенаправлено',
-  fallbacks: 'переездов',
+  fallbacks: 'переключений',
   blocked: 'ограничено',
   errors: 'ошибок',
   active: 'активно',
@@ -84,7 +76,7 @@ export function MonitoringView({
     if (gw.requests && typeof gw.requests === 'object') {
       const r = gw.requests;
       if (typeof r.anthropic === 'number') gwCounters.push(`Anthropic: ${r.anthropic}`);
-      if (typeof r.moved === 'number' && r.moved > 0) gwCounters.push(`переездов: ${r.moved}`);
+      if (typeof r.moved === 'number' && r.moved > 0) gwCounters.push(`переключений: ${r.moved}`);
       if (typeof r.local === 'number' && r.local > 0) gwCounters.push(`локально: ${r.local}`);
     } else {
       for (const [k, v] of Object.entries(gw)) {
@@ -200,9 +192,8 @@ export function MonitoringView({
               {sources.map((src) => {
                 const st = status?.sources?.[src.id] || null;
                 const usage = getSourceUsage(src, st, nowMs);
-                const Icon = KIND_ICON[src.kind] || CreditCard;
                 const mainLock = getMainLockState(src, st);
-                const windows = st?.ok !== false && Array.isArray(st?.windows) ? st.windows : [];
+                const { windows } = usage;
                 const plan = st?.plan || SOURCE_KINDS[src.kind]?.label || src.kind;
 
                 return (
@@ -219,7 +210,7 @@ export function MonitoringView({
                   >
                     <div className="mon-src-head">
                       <span className="source-kind-icon">
-                        <Icon size={15} strokeWidth={1.8} />
+                        <SourceGlyph source={src} size={21} />
                       </span>
                       <div className="mon-src-title">
                         <strong>{src.name}</strong>
@@ -249,21 +240,21 @@ export function MonitoringView({
                       ) : windows.length > 0 ? (
                         <div className="mon-meters">
                           {windows.map((w, idx) => {
-                            const pct = Math.max(0, Math.min(100, Math.round(w.usedPercent ?? 0)));
-                            const tone = pct >= 100 || usage.exhausted ? 'danger' : pct >= 80 ? 'warn' : 'ok';
+                            const pct = quotaPercent(w);
+                            const tone = pct >= 100 || usage.exhausted ? 'danger' : pct === null ? 'unknown' : pct >= 80 ? 'warn' : 'ok';
                             return (
                               <div className="mon-meter" key={`${w.name}-${idx}`}>
                                 <div className="mon-meter-top">
                                   <span>{windowLabel(w.name, w.group)}</span>
-                                  <strong className={`tone-${tone}`}>{pct}%</strong>
+                                  <strong className={`tone-${tone}`}>{w.unlimited ? 'Без лимита' : pct == null ? 'Нет данных' : `${pct}%`}</strong>
                                 </div>
-                                <div className="meter-bar">
+                                {pct !== null && <div className="meter-bar">
                                   <span
                                     className={`meter-bar-fill tone-${tone}`}
-                                    style={{ width: `${Math.max(2, pct)}%` }}
+                                    style={{ width: `${pct}%` }}
                                   />
-                                </div>
-                                {w.resetsAt && (
+                                </div>}
+                                {w.resetsAt && !w.unlimited && (
                                   <div className="mon-meter-reset">
                                     Сброс {formatCountdown(w.resetsAt, nowMs)}
                                   </div>
@@ -289,7 +280,7 @@ export function MonitoringView({
 
                     <div className="mon-src-foot">
                       {st?.resetCredits != null && (
-                        <span className="mon-credits">Кредиты ресета: {st.resetCredits}</span>
+                        <span className="mon-credits">Сбросов доступно: {st.resetCredits}</span>
                       )}
                       {src.kind === 'subscription' && (
                         <span
@@ -301,8 +292,8 @@ export function MonitoringView({
                             {mainLock.locked
                               ? mainLock.label
                               : src.resets
-                                ? 'ресеты: авто'
-                                : 'ресеты: вручную'}
+                                ? 'автосброс'
+                                : 'сброс вручную'}
                           </span>
                         </span>
                       )}
@@ -393,7 +384,7 @@ export function MonitoringView({
           <div className="panel-card">
             {events24h.length === 0 ? (
               <div className="empty-inline">
-                <span>За последние 24 часа ограничений, ресетов и переездов не было</span>
+                <span>За последние 24 часа ограничений, сбросов и переключений не было</span>
               </div>
             ) : (
               <ul className="events-list" data-testid="events-list">

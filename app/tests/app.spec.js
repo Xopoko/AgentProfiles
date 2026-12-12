@@ -79,10 +79,13 @@ test('renders levels and executors in order', async ({ page }) => {
   // Deduplicated title: Copilot · Copilot -> Copilot
   await expect(page.getByTestId('executor-copilot').locator('.exec-title')).toHaveText('Copilot');
 
-  // Source edges hidden by default, shown when hovering an executor
-  await expect(page.locator('[data-testid^="rf__edge-edge:exec-src:"]')).toHaveCount(0);
+  // Hover connects the card to its source in the inspector in both directions.
+  const second = page.getByTestId('source-openai-second');
   await page.getByTestId('executor-codex-second').hover();
-  await expect(page.locator('[data-testid="rf__edge-edge:exec-src:codex-second"]')).toHaveCount(1);
+  await expect(second).toHaveAttribute('data-highlighted', 'true');
+  await page.getByTestId('source-openai-main').hover();
+  await expect(page.getByTestId('executor-codex-main')).toHaveClass(/is-linked/);
+  await expect(second).not.toHaveAttribute('data-highlighted', 'true');
 });
 
 test('dragging an executor to another level calls save with the new order', async ({ page }) => {
@@ -152,10 +155,10 @@ test('Main source resets switch is locked', async ({ page }) => {
   await installFakeApi(page);
   await page.goto('/');
 
-  // Source node shows locked label
+  const close = page.getByRole('button', { name: 'Закрыть инспектор' });
   const mainNode = page.getByTestId('source-openai-main');
   await expect(mainNode).toBeVisible();
-  await expect(mainNode).toContainText('ресеты: нельзя');
+  await expect(mainNode).toHaveAttribute('title', /ресеты: нельзя/);
 
   // Click Main source to open Inspector
   await mainNode.click();
@@ -165,8 +168,9 @@ test('Main source resets switch is locked', async ({ page }) => {
   await expect(resetsSwitch).toHaveAttribute('aria-checked', 'false');
 
   // Another source signed into Main's account (mainAccount: true) is also locked with hint
+  await close.click();
   const codexOwnNode = page.getByTestId('source-openai-own');
-  await expect(codexOwnNode).toContainText('ресеты: нельзя');
+  await expect(codexOwnNode).toHaveAttribute('title', /ресеты: нельзя/);
   await codexOwnNode.click();
   await expect(resetsSwitch).toBeDisabled();
   await expect(resetsSwitch).toHaveAttribute('aria-checked', 'false');
@@ -175,6 +179,7 @@ test('Main source resets switch is locked', async ({ page }) => {
   );
 
   // Non-main subscription source (Second) has unlocked switch
+  await close.click();
   await page.getByTestId('source-openai-second').click();
   await expect(resetsSwitch).toBeEnabled();
   await expect(resetsSwitch).toHaveAttribute('aria-checked', 'true');
@@ -216,4 +221,127 @@ test('an agent behind its latest release gets an update button that updates it',
   await button.click();
   await expect.poll(() => page.evaluate(() => window.__updatedAgents)).toEqual(['codex']);
   await expect(button).toHaveCount(0);
+});
+
+test('a level accepts a new executor without a drag, undo restores its slot', async ({ page }) => {
+  await installFakeApi(page);
+  await page.goto('/');
+  const slot = page.getByTestId('level-l3').getByRole('button', { name: 'Добавить исполнителя' });
+  await slot.click();
+  const dialog = page.getByRole('dialog', { name: 'Новый исполнитель' });
+  await dialog.getByLabel('Агент').selectOption('codex');
+  await dialog.getByLabel('Источник').selectOption('openai-main');
+  await dialog.getByRole('button', { name: 'Добавить' }).click();
+  await expect(slot).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() =>
+    window.__savedCalls.at(-1)?.scheme.subagents.levels[2].executors.at(-1)?.source
+  )).toBe('openai-main');
+  await page.locator('.titlebar').getByRole('button', { name: 'Отменить', exact: true }).click();
+  await expect(slot).toBeVisible();
+  await page.keyboard.press('Control+y');
+  await expect(slot).toHaveCount(0);
+});
+
+test('collapsed panels reopen via settings and search without losing access to sources and rules', async ({ page }) => {
+  await installFakeApi(page);
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Свернуть настройки' }).click();
+  await expect(page.getByTestId('inspector')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Настройки схемы' }).click();
+  await page.getByRole('button', { name: 'Все 8' }).click();
+  await page.getByTestId('source-strata').click();
+  await expect(page.getByTestId('executor-qwen')).toHaveClass(/is-linked/);
+  await page.getByRole('button', { name: 'Закрыть инспектор' }).click();
+  await page.getByTestId('rules-card').click();
+  await expect(page.getByLabel('Общие указания')).toHaveValue(fixture.scheme.rules.guide);
+  await page.getByRole('button', { name: 'Свернуть библиотеку' }).click();
+  await page.keyboard.press('/');
+  const search = page.getByRole('searchbox');
+  await expect(search).toBeFocused();
+  await search.fill('gemini-4-neon-high');
+  await expect(page.getByTestId('lib-model-gemini-4-neon-high')).toBeVisible();
+  expect(await page.evaluate(() => window.__savedCalls)).toEqual([]);
+});
+
+test('exhausted, unavailable and unreported sources stay distinct from switches', async ({ page }) => {
+  const data = structuredClone(fixture);
+  data.status.sources.github.windows = [{ name: 'month', usedPercent: 100, hasQuota: false }];
+  data.status.sources.strata = { ok: false, error: 'Сервер не отвечает' };
+  delete data.status.sources.google;
+  await installFakeApi(page, data);
+  await page.goto('/');
+  const copilot = page.getByTestId('executor-copilot');
+  await expect(copilot).toContainText('Лимит исчерпан');
+  await expect(copilot.getByRole('switch')).toHaveAttribute('aria-checked', 'true');
+  await expect(page.getByTestId('source-github')).toContainText('100%');
+  await expect(page.getByTestId('executor-qwen')).toContainText('Нет связи');
+  await expect(page.getByTestId('executor-agy')).toContainText('Нет данных');
+  await page.getByRole('switch', { name: 'Маршрутизация субагентов' }).click();
+  await expect(copilot).toHaveAttribute('data-status', 'disabled');
+  await expect(page.locator('.junction.primary')).toHaveCount(0);
+  await page.getByRole('tab', { name: 'Мониторинг' }).click();
+  await page.getByRole('button', { name: 'Показать Copilot на схеме' }).click();
+  await expect(page.getByTestId('source-resets-switch')).toBeVisible();
+});
+
+test('the initial route fits small and wide windows and resizes with the panels', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark', reducedMotion: 'reduce' });
+  await installFakeApi(page);
+  await page.setViewportSize({ width: 1100, height: 700 });
+  await page.goto('/');
+  await expect(page.getByTestId('scheme-canvas')).toHaveAttribute('data-ready', 'true');
+  const routeFits = () => page.evaluate(() => {
+    const canvas = document.querySelector('.canvas-shell').getBoundingClientRect();
+    const nodes = [...document.querySelectorAll('.rf-card,.level-header,.add-level-frame > span')];
+    return nodes.length === 14 && nodes.every((el) => {
+      const r = el.getBoundingClientRect();
+      return r.left >= canvas.left && r.right <= canvas.right && r.top >= canvas.top && r.bottom <= canvas.bottom;
+    });
+  });
+  await expect.poll(routeFits).toBe(true);
+  await page.getByRole('button', { name: 'Развернуть библиотеку' }).click();
+  await expect.poll(routeFits).toBe(true);
+  await page.setViewportSize({ width: 2560, height: 1377 });
+  await expect.poll(routeFits).toBe(true);
+  await page.getByRole('button', { name: 'Горячие клавиши' }).click();
+  await expect(page.getByText('Поменять порядок')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Приблизить' }).click();
+  await page.getByRole('button', { name: 'Вписать всю схему' }).click();
+  await expect.poll(routeFits).toBe(true);
+});
+
+test('dropping an agent on a full level adds a second row and keeps the following level clear', async ({ page }) => {
+  await installFakeApi(page);
+  await page.goto('/');
+  await expect(page.getByTestId('scheme-canvas')).toHaveAttribute('data-ready', 'true');
+  await page.getByTestId('lib-agent-copilot').dragTo(page.getByTestId('executor-codex-main'));
+  const dialog = page.getByRole('dialog', { name: 'Новый исполнитель' });
+  await expect(dialog.getByLabel('Источник')).toHaveValue('github');
+  await dialog.getByRole('button', { name: 'Добавить' }).click();
+  await expect.poll(() => page.evaluate(() =>
+    window.__savedCalls.at(-1)?.scheme.subagents.levels[0].executors.map((ex) => ex.agent)
+  )).toEqual(['codex', 'codex', 'copilot']);
+  const extra = await page.getByTestId('executor-copilot-copilot').boundingBox();
+  const first = await page.getByTestId('executor-codex-second').boundingBox();
+  const next = await page.getByTestId('executor-agy').boundingBox();
+  expect(extra.y).toBeGreaterThan(first.y + first.height);
+  expect(next.y).toBeGreaterThan(extra.y + extra.height);
+});
+
+test('moving an entire level preserves the order of its executors', async ({ page }) => {
+  await installFakeApi(page);
+  await page.goto('/');
+  await expect(page.getByTestId('scheme-canvas')).toHaveAttribute('data-ready', 'true');
+  const from = await page.getByTestId('level-l1').locator('.level-header').boundingBox();
+  const to = await page.getByTestId('level-l2').locator('.level-header').boundingBox();
+  await page.mouse.move(from.x + 8, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to.x + 8, to.y + to.height * 0.85, { steps: 14 });
+  await page.mouse.up();
+  await expect.poll(() => page.evaluate(() =>
+    window.__savedCalls.at(-1)?.scheme.subagents.levels.map((level) => level.id)
+  )).toEqual(['l2', 'l1', 'l3', 'l4']);
+  const saved = await page.evaluate(() => window.__savedCalls.at(-1).scheme.subagents.levels[1]);
+  expect(saved).toEqual(fixture.scheme.subagents.levels[0]);
 });

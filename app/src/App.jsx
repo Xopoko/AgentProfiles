@@ -14,6 +14,7 @@ const CATALOG_POLL_MS = 5 * 60_000;
 // The last line of a CLI's output says why an update failed.
 const lastLine = (text) => String(text || '').trim().split(/\r?\n/).filter(Boolean).pop()?.slice(0, 160) || 'неизвестная ошибка';
 const UNDO_LIMIT = 50;
+const narrowEditor = window.matchMedia('(max-width: 1299px)');
 
 const clone = (obj) => structuredClone(obj);
 
@@ -44,7 +45,18 @@ export default function App() {
   const [recentEvents, setRecentEvents] = useState([]);
 
   const [selected, setSelected] = useState(null);
-  const [focusNodeId, setFocusNodeId] = useState(null);
+  const [libraryCollapsed, setLibraryCollapsed] = useState(narrowEditor.matches);
+  const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
+  useEffect(() => {
+    const resize = () => setLibraryCollapsed(narrowEditor.matches);
+    narrowEditor.addEventListener('change', resize);
+    return () => narrowEditor.removeEventListener('change', resize);
+  }, []);
+  const selectEntity = useCallback((entity) => {
+    if (narrowEditor.matches) setLibraryCollapsed(true);
+    setInspectorCollapsed(false);
+    setSelected(entity);
+  }, []);
 
   const [undoStack, setUndoStack] = useState([]);
   const [redoStack, setRedoStack] = useState([]);
@@ -246,11 +258,11 @@ export default function App() {
     return () => clearInterval(timer);
   }, [loading, bootError, refreshStatus]);
 
-  // Live 1s clock for Monitoring timers ("обновлено N с назад" & elapsed)
+  // Re-evaluate expired limits even if a status update is delayed.
   useEffect(() => {
-    if (view !== 'monitoring') return undefined;
+    if (view === 'stats') return undefined;
     setNowMs(Date.now());
-    const t = setInterval(() => setNowMs(Date.now()), 1000);
+    const t = setInterval(() => setNowMs(Date.now()), view === 'monitoring' ? 1000 : STATUS_POLL_MS);
     return () => clearInterval(t);
   }, [view]);
 
@@ -366,10 +378,8 @@ export default function App() {
 
   const handleSelectSourceFromAnywhere = useCallback((sourceId) => {
     setView('scheme');
-    setSelected({ type: 'source', id: sourceId });
-    setFocusNodeId(`source:${sourceId}`);
-    setTimeout(() => setFocusNodeId(null), 300);
-  }, []);
+    selectEntity({ type: 'source', id: sourceId });
+  }, [selectEntity]);
 
   const platform = api?.platform || 'win32';
 
@@ -378,16 +388,16 @@ export default function App() {
       <TopBar
         view={view}
         onChangeView={setView}
-        sources={scheme?.sources || []}
-        status={status}
+        onOpenSettings={() => {
+          setView('scheme');
+          selectEntity(null);
+        }}
         saveState={saveState}
         saveError={saveError}
         canUndo={undoStack.length > 0}
         canRedo={redoStack.length > 0}
         onUndo={handleUndo}
         onRedo={handleRedo}
-        onSelectSource={handleSelectSourceFromAnywhere}
-        nowMs={nowMs}
       />
 
       <main className="app-main">
@@ -419,14 +429,23 @@ export default function App() {
             status={status}
             problems={problems}
             selected={selected}
-            focusNodeId={focusNodeId}
-            onSelect={setSelected}
+            inspectorCollapsed={inspectorCollapsed}
+            libCollapsed={libraryCollapsed}
+            onToggleLibrary={() => {
+              if (narrowEditor.matches && libraryCollapsed) setInspectorCollapsed(true);
+              setLibraryCollapsed(!libraryCollapsed);
+            }}
+            onToggleInspector={() => {
+              if (narrowEditor.matches && inspectorCollapsed) setLibraryCollapsed(true);
+              setInspectorCollapsed(!inspectorCollapsed);
+            }}
+            onSelect={selectEntity}
             onClearSelection={() => setSelected(null)}
             onMutate={mutateScheme}
             onNotify={showToast}
             onUndo={handleUndo}
             onRedo={handleRedo}
-            nowMs={nowMs}
+            nowMs={Math.max(nowMs, statusUpdatedAt || 0)}
             agentUpdates={agentUpdates}
             updatingAgents={updatingAgents}
             onUpdateAgent={updateAgent}

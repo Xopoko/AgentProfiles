@@ -4,80 +4,65 @@ import {
   Background,
   BackgroundVariant,
   applyNodeChanges,
-  useNodesInitialized,
+  useStore,
   useReactFlow,
-  useViewport,
 } from '@xyflow/react';
-import { Minus, Plus, Maximize2 } from 'lucide-react';
+import { Minus, Plus, Hand, Keyboard, Scan, MousePointer2 } from 'lucide-react';
 import { ExecutorNode } from './nodes/ExecutorNode.jsx';
 import { LevelNode } from './nodes/LevelNode.jsx';
 import { AddLevelNode, PlaceholderNode } from './nodes/AddLevelNode.jsx';
 import { OrchestratorNode } from './nodes/OrchestratorNode.jsx';
-import { RulesNode } from './nodes/RulesNode.jsx';
-import { SourceNode } from './nodes/SourceNode.jsx';
+import { Routes } from './Routes.jsx';
+import './SchemeCanvas.css';
 import {
   computeLayout,
   hitTestExecutorDrop,
   hitTestLevelReorder,
-  EXEC_W,
-  EXEC_H,
+  GRID,
+  COMPACT_GRID,
 } from '../domain/layout.js';
 
-const VIEWPORT_STORAGE_KEY = 'orchestration.canvas.viewport.v1';
-const DEFAULT_VIEWPORT = { x: 8, y: 8, zoom: 1 };
-
+const VIEWPORT_STORAGE_KEY = 'orchestration.canvas.viewport.v2';
 const NODE_TYPES = {
   executorNode: ExecutorNode,
   levelNode: LevelNode,
   addLevelNode: AddLevelNode,
   placeholderNode: PlaceholderNode,
   orchestratorNode: OrchestratorNode,
-  rulesNode: RulesNode,
-  sourceNode: SourceNode,
 };
 
-function readSavedViewport() {
+function savedViewport(key) {
   try {
-    const raw = window.localStorage?.getItem(VIEWPORT_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (
-      parsed &&
-      typeof parsed.x === 'number' &&
-      Number.isFinite(parsed.x) &&
-      typeof parsed.y === 'number' &&
-      Number.isFinite(parsed.y) &&
-      typeof parsed.zoom === 'number' &&
-      Number.isFinite(parsed.zoom) &&
-      parsed.zoom >= 0.35 &&
-      parsed.zoom <= 1.6
-    ) {
-      return { x: parsed.x, y: parsed.y, zoom: parsed.zoom };
+    const saved = JSON.parse(localStorage.getItem(VIEWPORT_STORAGE_KEY));
+    if (saved?.key !== key) return null;
+    const { x, y, zoom } = saved;
+    if ([x, y, zoom].every(Number.isFinite) && zoom >= 0.25 && zoom <= 1.6) {
+      return { x, y, zoom };
     }
   } catch {
-    // ignore storage failures
+    // The canvas also works when storage is disabled.
   }
   return null;
 }
 
-function writeSavedViewport(vp) {
+function rememberViewport(key, vp) {
   try {
-    if (!vp) return;
-    window.localStorage?.setItem(
-      VIEWPORT_STORAGE_KEY,
-      JSON.stringify({ x: Math.round(vp.x), y: Math.round(vp.y), zoom: Math.round(vp.zoom * 1000) / 1000 })
-    );
+    localStorage.setItem(VIEWPORT_STORAGE_KEY, JSON.stringify({ key, ...vp }));
   } catch {
-    // ignore storage failures
+    // Storage is optional.
   }
 }
 
-function hoveredFromNodeId(nodeId) {
-  if (!nodeId) return null;
-  if (nodeId.startsWith('exec:')) return { type: 'executor', id: nodeId.slice(5) };
-  if (nodeId.startsWith('orch:')) return { type: 'orchestrator', id: nodeId.slice(5) };
-  if (nodeId.startsWith('source:')) return { type: 'source', id: nodeId.slice(7) };
-  return null;
+function frame(width, height, contentWidth, contentHeight, requestedZoom) {
+  const pad = height < 750 ? 40 : 80;
+  const zoom = requestedZoom ?? Math.max(0.25,
+    Math.min((width - 32) / contentWidth, (height - pad) / contentHeight, 1.33));
+  const free = width - contentWidth * zoom;
+  return {
+    x: Math.round(Math.max(16, free / 2 - 42 * zoom)),
+    y: Math.round(Math.max(16, (height - contentHeight * zoom) / 2 + pad / 5)),
+    zoom,
+  };
 }
 
 export function SchemeCanvas({
@@ -87,7 +72,8 @@ export function SchemeCanvas({
   selected,
   dropHover,
   problems,
-  focusNodeId,
+  hoveredSourceId,
+  onHoverSource,
   onClearSelection,
   onMoveExecutor,
   onMoveExecutorToNewLevel,
@@ -95,31 +81,21 @@ export function SchemeCanvas({
   nowMs,
 }) {
   const reactFlow = useReactFlow();
-  const { zoom } = useViewport();
-  const nodesInitialized = useNodesInitialized();
+  const zoom = useStore((state) => state.transform[2]);
+  const width = useStore((state) => state.width);
+  const height = useStore((state) => state.height);
+  const grid = width < 1040 || height < 810 ? COMPACT_GRID : GRID;
+  const [hand, setHand] = useState(false);
   const [dragPreview, setDragPreview] = useState(null);
-  const [hovered, setHovered] = useState(null);
   const [ready, setReady] = useState(false);
-
   const dragBaseRef = useRef(null);
   const dragLatestRef = useRef(null);
-  const didInitialViewportRef = useRef(false);
+  const previousFrame = useRef(null);
 
-  const layout = useMemo(
-    () =>
-      computeLayout({
-        scheme,
-        status,
-        catalog,
-        selected,
-        hovered,
-        dragPreview,
-        dropHover,
-        problems,
-        nowMs,
-      }),
-    [scheme, status, catalog, selected, hovered, dragPreview, dropHover, problems, nowMs]
-  );
+  const layout = useMemo(() => computeLayout({
+    scheme, status, catalog, selected, hoveredSourceId, dragPreview,
+    dropHover, problems, nowMs, grid,
+  }), [scheme, status, catalog, selected, hoveredSourceId, dragPreview, dropHover, problems, nowMs, grid]);
 
   const layoutMetaRef = useRef(layout.meta);
   layoutMetaRef.current = layout.meta;
@@ -143,25 +119,18 @@ export function SchemeCanvas({
     });
   }, [layout.nodes]);
 
-  // Initial viewport: restore saved pan/zoom from localStorage or open at 100% anchored top-left
+  // Keep the viewport steady while a drag placeholder temporarily changes the grid.
+  const bounds = dragBaseRef.current?.meta || layout.meta;
+  const frameKey = [width, height, bounds.width, bounds.height].join(':');
+  const fit = useCallback((requestedZoom) => frame(width, height, bounds.width, bounds.height, requestedZoom),
+    [width, height, bounds.width, bounds.height]);
   useEffect(() => {
-    if (!nodesInitialized || !scheme || didInitialViewportRef.current) return;
-    didInitialViewportRef.current = true;
-    const saved = readSavedViewport();
-    reactFlow.setViewport(saved || DEFAULT_VIEWPORT, { duration: 0 });
-    const id = requestAnimationFrame(() => setReady(true));
-    return () => cancelAnimationFrame(id);
-  }, [nodesInitialized, scheme, reactFlow]);
-
-  // Smoothly pan to a requested node (e.g. clicking a topbar source usage chip)
-  useEffect(() => {
-    if (!focusNodeId) return;
-    const node = layout.nodes.find((n) => n.id === focusNodeId);
-    if (!node) return;
-    const cx = node.position.x + (node.width || 228) / 2;
-    const cy = node.position.y + 70;
-    reactFlow.setCenter(cx, cy, { zoom: Math.max(0.85, Math.min(1, zoom)), duration: 180 });
-  }, [focusNodeId]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (!width || !height || !reactFlow.viewportInitialized || previousFrame.current === frameKey) return;
+    const saved = !previousFrame.current && savedViewport(frameKey);
+    previousFrame.current = frameKey;
+    reactFlow.setViewport(saved || fit());
+    setReady(true);
+  }, [width, height, reactFlow, frameKey, fit]);
 
   const findExecutorLocation = useCallback(
     (executorId) => {
@@ -223,8 +192,8 @@ export function SchemeCanvas({
     (base, pos) => {
       if (!base || !pos || !scheme) return null;
       if (base.kind === 'executor') {
-        const cx = pos.x + EXEC_W / 2;
-        const cy = pos.y + EXEC_H / 2;
+        const cx = pos.x + base.meta.grid.width / 2;
+        const cy = pos.y + base.meta.grid.height / 2;
         const hit = hitTestExecutorDrop(
           cx,
           cy,
@@ -337,109 +306,81 @@ export function SchemeCanvas({
     [computeDragTarget, onMoveExecutor, onMoveExecutorToNewLevel, onReorderLevel]
   );
 
-  const handleFit = useCallback(() => {
-    reactFlow.fitView({ padding: 0.06, duration: 180, maxZoom: 1 });
-  }, [reactFlow]);
-
-  const handleResetZoom = useCallback(() => {
-    reactFlow.setViewport(DEFAULT_VIEWPORT, { duration: 160 });
-    writeSavedViewport(DEFAULT_VIEWPORT);
-  }, [reactFlow]);
+  const moveTo = (vp) => {
+    rememberViewport(frameKey, vp);
+    reactFlow.setViewport(vp, { duration: 150 });
+  };
 
   return (
     <div
-      className={`canvas-shell ${dragPreview ? 'is-dragging-node' : ''}`}
+      className={`canvas-shell ${grid === COMPACT_GRID ? 'compact' : ''} ${hand ? 'pan-mode' : ''}`}
       data-testid="scheme-canvas"
       data-ready={ready ? 'true' : 'false'}
     >
       <ReactFlow
         nodes={rfNodes}
-        edges={layout.edges}
         nodeTypes={NODE_TYPES}
-        defaultViewport={DEFAULT_VIEWPORT}
         onNodesChange={handleNodesChange}
         onNodeDragStart={handleNodeDragStart}
         onNodeDrag={handleNodeDrag}
         onNodeDragStop={handleNodeDragStop}
-        onNodeMouseEnter={(_e, node) => {
-          const next = hoveredFromNodeId(node.id);
-          if (next) setHovered(next);
+        onNodeMouseEnter={(_e, node) => onHoverSource(node.data.source?.id || null)}
+        onNodeMouseLeave={() => onHoverSource(null)}
+        onMoveEnd={(event, vp) => {
+          if (event) rememberViewport(frameKey, vp);
         }}
-        onNodeMouseLeave={(_e, node) => {
-          const left = hoveredFromNodeId(node.id);
-          if (left) {
-            setHovered((prev) =>
-              prev && prev.type === left.type && prev.id === left.id ? null : prev
-            );
-          }
-        }}
-        onMoveEnd={(_e, vp) => {
-          if (didInitialViewportRef.current) writeSavedViewport(vp);
-        }}
-        onPaneClick={onClearSelection}
+        onPaneClick={hand ? undefined : onClearSelection}
         nodeDragThreshold={6}
         nodesConnectable={false}
-        elementsSelectable={true}
+        elementsSelectable={false}
+        nodesFocusable={false}
         deleteKeyCode={null}
         selectionKeyCode={null}
         multiSelectionKeyCode={null}
-        panOnDrag={true}
-        zoomOnScroll={true}
-        minZoom={0.35}
+        panActivationKeyCode={null}
+        panOnDrag
+        zoomOnScroll
+        minZoom={0.25}
         maxZoom={1.6}
         proOptions={{ hideAttribution: true }}
       >
-        <Background
-          variant={BackgroundVariant.Dots}
-          gap={20}
-          size={1}
-          color="var(--dot-color)"
-        />
+        <Background variant={BackgroundVariant.Dots} gap={21} size={1} color="var(--dot-color)" />
+        <Routes meta={layout.meta} dragging={Boolean(dragPreview)} />
       </ReactFlow>
 
-      <div className="canvas-controls" role="toolbar" aria-label="Масштаб схемы">
-        <button
-          type="button"
-          className="icon-btn xs"
-          onClick={() => reactFlow.zoomOut({ duration: 150 })}
-          title="Отдалить"
-          aria-label="Отдалить"
-        >
-          <Minus size={14} />
+      <div className="canvas-controls canvas-tools" role="group" aria-label="Инструменты схемы">
+        <button type="button" onClick={() => setHand(false)} aria-pressed={!hand} title="Выбор" aria-label="Выбор">
+          <MousePointer2 size={19} />
         </button>
-        <button
-          type="button"
-          className="zoom-percent"
-          onClick={handleResetZoom}
-          title="Сбросить масштаб до 100%"
-        >
+        <button type="button" onClick={() => setHand(true)} aria-pressed={hand} title="Перемещение холста" aria-label="Перемещение холста">
+          <Hand size={18} />
+        </button>
+        <span className="controls-sep" />
+        <button type="button" popoverTarget="scheme-keys" title="Горячие клавиши" aria-label="Горячие клавиши">
+          <Keyboard size={19} />
+        </button>
+        <div className="canvas-hints" popover="auto" id="scheme-keys">
+          <span><kbd>/</kbd> Поиск в библиотеке</span>
+          <span><kbd>Space</kbd> Включить или выключить</span>
+          <span><kbd>Alt + ↑ ↓</kbd> Сменить уровень</span>
+          <span><kbd>Alt + ← →</kbd> Поменять порядок</span>
+          <span><kbd>Del</kbd> Удалить исполнителя</span>
+          <span><kbd>Ctrl + Z</kbd> Отменить</span>
+          <span><kbd>Ctrl + Y</kbd> Повторить</span>
+        </div>
+      </div>
+      <div className="canvas-controls canvas-zoom" role="group" aria-label="Масштаб схемы">
+        <button type="button" onClick={() => reactFlow.zoomOut({ duration: 150 })}
+          disabled={zoom <= 0.25} title="Отдалить" aria-label="Отдалить"><Minus size={17} /></button>
+        <button type="button" className="zoom-percent" onClick={() => moveTo(fit(1))} title="Сбросить масштаб до 100%">
           {Math.round(zoom * 100)}%
         </button>
-        <button
-          type="button"
-          className="icon-btn xs"
-          onClick={() => reactFlow.zoomIn({ duration: 150 })}
-          title="Приблизить"
-          aria-label="Приблизить"
-        >
-          <Plus size={14} />
+        <button type="button" onClick={() => reactFlow.zoomIn({ duration: 150 })}
+          disabled={zoom >= 1.6} title="Приблизить" aria-label="Приблизить"><Plus size={17} /></button>
+        <span className="controls-sep" />
+        <button type="button" onClick={() => moveTo(fit())} title="Вписать всю схему" aria-label="Вписать всю схему">
+          <Scan size={19} />
         </button>
-        <span className="controls-sep" aria-hidden="true" />
-        <button
-          type="button"
-          className="icon-btn xs"
-          onClick={handleFit}
-          title="Вписать всю схему"
-          aria-label="Вписать всю схему"
-        >
-          <Maximize2 size={13} />
-        </button>
-      </div>
-
-      <div className="canvas-hints" aria-hidden="true">
-        <span><kbd>Space</kbd> вкл/выкл</span>
-        <span><kbd>Alt</kbd>+<kbd>↑↓</kbd> порядок</span>
-        <span><kbd>Del</kbd> удалить</span>
       </div>
     </div>
   );

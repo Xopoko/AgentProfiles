@@ -10,6 +10,9 @@ import {
   AlertCircle,
   Shield,
   Sliders,
+  BookOpen,
+  ChevronRight,
+  PanelRightClose,
 } from 'lucide-react';
 import {
   EFFORTS,
@@ -28,8 +31,10 @@ import {
   modelEfforts,
   modelLabel,
 } from '../domain/catalog.js';
-import { formatCountdown, getSourceUsage, windowLabel } from '../domain/format.js';
+import { formatCountdown, getSourceUsage, quotaPercent, windowLabel } from '../domain/format.js';
 import { AgentGlyph } from './nodes/AgentGlyph.jsx';
+import { SourceLimits } from './SourceLimits.jsx';
+import './InspectorPanel.css';
 
 export function InspectorPanel({
   scheme,
@@ -43,11 +48,16 @@ export function InspectorPanel({
   onDuplicateExecutor,
   onDeleteExecutor,
   onDeleteLevel,
+  onAddExecutor,
   onMoveLevel,
   onAddSource,
   onDeleteSource,
+  onCollapse,
+  hoveredSourceId,
+  onHoverSource,
   nowMs,
 }) {
+  const [showAllSources, setShowAllSources] = useState(false);
   if (!scheme) return null;
 
   const sources = scheme.sources || [];
@@ -82,9 +92,17 @@ export function InspectorPanel({
       {!entity && (
         <GlobalInspector
           scheme={scheme}
+          status={status}
           problems={problems}
           onMutate={onMutate}
+          onSelect={onSelect}
           onAddSource={onAddSource}
+          onCollapse={onCollapse}
+          hoveredSourceId={hoveredSourceId}
+          onHoverSource={onHoverSource}
+          nowMs={nowMs}
+          showAllSources={showAllSources}
+          onToggleSources={() => setShowAllSources((value) => !value)}
         />
       )}
       {entity?.type === 'executor' && (
@@ -109,6 +127,7 @@ export function InspectorPanel({
           onClose={onClearSelection}
           onSelect={onSelect}
           onMutate={onMutate}
+          onAddExecutor={onAddExecutor}
           onMoveLevel={onMoveLevel}
           onDeleteLevel={onDeleteLevel}
         />
@@ -145,21 +164,37 @@ export function InspectorPanel({
   );
 }
 
-function GlobalInspector({ scheme, problems, onMutate, onAddSource }) {
+function GlobalInspector({
+  scheme,
+  status,
+  problems,
+  onMutate,
+  onSelect,
+  onAddSource,
+  onCollapse,
+  hoveredSourceId,
+  onHoverSource,
+  nowMs,
+  showAllSources,
+  onToggleSources,
+}) {
   const enabled = scheme.subagents?.enabled !== false;
   const sandbox = scheme.subagents?.sandbox || 'workspace-write';
-  const levels = scheme.subagents?.levels || [];
-  const totalExecs = levels.reduce((acc, l) => acc + (l.executors || []).length, 0);
-  const activeExecs = levels.reduce(
-    (acc, l) => acc + (l.executors || []).filter((e) => !e.off).length,
-    0
-  );
 
   return (
-    <div className="insp-body">
+    <div className="insp-body scheme-settings">
       <div className="panel-head">
-        <Sliders size={15} className="insp-head-icon" aria-hidden="true" />
-        <h2>Настройки субагентов</h2>
+        <Sliders size={20} className="insp-head-icon" aria-hidden="true" />
+        <h2>Настройки схемы</h2>
+        <button
+          type="button"
+          className="icon-btn"
+          onClick={onCollapse}
+          title="Свернуть настройки"
+          aria-label="Свернуть настройки"
+        >
+          <PanelRightClose size={18} />
+        </button>
       </div>
 
       <div className="insp-scroll">
@@ -177,22 +212,16 @@ function GlobalInspector({ scheme, problems, onMutate, onAddSource }) {
           </div>
         )}
 
-        <div className="insp-section">
+        <section className="settings-routing" aria-labelledby="routing-heading">
           <div className="switch-row">
-            <div>
-              <div className="row-label">Маршрутизация субагентов</div>
-              <div className="row-hint">
-                {enabled
-                  ? 'Задачи идут по уровням исполнителей'
-                  : 'Выключена — субагенты остаются на моделях оркестратора'}
-              </div>
-            </div>
+            <h3 id="routing-heading">Маршрутизация</h3>
             <button
               type="button"
               className="switch"
               role="switch"
               aria-checked={enabled}
               aria-label="Маршрутизация субагентов"
+              aria-describedby="routing-hint"
               onClick={() =>
                 onMutate(
                   enabled ? 'Маршрутизация выключена' : 'Маршрутизация включена',
@@ -203,63 +232,63 @@ function GlobalInspector({ scheme, problems, onMutate, onAddSource }) {
               }
             />
           </div>
-        </div>
+          <p id="routing-hint">
+            {enabled
+              ? 'Если лимит исчерпан, задача переходит на следующий уровень.'
+              : 'Субагенты используют модели оркестратора.'}
+          </p>
+        </section>
 
-        <div className="insp-section">
-          <div className="field">
-            <span className="field-label-icon">
-              <Shield size={13} aria-hidden="true" />
-              Доступ пишущих агентов
-            </span>
-            <div className="radio-stack" role="radiogroup" aria-label="Режим песочницы">
-              {SANDBOX_MODES.map((m) => (
-                <button
-                  key={m.id}
-                  type="button"
-                  role="radio"
-                  aria-checked={sandbox === m.id}
-                  className={`radio-opt ${sandbox === m.id ? 'is-active' : ''}`}
-                  onClick={() =>
-                    onMutate(`Доступ: ${m.label.toLowerCase()}`, (draft) => {
-                      draft.subagents = { ...draft.subagents, sandbox: m.id };
-                    })
-                  }
-                >
-                  <strong>{m.label}</strong>
-                  <small>{m.hint}</small>
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
+        <fieldset className="settings-access">
+          <legend>
+            <span><Shield size={18} aria-hidden="true" /> Доступ пишущих агентов</span>
+          </legend>
+          {SANDBOX_MODES.map((mode) => (
+            <label key={mode.id} className="settings-option">
+              <input
+                type="radio"
+                name="sandbox-mode"
+                checked={sandbox === mode.id}
+                aria-labelledby={`sandbox-${mode.id}`}
+                aria-describedby={`sandbox-${mode.id}-hint`}
+                onChange={() =>
+                  onMutate(`Доступ: ${mode.label.toLowerCase()}`, (draft) => {
+                    draft.subagents = { ...draft.subagents, sandbox: mode.id };
+                  })
+                }
+              />
+              <span className="settings-radio" aria-hidden="true" />
+              <span>
+                <strong id={`sandbox-${mode.id}`}>{mode.label}</strong>
+                <small id={`sandbox-${mode.id}-hint`}>{mode.hint}</small>
+              </span>
+            </label>
+          ))}
+        </fieldset>
 
-        <div className="insp-section">
-          <div className="insp-facts">
-            <div>
-              <span>Уровней</span>
-              <strong>{levels.length}</strong>
-            </div>
-            <div>
-              <span>Исполнителей</span>
-              <strong>
-                {activeExecs} / {totalExecs}
-              </strong>
-            </div>
-            <div>
-              <span>Источников</span>
-              <strong>{(scheme.sources || []).length}</strong>
-            </div>
-          </div>
+        <button
+          type="button"
+          className="settings-rules"
+          data-testid="rules-card"
+          onClick={() => onSelect({ type: 'rules' })}
+        >
+          <BookOpen size={19} aria-hidden="true" />
+          <span>Правила выбора</span>
+          <span className="settings-count">{scheme.rules?.models?.length || 0}</span>
+          <ChevronRight size={16} aria-hidden="true" />
+        </button>
 
-          <button type="button" className="btn btn-full" onClick={onAddSource}>
-            <Plus size={14} />
-            Добавить источник
-          </button>
-        </div>
-
-        <p className="insp-tip">
-          Нажмите на карточку исполнителя, уровня, оркестратора, источника или правил, чтобы настроить её.
-        </p>
+        <SourceLimits
+          sources={scheme.sources || []}
+          status={status?.sources}
+          nowMs={nowMs}
+          onSelect={onSelect}
+          onAddSource={onAddSource}
+          hoveredSourceId={hoveredSourceId}
+          onHoverSource={onHoverSource}
+          showAll={showAllSources}
+          onToggle={onToggleSources}
+        />
       </div>
     </div>
   );
@@ -360,7 +389,7 @@ function ExecutorInspector({
   return (
     <div className="insp-body">
       <div className="panel-head">
-        <AgentGlyph agentId={executor.agent} size={14} />
+        <AgentGlyph agentId={executor.agent} size={20} />
         <h2>{agentLabel(executor.agent, catalog)}</h2>
         <span className="insp-id">{executor.id}</span>
         <button type="button" className="icon-btn" onClick={onClose} aria-label="Закрыть инспектор">
@@ -569,6 +598,7 @@ function LevelInspector({
   onClose,
   onSelect,
   onMutate,
+  onAddExecutor,
   onMoveLevel,
   onDeleteLevel,
 }) {
@@ -579,7 +609,6 @@ function LevelInspector({
   return (
     <div className="insp-body">
       <div className="panel-head">
-        <span className="level-num">{index + 1}</span>
         <h2>Уровень {index + 1}</h2>
         <button type="button" className="icon-btn" onClick={onClose} aria-label="Закрыть инспектор">
           <X size={15} />
@@ -661,6 +690,9 @@ function LevelInspector({
           </div>
         )}
 
+        <button type="button" className="btn btn-full" onClick={(event) => onAddExecutor(level.id, event.currentTarget)}>
+          <Plus size={16} /> Добавить исполнителя
+        </button>
         {execs.length === 0 && (
           <p className="insp-tip">Уровень пуст. Перетащите сюда агента из библиотеки или исполнителя с другого уровня.</p>
         )}
@@ -707,7 +739,7 @@ function OrchestratorInspector({ orchestrator, sources, catalog, onClose, onMuta
   return (
     <div className="insp-body">
       <div className="panel-head">
-        <AgentGlyph agentId={orchestrator.agent} size={14} className="is-orch" />
+        <AgentGlyph agentId={orchestrator.agent} size={21} />
         <h2>{agentLabel(orchestrator.agent, catalog)}</h2>
         <button type="button" className="icon-btn" onClick={onClose} aria-label="Закрыть инспектор">
           <X size={15} />
@@ -919,6 +951,16 @@ function OrchestratorInspector({ orchestrator, sources, catalog, onClose, onMuta
   );
 }
 
+const sourcePercent = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
+
+function formatWindowUsage(window) {
+  if (window.unlimited) return 'Без лимита';
+  const percent = quotaPercent(window);
+  if (percent === null) return 'Нет данных';
+  const display = percent === 100 || window.usedPercent >= 100 ? percent : Math.min(window.usedPercent, 99.99);
+  return `${sourcePercent.format(display)}%`;
+}
+
 function SourceInspector({ source, sourceStatus, scheme, onClose, onMutate, onDelete, nowMs }) {
   const mainLock = getMainLockState(source, sourceStatus);
   const isOff = Boolean(source.off);
@@ -1094,12 +1136,12 @@ function SourceInspector({ source, sourceStatus, scheme, onClose, onMutate, onDe
                   <strong>{sourceStatus.model}</strong>
                 </div>
               )}
-              {(sourceStatus.windows || []).map((w, i) => (
+              {usage.windows.map((w, i) => (
                 <div className="insp-stat-line" key={`${w.name}-${w.group || ''}-${i}`}>
                   <span>Окно {windowLabel(w.name, w.group)}</span>
                   <strong>
-                    {Math.round(w.usedPercent ?? 0)}%
-                    {w.resetsAt ? ` · ${formatCountdown(w.resetsAt, nowMs)}` : ''}
+                    {formatWindowUsage(w)}
+                    {w.resetsAt && !w.unlimited ? ` · ${formatCountdown(w.resetsAt, nowMs)}` : ''}
                   </strong>
                 </div>
               ))}

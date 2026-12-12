@@ -116,73 +116,37 @@ export function shortFolderName(cwd) {
   return parts[parts.length - 1] || cwd;
 }
 
-/**
- * Returns tightest usage window and severity tone for a source.
- * tone: 'ok' (<80%) | 'warn' (>=80%) | 'danger' (exhausted or 100%) | 'unknown'
- */
-export function getSourceUsage(source, sourceStatus, nowMs = Date.now()) {
-  if (!sourceStatus || sourceStatus.ok === false) {
-    return {
-      tone: 'unknown',
-      percent: null,
-      tightest: null,
-      exhausted: false,
-      exhaustedUntil: null,
-      summary: source?.kind === 'local' ? 'нет связи' : 'нет данных',
-    };
-  }
-
-  const exhaustedUntil = sourceStatus.exhaustedUntil ? new Date(sourceStatus.exhaustedUntil).getTime() : null;
-  const exhausted = Boolean(exhaustedUntil && exhaustedUntil > nowMs);
-
-  const windows = Array.isArray(sourceStatus.windows) ? sourceStatus.windows : [];
-  let tightest = null;
-  for (const w of windows) {
-    if (typeof w?.usedPercent !== 'number') continue;
-    if (!tightest || w.usedPercent > tightest.usedPercent) tightest = w;
-  }
-
-  if (source?.kind === 'local') {
-    const model = sourceStatus.model || sourceStatus.family || 'готов';
-    return {
-      tone: 'ok',
-      percent: null,
-      tightest: null,
-      exhausted: false,
-      exhaustedUntil: null,
-      summary: model,
-    };
-  }
-
-  const pct = tightest ? Math.max(0, Math.min(100, Math.round(tightest.usedPercent))) : null;
-  let tone = 'unknown';
-  if (exhausted || (pct !== null && pct >= 100)) tone = 'danger';
-  else if (pct !== null && pct >= 80) tone = 'warn';
-  else if (pct !== null) tone = 'ok';
-
-  let summary = 'нет данных';
-  if (exhausted) {
-    summary = `исчерпан · ${formatResetLabel(exhaustedUntil, nowMs)}`;
-  } else if (tightest) {
-    const wName = windowLabel(tightest.name);
-    const reset = formatResetLabel(tightest.resetsAt, nowMs);
-    summary = reset ? `${wName} ${pct}% · ${reset}` : `${wName} ${pct}%`;
-  } else if (sourceStatus.plan) {
-    summary = sourceStatus.plan;
-  }
-
-  return { tone, percent: pct, tightest, exhausted, exhaustedUntil, summary };
+export function currentWindows(status, nowMs) {
+  if (status?.ok === false || !Array.isArray(status?.windows)) return [];
+  return status.windows.filter((w) =>
+    w && (w.unlimited || !w.resetsAt || !(new Date(w.resetsAt).getTime() <= nowMs))
+  );
 }
 
-export function usageToneColor(tone) {
-  switch (tone) {
-    case 'ok':
-      return 'var(--ok)';
-    case 'warn':
-      return 'var(--warn)';
-    case 'danger':
-      return 'var(--danger)';
-    default:
-      return 'var(--line-strong)';
+// A provider can report a rounded 100% while one request is still available.
+export function quotaPercent(w) {
+  if (w.unlimited) return null;
+  if (w.remaining === 0 && w.entitlement > 0) return 100;
+  if (!Number.isFinite(w.usedPercent) || w.usedPercent < 0) return null;
+  if (w.usedPercent >= 100 && !(w.remaining > 0)) return 100;
+  if (w.hasQuota === false) return null;
+  return Math.min(99, Math.round(w.usedPercent));
+}
+
+export function getSourceUsage(source, sourceStatus, nowMs = Date.now()) {
+  const until = sourceStatus?.exhaustedUntil;
+  const exhaustedUntil = until && new Date(until).getTime() > nowMs ? new Date(until).getTime() : null;
+  const windows = source?.kind === 'local' ? [] : currentWindows(sourceStatus, nowMs);
+  let tightest = null;
+  let percent = null;
+  for (const w of windows) {
+    const pct = quotaPercent(w);
+    if (pct !== null && (percent === null || pct > percent)) {
+      tightest = w;
+      percent = pct;
+    }
   }
+  const tone = exhaustedUntil || percent === 100 ? 'danger'
+    : percent === null ? 'unknown' : percent >= 80 ? 'warn' : 'ok';
+  return { tone, percent, tightest, exhausted: Boolean(exhaustedUntil), exhaustedUntil, windows };
 }

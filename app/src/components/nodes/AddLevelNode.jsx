@@ -4,7 +4,7 @@ import { useCanvasActions } from '../CanvasContext.js';
 
 export function AddLevelNode({ id, data }) {
   const actions = useCanvasActions();
-  const { isDropHot } = data;
+  const isDropHot = data.isDropHot || data.dragTarget;
 
   const handleDragOver = (e) => {
     if (!actions?.canAcceptLibraryDrag(e, { targetType: 'add-level' })) return;
@@ -27,7 +27,7 @@ export function AddLevelNode({ id, data }) {
   return (
     <button
       type="button"
-      className={`add-level-frame nodrag ${isDropHot ? 'is-drop-hot' : ''}`}
+      className={`add-level-frame nodrag nopan ${isDropHot ? 'is-drop-hot' : ''}`}
       data-testid="add-level"
       onDragOver={handleDragOver}
       onDragLeave={handleDragLeave}
@@ -37,9 +37,7 @@ export function AddLevelNode({ id, data }) {
         actions?.onAddEmptyLevel();
       }}
     >
-      <Plus size={15} strokeWidth={2} />
-      <span>Уровень</span>
-      <span className="add-level-hint">перетащите исполнителя или агента</span>
+      <span><Plus size={18} /> Добавить уровень</span>
     </button>
   );
 }

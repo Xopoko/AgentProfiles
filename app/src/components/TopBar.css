@@ -1,0 +1,117 @@
+.titlebar {
+  --titlebar-start: max(20px, env(titlebar-area-x, 0px));
+  --titlebar-end: max(0px, calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)));
+  --titlebar-mark: color-mix(in srgb, var(--accent) 56%, var(--text));
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  height: var(--titlebar-h, 64px);
+  flex: none;
+  padding-inline: var(--titlebar-start) calc(var(--titlebar-end) + 20px);
+  background: var(--titlebar-bg, var(--surface));
+  border-bottom: 1px solid var(--line);
+  -webkit-app-region: drag;
+}
+
+.app-shell[data-platform="darwin"] .titlebar {
+  --titlebar-start: max(78px, env(titlebar-area-x, 0px));
+}
+
+.titlebar button, .titlebar nav { -webkit-app-region: no-drag; }
+
+.topbar-brand {
+  display: flex;
+  align-items: center;
+  gap: 13px;
+  flex: 0 0 calc(var(--library-width, clamp(236px, 15.8333vw, 304px)) - var(--titlebar-start) + 14px);
+  font-size: 21px;
+  font-weight: 660;
+  letter-spacing: -.5px;
+  user-select: none;
+}
+.topbar-brand svg { color: var(--accent); }
+
+.topbar-tabs {
+  display: flex;
+  align-items: stretch;
+  align-self: stretch;
+  gap: 14px;
+}
+.topbar-tabs button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 11px;
+  position: relative;
+  padding-inline: 14px;
+  min-width: 118px;
+  background: none;
+  border: 0;
+  white-space: nowrap;
+  color: var(--text-2);
+  font-size: 16px;
+  font-weight: 500;
+}
+.topbar-tabs button > svg { color: var(--text-3); }
+.topbar-tabs button:hover { color: var(--text); background: var(--lane); }
+.topbar-tabs button[aria-selected="true"] { color: var(--text); font-weight: 620; }
+.topbar-tabs button[aria-selected="true"] > svg { color: var(--accent); }
+.topbar-tabs button[aria-selected="true"]::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 3px;
+  border-radius: 2px 2px 0 0;
+  background: var(--accent);
+}
+.topbar-tabs button:focus-visible { outline-offset: -4px; }
+
+.topbar-controls, .topbar-history, .topbar-save { display: flex; align-items: center; }
+.topbar-controls { margin-inline-start: auto; gap: 14px; padding-inline-start: 18px; }
+.topbar-history { position: relative; gap: 4px; padding-inline-start: 14px; }
+.topbar-history::before {
+  content: '';
+  position: absolute;
+  inset: 9px auto 9px 0;
+  width: 1px;
+  background: var(--line-strong);
+}
+.topbar-controls .icon-btn { width: 40px; height: 40px; }
+
+.topbar-save {
+  gap: 9px;
+  color: var(--text-2);
+  font-size: 14px;
+  white-space: nowrap;
+}
+.topbar-save.is-saved svg { color: var(--ok); }
+.topbar-save > i {
+  display: block;
+  height: 7px;
+  width: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+.topbar-save.is-saving > i { background: var(--accent); }
+.topbar-save.is-error { color: var(--danger); }
+.topbar-save.is-error > i { background: var(--danger); }
+
+@media (max-width: 1200px) {
+  .topbar-tabs { gap: 4px; }
+  .topbar-tabs button { min-width: auto; gap: 7px; padding-inline: 11px; }
+  .topbar-controls { gap: 5px; padding-inline-start: 8px; }
+  .topbar-history { gap: 0; padding-inline-start: 5px; }
+  .topbar-controls .icon-btn { width: 34px; }
+}
+
+@media (max-width: 1140px) {
+  .topbar-brand { flex-basis: auto; margin-inline-end: 16px; }
+  .topbar-save:not(.is-error) > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+
+@media (max-width: 800px) {
+  .topbar-brand > span, .topbar-tabs button > svg { display: none; }
+  .topbar-brand { margin-inline-end: 8px; }
+  .topbar-tabs button { font-size: 14px; }
+}

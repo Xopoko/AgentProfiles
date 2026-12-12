@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { PanelRightOpen } from 'lucide-react';
 import { ReactFlowProvider } from '@xyflow/react';
 import { LibraryPanel } from './LibraryPanel.jsx';
 import { SchemeCanvas } from './SchemeCanvas.jsx';
@@ -23,7 +24,10 @@ export function SchemeView({
   status,
   problems,
   selected,
-  focusNodeId,
+  inspectorCollapsed,
+  libCollapsed,
+  onToggleLibrary,
+  onToggleInspector,
   onSelect,
   onClearSelection,
   onMutate,
@@ -35,7 +39,7 @@ export function SchemeView({
   updatingAgents,
   onUpdateAgent,
 }) {
-  const [libCollapsed, setLibCollapsed] = useState(false);
+  const [hoveredSourceId, setHoveredSourceId] = useState(null);
   const [pickerPopover, setPickerPopover] = useState(null);
   const [dropDraft, setDropDraft] = useState(null);
   const [dropHover, setDropHover] = useState(null);
@@ -79,7 +83,7 @@ export function SchemeView({
         return;
       }
 
-      if (e.key === ' ' && selected) {
+      if (e.key === ' ' && selected && !e.target?.closest?.('button:not(.exec-title, .orch-title)')) {
         if (selected.type === 'executor') {
           e.preventDefault();
           handleToggleExecutor(selected.id);
@@ -381,7 +385,7 @@ export function SchemeView({
         return payload.type === 'agent';
       }
       if (target.targetType === 'executor') {
-        return payload.type === 'model' || payload.type === 'source';
+        return payload.type === 'agent' || payload.type === 'model' || payload.type === 'source';
       }
       if (target.targetType === 'orchestrator') {
         return payload.type === 'model';
@@ -418,10 +422,10 @@ export function SchemeView({
       activeLibDragRef.current = null;
       if (!payload) return;
 
-      if (payload.type === 'agent' && (target.targetType === 'level' || target.targetType === 'add-level')) {
+      if (payload.type === 'agent' && (target.level || target.levelId || target.targetType === 'add-level')) {
         setDropDraft({
           agentId: payload.id,
-          targetLevelId: target.targetType === 'add-level' ? '__new__' : target.level.id,
+          targetLevelId: target.targetType === 'add-level' ? '__new__' : target.levelId || target.level.id,
           clientX: target.clientX || window.innerWidth / 2,
           clientY: target.clientY || window.innerHeight / 2,
         });
@@ -539,6 +543,11 @@ export function SchemeView({
       onToggleOrchestratorModel: handleToggleOrchestratorModel,
       onReorderOrchestratorModel: handleReorderOrchestratorModel,
       onAddEmptyLevel: handleAddEmptyLevel,
+      onAddExecutor: (levelId, button) => {
+        const { left, top } = button.getBoundingClientRect();
+        setPickerPopover(null);
+        setDropDraft({ targetLevelId: levelId, clientX: left, clientY: top });
+      },
       onOpenModelPicker: (executor, el) => {
         setDropDraft(null);
         setPickerPopover({ kind: 'model', executor, anchorRect: el.getBoundingClientRect() });
@@ -602,10 +611,10 @@ export function SchemeView({
   );
 
   return (
-    <div className={`scheme-layout ${libCollapsed ? 'lib-collapsed' : ''}`}>
+    <div className={`scheme-layout ${libCollapsed ? 'lib-collapsed' : ''} ${inspectorCollapsed ? 'inspector-collapsed' : ''}`}>
       <LibraryPanel
         collapsed={libCollapsed}
-        onToggleCollapse={() => setLibCollapsed((v) => !v)}
+        onToggleCollapse={onToggleLibrary}
         catalog={catalog}
         schemeSources={scheme?.sources || []}
         status={status}
@@ -625,7 +634,7 @@ export function SchemeView({
       <div className="canvas-column">
         {schemeSource === 'seed' && (
           <div className="seed-banner" role="note" data-testid="seed-banner">
-            Схема собрана из нынешних настроек; первая правка сохранит её
+            Первая правка сохранит схему, собранную из текущих настроек.
           </div>
         )}
 
@@ -638,7 +647,8 @@ export function SchemeView({
               selected={selected}
               dropHover={dropHover}
               problems={problems}
-              focusNodeId={focusNodeId}
+              hoveredSourceId={hoveredSourceId}
+              onHoverSource={setHoveredSourceId}
               onClearSelection={onClearSelection}
               onMoveExecutor={handleMoveExecutor}
               onMoveExecutorToNewLevel={handleMoveExecutorToNewLevel}
@@ -649,23 +659,36 @@ export function SchemeView({
         </CanvasActionsContext.Provider>
       </div>
 
-      <InspectorPanel
-        scheme={scheme}
-        selected={selected}
-        catalog={catalog}
-        status={status}
-        problems={problems}
-        onClearSelection={onClearSelection}
-        onSelect={onSelect}
-        onMutate={onMutate}
-        onDuplicateExecutor={handleDuplicateExecutor}
-        onDeleteExecutor={handleDeleteExecutor}
-        onDeleteLevel={handleDeleteLevel}
-        onMoveLevel={handleReorderLevel}
-        onAddSource={handleAddSource}
-        onDeleteSource={handleDeleteSource}
-        nowMs={nowMs}
-      />
+      {inspectorCollapsed ? (
+        <aside className="inspector is-collapsed">
+          <button type="button" className="icon-btn" onClick={onToggleInspector}
+            aria-label="Развернуть настройки" title="Развернуть настройки">
+            <PanelRightOpen size={19} />
+          </button>
+        </aside>
+      ) : (
+        <InspectorPanel
+          onCollapse={onToggleInspector}
+          hoveredSourceId={hoveredSourceId}
+          onHoverSource={setHoveredSourceId}
+          scheme={scheme}
+          selected={selected}
+          catalog={catalog}
+          status={status}
+          problems={problems}
+          onClearSelection={onClearSelection}
+          onSelect={onSelect}
+          onMutate={onMutate}
+          onDuplicateExecutor={handleDuplicateExecutor}
+          onDeleteExecutor={handleDeleteExecutor}
+          onDeleteLevel={handleDeleteLevel}
+          onMoveLevel={handleReorderLevel}
+          onAddSource={handleAddSource}
+          onAddExecutor={canvasActions.onAddExecutor}
+          onDeleteSource={handleDeleteSource}
+          nowMs={nowMs}
+        />
+      )}
 
       {pickerPopover && (
         <PickerPopover

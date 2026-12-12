@@ -1,21 +1,51 @@
 import React from 'react';
-import { Terminal, Sparkles, Compass, Bot, Code2, Cpu } from 'lucide-react';
-import { agentDotColor } from '../../domain/catalog.js';
+import { Box, Cpu, CreditCard, KeyRound, Server } from 'lucide-react';
+import antigravity from '@lobehub/icons-static-svg/icons/antigravity-color.svg?url';
+import claude from '@lobehub/icons-static-svg/icons/claude.svg?url';
+import copilot from '@lobehub/icons-static-svg/icons/githubcopilot.svg?url';
+import gemini from '@lobehub/icons-static-svg/icons/gemini-color.svg?url';
+import openai from '@lobehub/icons-static-svg/icons/openai.svg?url';
+import opencode from '@lobehub/icons-static-svg/icons/opencode.svg?url';
+import qwen from '@lobehub/icons-static-svg/icons/qwen.svg?url';
+import './AgentGlyph.css';
 
-const ICONS = {
-  codex: Terminal,
-  'claude-code': Sparkles,
-  antigravity: Compass,
-  copilot: Bot,
-  opencode: Code2,
+const AGENT_MARKS = {
+  codex: { asset: openai },
+  'claude-code': { asset: claude, color: 'var(--glyph-claude)' },
+  antigravity: { asset: antigravity, multicolor: true },
+  copilot: { asset: copilot, color: 'var(--glyph-copilot)' },
+  opencode: { asset: opencode },
+  qwen: { asset: qwen, color: 'var(--glyph-qwen)' },
+};
+
+const VENDOR_MARKS = {
+  openai: AGENT_MARKS.codex,
+  anthropic: AGENT_MARKS['claude-code'],
+  google: { asset: gemini, multicolor: true },
+  github: AGENT_MARKS.copilot,
 };
 
 export function AgentGlyph({ agentId, size = 15, className = '' }) {
-  const Icon = ICONS[agentId] || Cpu;
+  return <Glyph mark={AGENT_MARKS[agentId]} Icon={Cpu} size={size} className={className} />;
+}
+
+export function VendorGlyph({ vendor, size = 18 }) {
+  return <Glyph mark={VENDOR_MARKS[vendor]} Icon={vendor === 'local' ? Server : Box} size={size} />;
+}
+
+export function SourceGlyph({ source, size = 18 }) {
+  const Icon = source.kind === 'local' ? Server : source.kind === 'api' ? KeyRound : CreditCard;
+  return <Glyph mark={VENDOR_MARKS[source.vendor]} Icon={Icon} size={size} />;
+}
+
+function Glyph({ mark, Icon, size, className = '' }) {
+  const style = { '--glyph-size': `${size}px` };
+  if (mark?.color) style.color = mark.color;
+  if (mark && !mark.multicolor) style.maskImage = `url("${mark.asset}")`;
+
   return (
-    <span className={`agent-glyph ${className}`} aria-hidden="true">
-      <Icon size={size} strokeWidth={1.75} />
-      <span className="agent-dot" style={{ backgroundColor: agentDotColor(agentId) }} />
+    <span className={`agent-glyph${mark && !mark.multicolor ? ' is-mask' : ''} ${className}`} style={style} aria-hidden="true">
+      {mark?.multicolor ? <img src={mark.asset} alt="" draggable={false} /> : !mark && <Icon size={size} strokeWidth={1.75} />}
     </span>
   );
 }

@@ -1,160 +1,107 @@
 import React from 'react';
-import { Handle, Position } from '@xyflow/react';
-import { ChevronDown, AlertCircle } from 'lucide-react';
+import { AlertCircle, ChevronDown, Eye, PencilLine, Unplug } from 'lucide-react';
 import { AgentGlyph } from './AgentGlyph.jsx';
 import { useCanvasActions } from '../CanvasContext.js';
-import { executorDisplayTitle, modelLabel, modelEfforts, TASK_SCOPES } from '../../domain/catalog.js';
-import { getSourceUsage, runningBadgeText } from '../../domain/format.js';
+import { agentLabel, executorDisplayTitle, modelLabel, modelEfforts, TASK_SCOPES } from '../../domain/catalog.js';
+import { runningBadgeText } from '../../domain/format.js';
+import { executorStatus } from '../../domain/executorStatus.js';
 
 export function ExecutorNode({ id, data }) {
   const actions = useCanvasActions();
   const {
-    executor,
-    source,
-    sourceStatus,
-    catalog,
-    runningCount,
-    subagentsEnabled,
-    isSelected,
-    isDragging,
-    isDropHot,
-    isDropInvalid,
-    problems,
-    nowMs,
+    executor, source, sourceStatus, catalog, runningCount, subagentsEnabled, gateway,
+    isSelected, isDragging, isDropHot, isDropInvalid, problems, nowMs, primary, isLinked,
   } = data;
-
-  const isOff = Boolean(executor.off);
-  const sourceOff = Boolean(source?.off);
-  const effectiveOff = isOff || sourceOff || !subagentsEnabled;
-  const usage = getSourceUsage(source, sourceStatus, nowMs);
+  const status = executorStatus(executor, source, sourceStatus, nowMs, { subagentsEnabled, gateway });
   const title = executorDisplayTitle(executor, source, catalog);
+  const agent = agentLabel(executor.agent, catalog);
   const efforts = modelEfforts(executor.model, executor.agent, catalog);
-  const showEffort = Boolean(executor.effort) || efforts.length > 0;
-  const taskBadge = executor.tasks && executor.tasks !== 'all'
-    ? TASK_SCOPES.find((t) => t.id === executor.tasks)?.badge || executor.tasks
-    : '';
-  const hasProblems = problems && problems.length > 0;
-
-  const handleDragOver = (e) => {
-    if (!actions?.canAcceptLibraryDrag(e, { targetType: 'executor', executor, source })) return;
-    e.preventDefault();
-    e.stopPropagation();
-    actions.onLibraryDragHover(id, e, { targetType: 'executor', executor, source });
-  };
-
-  const handleDragLeave = (e) => {
-    e.stopPropagation();
-    actions?.onLibraryDragLeave(id);
-  };
-
-  const handleDrop = (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    actions?.onLibraryDrop(e, { targetType: 'executor', executor, source, nodeId: id });
+  const task = TASK_SCOPES.find((t) => t.id === executor.tasks && t.id !== 'all');
+  const target = { targetType: 'executor', executor, source, levelId: data.levelId };
+  const select = () => actions.onSelect({ type: 'executor', id: executor.id });
+  const openSource = (event) => {
+    event.stopPropagation();
+    if (source) actions.onSelect({ type: 'source', id: source.id });
+    else select();
   };
 
   return (
     <div
       className={[
-        'rf-card exec-card',
-        isOff && 'is-off',
-        !isOff && effectiveOff && 'is-muted',
-        isSelected && 'is-selected',
-        isDragging && 'is-dragging',
-        isDropHot && 'is-drop-hot',
-        isDropInvalid && 'is-drop-invalid',
-        hasProblems && 'has-problem',
-      ]
-        .filter(Boolean)
-        .join(' ')}
+        'rf-card exec-card', primary && 'primary', executor.off && 'is-off',
+        !executor.off && status.kind === 'disabled' && 'is-muted',
+        isSelected && 'is-selected', isLinked && 'is-linked', isDragging && 'is-dragging',
+        isDropHot && 'is-drop-hot', isDropInvalid && 'is-drop-invalid', problems.length > 0 && 'has-problem',
+      ].filter(Boolean).join(' ')}
       data-testid={`executor-${executor.id}`}
       data-executor-id={executor.id}
-      data-off={isOff ? 'true' : 'false'}
-      onDragOver={handleDragOver}
-      onDragLeave={handleDragLeave}
-      onDrop={handleDrop}
-      onClick={(e) => {
-        e.stopPropagation();
-        actions?.onSelect({ type: 'executor', id: executor.id });
+      data-off={executor.off ? 'true' : 'false'}
+      data-status={status.kind}
+      onDragOver={(event) => {
+        if (!actions.canAcceptLibraryDrag(event, target)) return;
+        event.preventDefault();
+        actions.onLibraryDragHover(id, event, target);
       }}
+      onDragLeave={() => actions.onLibraryDragLeave(id)}
+      onDrop={(event) => {
+        event.preventDefault();
+        actions.onLibraryDrop(event, { ...target, nodeId: id, clientX: event.clientX, clientY: event.clientY });
+      }}
+      onClick={select}
     >
-      <Handle type="source" position={Position.Right} id="right" className="rf-handle-hidden" />
-
       <div className="exec-head">
-        <AgentGlyph agentId={executor.agent} size={14} />
+        <AgentGlyph agentId={executor.agent} size={26} />
         <div className="exec-title-wrap" title={title}>
-          <span className="exec-title">{title}</span>
+          <button type="button" className="exec-title" aria-label={title} onClick={(event) => {
+            event.stopPropagation();
+            select();
+          }}>{agent}</button>
+          {title !== agent && (
+            <button type="button" className="exec-source nodrag nopan" onClick={openSource}
+              title="Открыть источник">{source?.name || executor.source}</button>
+          )}
         </div>
-        <button
-          type="button"
-          className="switch sm nodrag nopan"
-          role="switch"
-          aria-checked={!isOff}
+        {runningCount > 0 && <span className="running-badge">{runningBadgeText(runningCount)}</span>}
+        {problems.length > 0 && (
+          <span className="problem-mark" title={problems.join('\n')}><AlertCircle size={16} /></span>
+        )}
+        <button type="button" className="switch nodrag nopan" role="switch" aria-checked={!executor.off}
           aria-label={`${title}: вкл/выкл`}
-          onClick={(e) => {
-            e.stopPropagation();
-            actions?.onToggleExecutor(executor.id);
-          }}
-        />
+          onClick={(event) => {
+            event.stopPropagation();
+            actions.onToggleExecutor(executor.id);
+          }} />
       </div>
-
       <div className="exec-chips">
-        <button
-          type="button"
-          className="chip"
-          title={`Модель по умолчанию: ${executor.model}`}
-          onClick={(e) => {
-            e.stopPropagation();
-            actions?.onOpenModelPicker(executor, e.currentTarget);
-          }}
-        >
+        <button type="button" className="chip nodrag nopan" title={`Модель по умолчанию: ${executor.model}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            actions.onOpenModelPicker(executor, event.currentTarget);
+          }}>
           <span>{modelLabel(executor.model, catalog)}</span>
-          <ChevronDown size={11} className="caret" />
+          <ChevronDown size={14} />
         </button>
-
-        {showEffort && (
-          <button
-            type="button"
-            className="chip chip-subtle"
-            title="Effort по умолчанию"
-            onClick={(e) => {
-              e.stopPropagation();
-              actions?.onOpenEffortPicker(executor, e.currentTarget);
-            }}
-          >
-            <span>{executor.effort || 'умолч.'}</span>
-            <ChevronDown size={11} className="caret" />
+        {(executor.effort || efforts.length > 0) && (
+          <button type="button" className="chip effort nodrag nopan" title="Уровень рассуждения по умолчанию"
+            onClick={(event) => {
+              event.stopPropagation();
+              actions.onOpenEffortPicker(executor, event.currentTarget);
+            }}>
+            <span>{executor.effort || 'Авто'}</span><ChevronDown size={14} />
           </button>
         )}
-
-        {taskBadge && <span className="task-badge">{taskBadge}</span>}
-      </div>
-
-      <div className="exec-foot">
-        {usage.percent !== null ? (
-          <div className="mini-meter" aria-hidden="true">
-            <span
-              className={`mini-meter-fill tone-${usage.tone}`}
-              style={{ width: `${Math.max(2, usage.percent)}%` }}
-            />
-          </div>
-        ) : (
-          <span className={`foot-dot tone-${usage.tone}`} aria-hidden="true" />
-        )}
-        <span className={`exec-foot-text tone-${usage.tone}`} title={usage.summary}>
-          {usage.summary}
-        </span>
-        {runningCount > 0 && (
-          <span className="running-badge" title="Запущено сейчас">
-            <span className="pulse-dot" aria-hidden="true" />
-            {runningBadgeText(runningCount)}
+        {task && (
+          <span className="task-badge" title={task.label} aria-label={task.label}>
+            {task.id === 'writers' ? <PencilLine size={15} /> : <Eye size={16} />}
+            <span>{task.id === 'writers' ? 'Для правок' : task.label}</span>
           </span>
         )}
-        {hasProblems && (
-          <span className="problem-mark" title={problems.join('\n')}>
-            <AlertCircle size={13} />
-          </span>
-        )}
+        <button type="button" className={`exec-status nodrag nopan tone-${status.tone}`}
+          title={status.title} onClick={openSource}>
+          {status.kind === 'exhausted' ? <AlertCircle size={16} />
+            : status.kind === 'offline' ? <Unplug size={16} /> : <span className="status-dot" />}
+          {status.label}
+        </button>
       </div>
     </div>
   );

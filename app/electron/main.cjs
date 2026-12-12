@@ -17,10 +17,10 @@ const uiFile = path.join(root, 'dist', 'index.html');
 const uiUrl = devUrl || pathToFileURL(uiFile).href;
 const STATUS_POLL_MS = 15000;
 
-// Keep in sync with --bg in src/styles.css: window controls sit on the title bar.
+// Keep in sync with --titlebar-bg and --titlebar-h in src/styles.css: window controls sit on the title bar.
 const CHROME = {
-  light: { color: '#f4f3f1', symbolColor: '#1d1d1f' },
-  dark: { color: '#19191b', symbolColor: '#f2f2f3' },
+  light: { color: '#f6f7fb', symbolColor: '#1d1d1f' },
+  dark: { color: '#18191f', symbolColor: '#f2f2f3' },
 };
 
 let win = null;
@@ -234,7 +234,7 @@ function createWindow() {
     icon: path.join(root, 'assets', 'icon.ico'),
     backgroundColor: chrome().color,
     titleBarStyle: 'hidden',
-    titleBarOverlay: { ...chrome(), height: 44 },
+    titleBarOverlay: { ...chrome(), height: 64 },
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -275,7 +275,7 @@ function createWindow() {
     if (!win || win.isDestroyed()) return;
     win.setBackgroundColor(chrome().color);
     if (process.platform !== 'darwin') {
-      win.setTitleBarOverlay({ ...chrome(), height: 44 });
+      win.setTitleBarOverlay({ ...chrome(), height: 64 });
     }
   });
 

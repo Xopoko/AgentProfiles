@@ -1,8 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
   Search,
   PanelLeftClose,
   PanelLeftOpen,
+  ChevronDown,
+  ChevronRight,
   CreditCard,
   KeyRound,
   Server,
@@ -11,15 +13,17 @@ import {
   ArrowUpCircle,
   Loader2,
 } from 'lucide-react';
-import { AgentGlyph } from './nodes/AgentGlyph.jsx';
+import { AgentGlyph, VendorGlyph } from './nodes/AgentGlyph.jsx';
 import { VENDOR_GROUPS, inferModelVendor, modelLabel } from '../domain/catalog.js';
 import { shortVersion } from '../domain/format.js';
+import './LibraryPanel.css';
 
 const SOURCE_ICON = {
   subscription: CreditCard,
   api: KeyRound,
   local: Server,
 };
+const MODEL_PREVIEW_COUNT = 4;
 
 export function LibraryPanel({
   collapsed,
@@ -35,7 +39,35 @@ export function LibraryPanel({
   onUpdateAgent,
 }) {
   const [query, setQuery] = useState('');
+  const [agentsExpanded, setAgentsExpanded] = useState(true);
+  const [modelsExpanded, setModelsExpanded] = useState(true);
+  const agentsId = useId();
+  const modelsId = useId();
+  const searchRef = useRef(null);
+  const focusSearchWhenOpen = useRef(false);
   const q = query.trim().toLowerCase();
+
+  useEffect(() => {
+    if (!collapsed && focusSearchWhenOpen.current) {
+      focusSearchWhenOpen.current = false;
+      searchRef.current?.focus();
+    }
+
+    const handleSearchKey = (event) => {
+      if (event.key !== '/' || event.defaultPrevented || event.isComposing) return;
+      if (event.ctrlKey || event.metaKey || event.altKey) return;
+      if (event.target?.closest?.('input, textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
+      event.preventDefault();
+      if (collapsed) {
+        focusSearchWhenOpen.current = true;
+        onToggleCollapse();
+      } else {
+        searchRef.current?.focus();
+      }
+    };
+    window.addEventListener('keydown', handleSearchKey);
+    return () => window.removeEventListener('keydown', handleSearchKey);
+  }, [collapsed, onToggleCollapse]);
 
   const agents = useMemo(() => {
     const list = catalog?.agents || [];
@@ -92,7 +124,7 @@ export function LibraryPanel({
           title="Развернуть библиотеку"
           aria-label="Развернуть библиотеку"
         >
-          <PanelLeftOpen size={16} />
+          <PanelLeftOpen size={19} />
         </button>
       </aside>
     );
@@ -109,113 +141,113 @@ export function LibraryPanel({
           title="Свернуть библиотеку"
           aria-label="Свернуть библиотеку"
         >
-          <PanelLeftClose size={15} />
+          <PanelLeftClose size={19} />
         </button>
       </div>
 
       <div className="lib-search-wrap">
-        <div className="search-box">
-          <Search size={14} className="search-icon" aria-hidden="true" />
+        <div className="lib-search">
+          <Search size={18} aria-hidden="true" />
           <input
-            type="text"
+            ref={searchRef}
+            type="search"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Поиск…"
+            onChange={(e) => {
+              setQuery(e.target.value);
+              if (e.target.value.trim()) {
+                setAgentsExpanded(true);
+                setModelsExpanded(true);
+              }
+            }}
+            onKeyDown={(e) => { if (e.key === 'Escape' && query) setQuery(''); }}
+            placeholder="Поиск"
             aria-label="Поиск в библиотеке"
+            aria-keyshortcuts="/"
           />
-          {query && (
+          {query ? (
             <button
               type="button"
-              className="search-clear"
-              onClick={() => setQuery('')}
+              className="lib-search-clear"
+              onClick={() => { setQuery(''); searchRef.current?.focus(); }}
               aria-label="Очистить поиск"
             >
-              <X size={12} />
+              <X size={14} />
             </button>
+          ) : (
+            <kbd aria-hidden="true">/</kbd>
           )}
         </div>
       </div>
 
       <div className="lib-scroll">
-        {/* Агенты */}
         <section className="lib-section">
-          <div className="lib-sec-head">
-            <h3>Агенты</h3>
-            <span>{agents.length}</span>
+          <LibrarySectionToggle
+            label="Агенты"
+            count={agents.length}
+            expanded={agentsExpanded}
+            controls={agentsId}
+            onToggle={() => setAgentsExpanded((value) => !value)}
+          />
+          <div id={agentsId} hidden={!agentsExpanded}>
+            {agents.length === 0 ? (
+              <div className="lib-empty">Ничего не найдено</div>
+            ) : (
+              <ul className="lib-list">
+                {agents.map((agent) => (
+                  <li key={agent.id}>
+                    <div
+                      className={`lib-item ${!agent.installed ? 'is-dim' : ''}`}
+                      draggable
+                      data-testid={`lib-agent-${agent.id}`}
+                      title={
+                        agent.installed
+                          ? `Перетащите на уровень, чтобы добавить ${agent.name}`
+                          : `${agent.name} не установлен на этой машине`
+                      }
+                      onDragStart={(e) => beginDrag(e, { type: 'agent', id: agent.id, agent })}
+                      onDragEnd={onEndDragPayload}
+                    >
+                      <AgentGlyph agentId={agent.id} size={22} />
+                      <span className="lib-item-name">{agent.name}</span>
+                      {agent.installed && (agentUpdates?.[agent.id]?.available || updatingAgents?.has(agent.id)) ? (
+                        <UpdateButton
+                          agent={agent}
+                          update={agentUpdates?.[agent.id]}
+                          busy={updatingAgents?.has(agent.id)}
+                          onUpdate={onUpdateAgent}
+                        />
+                      ) : (
+                        <span className="lib-item-meta" title={agent.version || ''}>
+                          {agent.installed ? shortVersion(agent.version) || 'установлен' : 'не установлен'}
+                        </span>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
-          {agents.length === 0 ? (
-            <div className="lib-empty">Ничего не найдено</div>
-          ) : (
-            <ul className="lib-list">
-              {agents.map((agent) => (
-                <li key={agent.id}>
-                  <div
-                    className={`lib-item ${!agent.installed ? 'is-dim' : ''}`}
-                    draggable
-                    data-testid={`lib-agent-${agent.id}`}
-                    title={
-                      agent.installed
-                        ? `Перетащите на уровень, чтобы добавить ${agent.name}`
-                        : `${agent.name} не установлен на этой машине`
-                    }
-                    onDragStart={(e) => beginDrag(e, { type: 'agent', id: agent.id, agent })}
-                    onDragEnd={() => onEndDragPayload?.()}
-                  >
-                    <AgentGlyph agentId={agent.id} size={13} />
-                    <span className="lib-item-name">{agent.name}</span>
-                    {agent.installed && (agentUpdates?.[agent.id]?.available || updatingAgents?.has(agent.id)) ? (
-                      <UpdateButton
-                        agent={agent}
-                        update={agentUpdates?.[agent.id]}
-                        busy={updatingAgents?.has(agent.id)}
-                        onUpdate={onUpdateAgent}
-                      />
-                    ) : (
-                      <span className="lib-item-meta" title={agent.version || ''}>
-                        {agent.installed ? shortVersion(agent.version) || 'установлен' : 'не установлен'}
-                      </span>
-                    )}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
         </section>
 
-        {/* Модели */}
         <section className="lib-section">
-          <div className="lib-sec-head">
-            <h3>Модели</h3>
-            <span>{modelGroups.reduce((n, g) => n + g.items.length, 0)}</span>
+          <LibrarySectionToggle
+            label="Модели"
+            count={modelGroups.reduce((n, group) => n + group.items.length, 0)}
+            expanded={modelsExpanded}
+            controls={modelsId}
+            onToggle={() => setModelsExpanded((value) => !value)}
+          />
+          <div id={modelsId} hidden={!modelsExpanded}>
+            {modelGroups.length === 0 ? (
+              <div className="lib-empty">Ничего не найдено</div>
+            ) : (
+              <div className="lib-groups">
+                {modelGroups.map((group) => (
+                  <ModelGroup key={group.id} group={group} searching={Boolean(q)} onDragStart={beginDrag} onDragEnd={onEndDragPayload} />
+                ))}
+              </div>
+            )}
           </div>
-          {modelGroups.length === 0 ? (
-            <div className="lib-empty">Ничего не найдено</div>
-          ) : (
-            <div className="lib-groups">
-              {modelGroups.map((group) => (
-                <div className="lib-group" key={group.id}>
-                  <div className="lib-group-title">{group.label}</div>
-                  <ul className="lib-list">
-                    {group.items.map((model) => (
-                      <li key={model.id}>
-                        <div
-                          className="lib-item"
-                          draggable
-                          data-testid={`lib-model-${model.id}`}
-                          title={`Перетащите на исполнителя или оркестратор (${model.id})`}
-                          onDragStart={(e) => beginDrag(e, { type: 'model', id: model.id, model })}
-                          onDragEnd={() => onEndDragPayload?.()}
-                        >
-                          <span className="lib-item-name">{model.displayLabel}</span>
-                          <span className="lib-item-code">{model.id}</span>
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ))}
-            </div>
-          )}
         </section>
 
         {/* Источники */}
@@ -252,7 +284,7 @@ export function LibraryPanel({
                       onDragStart={(e) => beginDrag(e, { type: 'source', id: src.id, source: src })}
                       onDragEnd={() => onEndDragPayload?.()}
                     >
-                      <Icon size={13} className="lib-src-icon" aria-hidden="true" />
+                      <Icon size={20} className="lib-src-icon" aria-hidden="true" />
                       <span className="lib-item-name">{src.name}</span>
                       <span className="lib-item-meta">{meta}</span>
                     </div>
@@ -264,6 +296,70 @@ export function LibraryPanel({
         </section>
       </div>
     </aside>
+  );
+}
+
+function LibrarySectionToggle({ label, count, expanded, controls, onToggle }) {
+  const Icon = expanded ? ChevronDown : ChevronRight;
+  return (
+    <h3>
+      <button type="button" className="lib-sec-head lib-disclosure" aria-expanded={expanded} aria-controls={controls} onClick={onToggle}>
+        {label}
+        <span className="lib-count">{count}</span>
+        <Icon size={16} aria-hidden="true" />
+      </button>
+    </h3>
+  );
+}
+
+function ModelGroup({ group, searching, onDragStart, onDragEnd }) {
+  const groupId = useId();
+  const [expanded, setExpanded] = useState(group.id === 'openai' || group.id === 'anthropic');
+  const [allVisible, setAllVisible] = useState(false);
+  const visible = searching || expanded;
+  const previewOnly = !searching && !allVisible;
+  const hiddenCount = Math.max(0, group.items.length - MODEL_PREVIEW_COUNT);
+  const models = previewOnly ? group.items.slice(0, MODEL_PREVIEW_COUNT) : group.items;
+  const Icon = visible ? ChevronDown : ChevronRight;
+
+  return (
+    <div className="lib-group">
+      <button
+        type="button"
+        className="lib-group-title lib-disclosure"
+        aria-controls={groupId}
+        aria-expanded={visible}
+        disabled={searching}
+        onClick={() => setExpanded((value) => !value)}
+      >
+        <VendorGlyph vendor={group.id} />
+        {group.label}
+        <Icon size={16} aria-hidden="true" />
+      </button>
+      <ul className="lib-list lib-model-list" id={groupId} hidden={!visible}>
+        {models.map((model) => (
+          <li key={model.id}>
+            <div
+              className="lib-item"
+              draggable
+              data-testid={`lib-model-${model.id}`}
+              title={`Перетащите на исполнителя или оркестратор (${model.id})`}
+              onDragStart={(event) => onDragStart(event, { type: 'model', id: model.id, model })}
+              onDragEnd={onDragEnd}
+            >
+              <span className="lib-item-name">{model.displayLabel}</span>
+            </div>
+          </li>
+        ))}
+        {!searching && hiddenCount > 0 && (
+          <li>
+            <button type="button" className="lib-more-models" aria-expanded={allVisible} onClick={() => setAllVisible((value) => !value)}>
+              {allVisible ? 'Свернуть список' : `Ещё ${hiddenCount}`}
+            </button>
+          </li>
+        )}
+      </ul>
+    </div>
   );
 }
 

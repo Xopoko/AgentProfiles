@@ -31,7 +31,6 @@ export const AGENT_META = {
     id: 'codex',
     label: 'Codex',
     family: 'codex',
-    dotColor: 'var(--agent-codex)',
     defaultEfforts: ['low', 'medium', 'high', 'xhigh'],
     vendors: ['openai', 'openrouter'],
   },
@@ -39,7 +38,6 @@ export const AGENT_META = {
     id: 'claude-code',
     label: 'Claude Code',
     family: 'claude',
-    dotColor: 'var(--agent-claude)',
     defaultEfforts: ['low', 'medium', 'high', 'max'],
     vendors: ['anthropic', 'strata', 'ollama', 'openrouter'],
   },
@@ -47,7 +45,6 @@ export const AGENT_META = {
     id: 'antigravity',
     label: 'Antigravity',
     family: 'google',
-    dotColor: 'var(--agent-antigravity)',
     defaultEfforts: ['low', 'medium', 'high', 'xhigh'],
     vendors: ['google'],
   },
@@ -55,7 +52,6 @@ export const AGENT_META = {
     id: 'copilot',
     label: 'Copilot',
     family: 'copilot',
-    dotColor: 'var(--agent-copilot)',
     defaultEfforts: [],
     vendors: ['github', 'strata', 'ollama'],
   },
@@ -63,7 +59,6 @@ export const AGENT_META = {
     id: 'opencode',
     label: 'OpenCode',
     family: 'opencode',
-    dotColor: 'var(--agent-opencode)',
     defaultEfforts: ['low', 'medium', 'high'],
     vendors: ['openai', 'anthropic', 'google', 'github', 'strata', 'ollama', 'openrouter'],
   },
@@ -71,7 +66,6 @@ export const AGENT_META = {
     id: 'qwen',
     label: 'Qwen CLI',
     family: 'qwen',
-    dotColor: 'var(--agent-opencode)',
     defaultEfforts: [],
     vendors: ['strata', 'ollama', 'openrouter'],
   },
@@ -140,10 +134,6 @@ export function executorDisplayTitle(executor, source, catalog) {
     return aName;
   }
   return `${aName} · ${sName}`;
-}
-
-export function agentDotColor(agentId) {
-  return AGENT_META[agentId]?.dotColor || 'var(--text-3)';
 }
 
 export function inferModelVendor(modelId, catalog) {
