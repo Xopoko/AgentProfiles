@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.19.1 — 2026-12-12
+
+- Drop a Codex source's exhaustion mark once its live limits show an early reset: every window under 90% and none ending at the marked time. The first sight of a mark starts its clock and live limits are read every ten minutes after, so routing past a spent account still opens no app-server each time. Before, a reset ahead of schedule left both accounts skipped until the old mark ran out.
+
 ## 0.19.0 — 2026-12-11
 
 - Route subagents by orchestration scheme v2 (`$ORCHESTRATION_HOME/scheme.json`, default `~/.orchestration/scheme.json`), replacing the 0.18.0 v1 settings file. Any supported agent (`codex`, `antigravity`, `copilot`, `claude-code`) can stand on any level; unsupported agents such as `opencode` are skipped with a single debug event and no toast. Missing or invalid scheme files fall back to the existing environment behaviour (synthesised into the same internal scheme), with one toast per distinct invalid content, while `CODEX_SUBAGENTS=off` remains a kill switch.

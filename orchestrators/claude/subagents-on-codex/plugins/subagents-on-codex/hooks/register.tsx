@@ -1879,6 +1879,45 @@ async function markCodexExhausted($: EngineInterface, source: SchemeSource) {
   debug($, { ev: 'account.exhausted', account: source.name || source.id, source: source.id, until: new Date(until).toISOString() })
 }
 
+// Limits reset ahead of schedule leave a saved mark behind. Marks are set at the end of a
+// window, so a mark is lifted once every live window has room and none ends at the mark.
+// The first sight of a mark starts its clock, and live limits are read every ten minutes
+// after, so routing past a spent account opens no app-server each time.
+const LIFTED_BELOW_PERCENT = 90
+const LIFT_CHECK_EVERY_MS = 600_000
+const liftChecks = new Map<string, { until: number; at: number }>()
+function codexMarkLifted(until: number, limits: RateLimits | undefined) {
+  const windows = [limits?.rateLimits?.primary, limits?.rateLimits?.secondary].flatMap(window => window ? [window] : [])
+  if (!windows.length || windows.some(window => (window.usedPercent ?? 0) >= LIFTED_BELOW_PERCENT)) return false
+  return !windows.some(window => typeof window.resetsAt === 'number' && Math.abs(window.resetsAt * 1000 - until) <= 60_000)
+}
+
+async function liftCodexMarks($: EngineInterface, codexSources: readonly SchemeSource[]) {
+  const now = await $.clock.now()
+  await Promise.all(codexSources.filter(source => isSourceExhausted(source.id)).map(async source => {
+    const until = sourceExhaustedUntil(source.id)
+    const seen = liftChecks.get(source.id)
+    if (seen?.until === until && now - seen.at < LIFT_CHECK_EVERY_MS) return
+    liftChecks.set(source.id, { until, at: now })
+    if (seen?.until !== until) return
+    rateLimitProbes.delete(probeKey(source))
+    const limits = await readRateLimits($, source).catch(() => undefined)
+    if (!codexMarkLifted(until, limits)) return
+    const lift = (data: UsageFile) => {
+      const entry = data.sources[source.id]
+      if (entry?.exhaustedUntil !== until) return false
+      const { exhaustedUntil: _lifted, ...rest } = entry
+      if (Object.keys(rest).length) data.sources[source.id] = rest
+      else delete data.sources[source.id]
+      return true
+    }
+    if (!await updateUsage($, lift) && sourceExhaustedUntil(source.id) === until) {
+      accountState.set(source.id, { ...accountState.get(source.id), exhaustedUntil: undefined })
+    }
+    debug($, { ev: 'account.lifted', account: source.name || source.id, source: source.id })
+  }))
+}
+
 // Codex keeps a run going on paid credits once an account's usage is spent, with
 // no usage-limit error. A full window counts as spent, so the next executor, a
 // reset or a fallback takes over instead of the credits.
@@ -2185,6 +2224,7 @@ async function* runWithExecutors(
   let triedCodexReset = false
   let keepRoute = false
   await refreshUsage($)
+  await liftCodexMarks($, codexSources)
 
   const queue: Attempt[] = [...attempts]
   const tryCodexReset = async () => {

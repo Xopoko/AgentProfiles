@@ -668,6 +668,24 @@ check('account homes get a fresh copy of the default AGENTS.md and keep one writ
   expect(f.files.get(main + '/AGENTS.md')).toBe('# Own rules\n')
 })
 
+check('a Codex mark that an early reset lifted is dropped on the check ten minutes later', async ($, f) => {
+  const { main, second, vars, statePath } = testAccounts(f)
+  const day = 86_400_000
+  const attempt = { at: Date.now() - day, outcome: 'reset' }
+  f.put(statePath, JSON.stringify({ sources: { 'openai-main': { exhaustedUntil: Date.now() + 5 * day, lastResetAttempt: attempt } } }))
+  f.rpcHandler = () => ({ rateLimits: { primary: { usedPercent: 0, resetsAt: Math.floor((Date.now() + 7 * day) / 1000) } } })
+  await f.start(vars)
+  await f.spawn({ prompt: 'first' })
+  await f.step()
+  expect(f.calls[0]!.env?.CODEX_HOME).toBe(second)
+
+  await f.clock.advance(600_000)
+  await f.spawn({ prompt: 'second' }, 'agent-2')
+  await f.step(0, 'agent-2')
+  expect(f.calls[1]!.env?.CODEX_HOME).toBe(main)
+  expect(JSON.parse(f.files.get(statePath)!).sources['openai-main']).toEqual({ lastResetAttempt: attempt })
+})
+
 check('a new agent retries the same task on Second after default ProfileStore Main hits its limit', async ($, f) => {
   const local = f.root + '/Local'
   const main = local + '/ProfileStore/codex-homes/account-2'
