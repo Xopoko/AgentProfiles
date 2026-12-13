@@ -414,6 +414,7 @@ export async function history(options = {}, envOpts) {
   );
 
   const byStatus = { completed: 0, failed: 0, cutOff: 0, running: 0, abandoned: 0, native: 0 };
+  const activeIds = [];
   const allDurations = [];
   const fallbackByReason = {};
   let fallbackTotal = 0;
@@ -428,6 +429,7 @@ export async function history(options = {}, envOpts) {
   const projectOf = await projectResolver(records);
 
   for (const rec of records) {
+    if (rec.status === 'running') activeIds.push(rec.id);
     if (rec.cwd) {
       const { project, path: projectPath } = projectOf(rec.cwd);
       const bucket = projectMap.get(projectPath) ?? { project, path: projectPath, total: 0, completed: 0, failed: 0 };
@@ -560,6 +562,7 @@ export async function history(options = {}, envOpts) {
     byProject: [...projectMap.values()].sort((a, b) => b.total - a.total || a.project.localeCompare(b.project)),
     runsOffset,
     runsLimit,
+    activeIds,
     recentRuns,
   };
 }

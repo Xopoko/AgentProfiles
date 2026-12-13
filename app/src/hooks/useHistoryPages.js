@@ -36,9 +36,10 @@ export function useHistoryPages(api, days, first) {
     setMore((current) => carryPushedOff(current, previous, first));
   }, [first, days]);
 
-  const loadMore = useCallback(async (offset) => {
+  const loadMore = useCallback(async (offset, signal) => {
     if (!api?.history) return;
     const raw = await api.history({ days, offset: Math.max(0, Number(offset) || 0), limit: HISTORY_PAGE });
+    if (signal?.aborted) return;
     const page = Array.isArray(raw?.recentRuns) ? raw.recentRuns : [];
     setMore((current) => ({ days, runs: appendRuns(current.days === days ? current.runs : [], page) }));
   }, [api, days]);

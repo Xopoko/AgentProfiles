@@ -77,10 +77,12 @@ describe('history aggregation over sample reports', () => {
     assert.equal(first.recentRuns[0].summary, 'a'.repeat(600));
     assert.equal(first.recentRuns[0].error, 'a'.repeat(400));
     assert.equal(first.byStatus.running, 1);
+    assert.deepEqual(first.activeIds, ['a']);
     now++;
     const second = await history({ limit: 1, offset: 1 }, ctx);
     assert.equal(second.recentRuns[0].status, 'abandoned');
     assert.equal(second.byStatus.abandoned, 1);
+    assert.deepEqual(second.activeIds, []);
     await fs.writeFile(file, '- Status: completed\n## Report\nDone');
     assert.equal((await history({}, ctx)).recentRuns.find((r) => r.id === 'a').summary, 'Done');
   });

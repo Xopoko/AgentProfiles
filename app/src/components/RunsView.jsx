@@ -361,7 +361,7 @@ function RunDetails({ runs, run, onPick, onNavigate, onClose, names, catalog, no
 // `total` counts every run of the period, loaded or not; `onLoadMore` brings the next page.
 // `placeholder` replaces the list and the details when there is nothing to show.
 export function RunsView({
-  runs = EMPTY_RUNS, total, onLoadMore, runId, onPick, onNavigate, onClose, scheme, catalog, nowMs = Date.now(),
+  runs = EMPTY_RUNS, total, period, onLoadMore, runId, onPick, onNavigate, onClose, scheme, catalog, nowMs = Date.now(),
   title = 'Запуски', actions, before, after, placeholder,
 }) {
   const [activeOnly, setActiveOnly] = useState(false);
@@ -369,6 +369,7 @@ export function RunsView({
   const [limit, setLimit] = useState(PAGE_SIZE);
   const [loadingMore, setLoadingMore] = useState(false);
   const [moreError, setMoreError] = useState(null);
+  const pageRequest = useRef(null);
   const listRef = useRef(null);
   const mounted = useRef(false);
   const names = useMemo(() => routeNames(scheme), [scheme]);
@@ -384,6 +385,13 @@ export function RunsView({
   const canLoad = Boolean(onLoadMore) && unloaded > 0;
   const next = Math.min(PAGE_SIZE, hidden + (canLoad ? unloaded : 0));
   const withDetails = inspectorOpen && Boolean(picked) && !placeholder;
+
+  useEffect(() => {
+    setLimit(PAGE_SIZE);
+    setLoadingMore(false);
+    setMoreError(null);
+    return () => pageRequest.current?.abort();
+  }, [period]);
 
   // A run picked from the details pager or opened from another section may sit
   // below the fold; the first default pick must not scroll the overview away.
@@ -407,13 +415,15 @@ export function RunsView({
     setLimit(target);
     setMoreError(null);
     if (!canLoad || target <= visible.length) return;
+    const request = new AbortController();
+    pageRequest.current = request;
     setLoadingMore(true);
     try {
-      await onLoadMore();
+      await onLoadMore(request.signal);
     } catch (err) {
-      setMoreError(err?.message || 'ошибка чтения');
+      if (!request.signal.aborted) setMoreError(err?.message || 'ошибка чтения');
     } finally {
-      setLoadingMore(false);
+      if (!request.signal.aborted) setLoadingMore(false);
     }
   }
 

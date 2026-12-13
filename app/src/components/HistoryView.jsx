@@ -39,7 +39,12 @@ export function HistoryView({
 }) {
   const periodRefs = useRef([]);
   const recent = history?.recentRuns;
-  const known = useMemo(() => new Set((recent || []).map((run) => run.id)), [recent]);
+  const activeIds = history?.activeIds;
+  const known = useMemo(() => {
+    const ids = new Set(activeIds);
+    for (const run of recent || []) ids.add(run.id);
+    return ids;
+  }, [recent, activeIds]);
   // A live run whose report the last read of the history did not see yet still belongs to the period.
   const fresh = runs.filter((run) => run.status === 'running' && !known.has(run.id)).length;
   const shownDays = history?.days ?? days;
@@ -80,7 +85,8 @@ export function HistoryView({
     <RunsView
       {...{ scheme, catalog, nowMs, runs, runId, onPick, onNavigate }}
       total={(history?.total || 0) + fresh}
-      onLoadMore={onLoadMore ? () => onLoadMore(runs.length - fresh) : undefined}
+      period={days}
+      onLoadMore={onLoadMore && shownDays === days ? (signal) => onLoadMore(recent.length, signal) : undefined}
       title="История"
       actions={actions}
       before={!nothing && (

@@ -257,6 +257,7 @@ export function normalizeHistory(raw, days = 7) {
       byModel: [],
       byProject: [],
       events: [],
+      activeIds: [],
       recentRuns: [],
     };
   }
@@ -543,6 +544,7 @@ export function normalizeHistory(raw, days = 7) {
     byDay,
     byModel,
     byProject,
+    activeIds: Array.isArray(raw.activeIds) ? raw.activeIds : [],
     recentRuns: Array.isArray(raw.recentRuns) ? raw.recentRuns : [],
     events,
   };

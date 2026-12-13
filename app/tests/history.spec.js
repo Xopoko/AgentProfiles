@@ -41,6 +41,54 @@ test('the runs list counts the whole period, not just the loaded page', async ({
   await expect(page.getByTestId('runs-count')).toHaveText('Показаны 30 из 132');
 });
 
+async function expandRuns(page) {
+  const more = page.getByRole('button', { name: 'Показать ещё 15' });
+  for (let i = 0; i < 6; i++) await more.click();
+}
+
+test('a live run on the next page counts once and does not advance the offset', async ({ page }) => {
+  const data = structuredClone(fixture);
+  const recentRuns = Array.from({ length: 130 }, (_, i) => run(i));
+  recentRuns[120] = run(120, { status: 'running', finishedAt: null, durationMs: null });
+  data.status.running = [recentRuns[120]];
+  await openHistory(page, { ...fixture.history, total: 130, activeIds: ['r120'], recentRuns }, data);
+  const all = page.getByRole('button', { name: /^Все/ });
+  await expect(all).toHaveText('Все · 130');
+  await expect(page.getByTestId('runs-count')).toHaveText('Показаны 15 из 130');
+  await expandRuns(page);
+  await expect(page.getByTestId('runs-count')).toHaveText('Показаны 105 из 130');
+  await expect(all).toHaveText('Все · 130');
+  await expect(page.getByTestId('run-row-r100')).toHaveCount(1);
+  await expect(page.getByTestId('run-row-r120')).toHaveCount(1);
+});
+
+test('changing period resets paging, keeps focus and filter and ignores a late page', async ({ page }) => {
+  const recentRuns = Array.from({ length: 130 }, (_, i) => run(i));
+  await openHistory(page, { ...fixture.history, total: 130, recentRuns });
+  await page.evaluate(() => {
+    const history = window.api.history;
+    window.api.history = (request) => request?.days === 7 && request.offset
+      ? new Promise((resolve) => { window.finishPage = () => resolve({ recentRuns: [{ id: 'old' }] }); })
+      : history(request);
+  });
+  await expandRuns(page);
+  await expect(page.getByTestId('runs-count')).toHaveText('Показаны 102 из 132');
+  const active = page.getByRole('button', { name: /^В работе ·/ });
+  await active.click();
+  const month = page.getByRole('radio', { name: '30 дней' });
+  await month.click();
+  await expect(month).toBeFocused();
+  await expect(active).toHaveAttribute('aria-pressed', 'true');
+  await page.getByRole('button', { name: /^Все/ }).click();
+  await expect(page.getByTestId('runs-count')).toHaveText('Показаны 15 из 132');
+  await expandRuns(page);
+  await expect(page.getByTestId('runs-count')).toHaveText('Показаны 105 из 132');
+  await page.evaluate(() => window.finishPage());
+  await page.getByRole('button', { name: 'Показать ещё 15' }).click();
+  await expect(page.getByTestId('runs-count')).toHaveText('Показаны 120 из 132');
+  await expect(page.getByTestId('run-row-r100')).toHaveCount(1);
+});
+
 test('the daily chart has a bar for every day and reads each one from the keyboard', async ({ page }) => {
   const history = structuredClone(fixture.history);
   history.byDay = history.byDay.filter((day) => day.date !== '2026-12-07' && day.date !== '2026-12-08');
