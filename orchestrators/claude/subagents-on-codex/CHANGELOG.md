@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.21.0 — 2026-12-13
+
+- Route like the core router in level mode too. Native Claude runs only on the leader's Claude account and, for a read-only task, only where Claude itself restricts writes. A spent Claude model, a spent account or a reserve on a native card no longer starts Claude directly, also from a workflow's first message: the task goes on along the levels instead of to the leader's chain. Without a scheme file a spent model still moves down the chain.
+- After a skipped Copilot or Gemini card, Codex runs its own model instead of the skipped card's. A running agent changes its model only to one its own card runs.
+- A card on a local source runs only that source's models: Copilot on Strata takes no other provider's models, Claude Code there runs only `local`. With a scheme, `[model: local]` no longer means Strata's `qwen4`. A Codex card on an `api` or `local` source is skipped.
+- A mark on one source blocks every source of the same account: Codex homes with one login and subscriptions of one vendor, as in the core router. The reset check counts those as spent.
+- Model profiles accept every id the scheme does (`qwen3:32b`, `claude-opus-5-5[1m]`); a bad profile is skipped instead of dropping the whole scheme. An alias profile (`opus`) merges into its model's profile. All 32 tags and full notes reach the model selection.
+- A card's effort no longer replaces the effort in a Gemini model id such as `gemini-4-neon-high`; a task effort still picks the variant.
+- Codex's exact `usage_limit_reached` on stderr moves the agent on even when its JSON error is generic.
+- Workflow rows count agents that run in the Claude Code loop.
+
 ## 0.20.2 — 2026-12-13
 
 - A scheme card with a set model runs only that model; its `models` list allows more. Before, a Codex card took any model of its account by tag, so a stale `[model: …]` ran a model that was on no card.

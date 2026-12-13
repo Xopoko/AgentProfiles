@@ -297,4 +297,16 @@ describe('personal reserve', () => {
       },
     });
   });
+
+  it('treats a zero Copilot count as spent when the quota size is unknown', () => {
+    const source = { id: 'copilot', kind: 'subscription', vendor: 'github' };
+    const observation = reserveObservation({
+      ok: true, observedAt: now,
+      windows: [{ name: 'month', usedPercent: null, resetsAt: future, remaining: 0, hasQuota: false }],
+    });
+    const snapshot = { selection: true, sources: { copilot: { ...observation, accountSources: ['copilot'] } } };
+    assert.deepEqual(sourceReserve(source, snapshot, now), {
+      percent: 0, remaining: 0, blocked: true, reason: 'exhausted', resetsAt: future, accountSources: ['copilot'],
+    });
+  });
 });

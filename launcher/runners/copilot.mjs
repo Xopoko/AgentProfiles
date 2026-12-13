@@ -233,7 +233,7 @@ export async function runCopilot(ctx, opts) {
     const quotaText =
       run.quotaError ||
       (!run.isComplete && COPILOT_LIMIT_RE.test(run.stderrTail) ? run.stderrTail : undefined);
-    const exhausted = !aborted && Boolean(quotaText);
+    const exhausted = !aborted && !run.isComplete && Boolean(quotaText);
 
     const resetAt = exhausted
       ? parseResetTime(quotaText, ctx.now()) ?? ctx.now() + EXHAUSTION_FALLBACK_MS

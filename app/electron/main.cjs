@@ -2,6 +2,7 @@ const { app, BrowserWindow, dialog, ipcMain, Menu, session, nativeTheme } = requ
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
+const crypto = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const freshBuild = require('./fresh-build.cjs');
 
@@ -35,9 +36,36 @@ let lastStatusAt = 0;
 let schemeWatcher = null;
 let watchDebounce = null;
 let selfWriteUntil = 0;
+let savesInFlight = 0;
+let lastWrittenEtag = null;
 
 const chrome = () => (nativeTheme.shouldUseDarkColors ? CHROME.dark : CHROME.light);
 const orchestrationHome = () => process.env.ORCHESTRATION_HOME || path.join(os.homedir(), '.orchestration');
+
+// Same etag as the core computes for scheme.json: sha1 of its text, 'none' when absent.
+function schemeFileEtag() {
+  try {
+    const text = fs.readFileSync(path.join(orchestrationHome(), 'scheme.json'), 'utf8');
+    return crypto.createHash('sha1').update(text, 'utf8').digest('hex');
+  } catch (err) {
+    return err?.code === 'ENOENT' ? 'none' : null;
+  }
+}
+
+// Tell the window about a change of scheme.json unless it is our own last write.
+// While a save is running or just finished, wait and then compare the file with it,
+// so an outside edit landing right after our write still reaches the window.
+function notifySchemeChange() {
+  watchDebounce = null;
+  if (!win || win.isDestroyed()) return;
+  const wait = savesInFlight > 0 ? 300 : selfWriteUntil - Date.now();
+  if (wait > 0) {
+    watchDebounce = setTimeout(notifySchemeChange, wait + 50);
+    return;
+  }
+  if (lastWrittenEtag && schemeFileEtag() === lastWrittenEtag) return;
+  win.webContents.send('orch:scheme:changed');
+}
 
 async function ensureCore() {
   if (core) return core;
@@ -89,13 +117,8 @@ function attachSchemeWatcher() {
   try {
     schemeWatcher = fs.watch(dir, { persistent: false }, (_eventType, filename) => {
       if (filename && String(filename).toLowerCase() !== 'scheme.json') return;
-      if (Date.now() < selfWriteUntil) return;
       clearTimeout(watchDebounce);
-      watchDebounce = setTimeout(() => {
-        if (!win || win.isDestroyed()) return;
-        if (Date.now() < selfWriteUntil) return;
-        win.webContents.send('orch:scheme:changed');
-      }, 260);
+      watchDebounce = setTimeout(notifySchemeChange, 260);
     });
     schemeWatcher.on('error', () => {
       stopSchemeWatcher();
@@ -169,18 +192,25 @@ function registerIpc() {
 
   handle(
     'scheme:save',
-    async (scheme, etag) => {
+    async (scheme, etag, opts) => {
       const mod = await ensureCore();
       if (!scheme || typeof scheme !== 'object') {
         return { status: 400, problems: ['Схема должна быть объектом.'] };
       }
-      selfWriteUntil = Date.now() + 1200;
-      const result = await mod.saveScheme(scheme, typeof etag === 'string' ? etag : 'none');
-      if (result && result.status === 200) {
-        selfWriteUntil = Date.now() + 1000;
-        attachSchemeWatcher();
+      savesInFlight++;
+      try {
+        const result = await mod.saveScheme(scheme, typeof etag === 'string' ? etag : 'none', undefined, {
+          force: opts?.force === true,
+        });
+        if (result && result.status === 200) {
+          lastWrittenEtag = result.etag;
+          selfWriteUntil = Date.now() + 1000;
+          attachSchemeWatcher();
+        }
+        return result;
+      } finally {
+        savesInFlight--;
       }
-      return result;
     },
     { isWrite: true }
   );
@@ -188,7 +218,8 @@ function registerIpc() {
   handle('catalog', async (opts) => {
     const mod = await ensureCore();
     if (opts?.force) mod.clearCatalogCache?.();
-    return await mod.catalog();
+    const loaded = await mod.loadScheme().catch(() => null);
+    return await mod.catalog(loaded?.scheme ? { scheme: loaded.scheme } : undefined);
   });
 
   handle('updates', async (opts) => {

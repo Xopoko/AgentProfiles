@@ -148,3 +148,36 @@ describe('catalog and humanModelName', () => {
     }
   });
 });
+
+describe('catalog with the scheme', () => {
+  it('lists the models of every Codex home in the scheme under the scheme source id', async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-cat-scheme-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const localAppData = path.join(dir, 'AppData', 'Local');
+    const secondHome = path.join(localAppData, 'ProfileStore', 'codex-homes', 'second');
+    const customHome = path.join(dir, 'custom-codex');
+    const cache = JSON.stringify({ models: [{ slug: 'gpt-6.2-astra', visibility: 'list' }] });
+    for (const home of [secondHome, customHome]) {
+      await fs.mkdir(home, { recursive: true });
+      await fs.writeFile(path.join(home, 'models_cache.json'), cache);
+    }
+    const cat = await catalog({
+      home: dir,
+      platform: 'win32',
+      env: { USERPROFILE: dir, LOCALAPPDATA: localAppData },
+      userEnv: {},
+      runCommand: async () => ({ stdout: '', stderr: '', exitCode: 1 }),
+      fetch: async () => {
+        throw new Error('offline');
+      },
+      scheme: {
+        sources: [
+          { id: 'work', vendor: 'openai', home: customHome },
+          { id: 'renamed-second', vendor: 'openai', home: secondHome.toUpperCase() },
+        ],
+      },
+    });
+    assert.equal(cat.models.codex.work[0].id, 'gpt-6.2-astra');
+    assert.equal(cat.models.codex['renamed-second'][0].id, 'gpt-6.2-astra');
+  });
+});

@@ -98,7 +98,8 @@ export function reserveObservation(result) {
     const group = typeof window.group === 'string' && window.group.trim();
     const scope = group ? { group } : {};
     if (window.unlimited === true) return { remaining: 100, resetsAt: null, ...scope };
-    if (Number.isFinite(window.usedPercent) && window.usedPercent >= 100 && !(window.remaining > 0)) return { remaining: 0, resetsAt, ...scope };
+    // A confirmed zero count means a spent quota even when its size is unknown.
+    if (window.remaining === 0 || (Number.isFinite(window.usedPercent) && window.usedPercent >= 100 && !(window.remaining > 0))) return { remaining: 0, resetsAt, ...scope };
     if (window.hasQuota === false || !Number.isFinite(window.usedPercent)) return { remaining: null, resetsAt, ...scope };
     return { remaining: Math.min(100, Math.max(0, 100 - window.usedPercent)), resetsAt, ...scope };
   });

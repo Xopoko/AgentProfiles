@@ -162,6 +162,11 @@ async function probeCodexRateLimitsRpc(ctx, codexBin, codexHome) {
       finish(reject, err);
     });
 
+    // A pipe closed early (EPIPE) fails this probe instead of escaping as an uncaught error.
+    child.stdin?.on?.('error', (err) => {
+      finish(reject, err);
+    });
+
     child.on?.('exit', (code) => {
       if (!settled) {
         const msg = stderr.trim() || `codex app-server завершился с кодом ${code}`;
@@ -174,6 +179,7 @@ async function probeCodexRateLimitsRpc(ctx, codexBin, codexHome) {
     });
 
     child.stdout?.on('data', (chunk) => {
+      if (settled) return;
       buf += chunk.toString('utf8');
       let nl;
       while ((nl = buf.indexOf('\n')) >= 0) {
@@ -714,7 +720,11 @@ export async function status(envOpts = {}) {
     schemeSources.map(async (src) => {
       const exh = bySourceId.get(src.id) ?? { exhaustedUntil: null, lastResetAttempt: null };
       const { identity, accountSources } = accountInfo.get(src.id);
-      const mainFlag = accountSources.some((id) => mainAccounts.main.has(id)) ? { mainAccount: true } : {};
+      const mainFlag = {
+        ...(accountSources.some((id) => mainAccounts.main.has(id)) ? { mainAccount: true } : {}),
+        // An account whose login is unknown cannot be checked against Main, so the window locks its auto reset.
+        ...(src.vendor === 'openai' && src.kind === 'subscription' && mainAccounts.unknown.has(src.id) ? { accountUnknown: true } : {}),
+      };
 
       if (src.off) return [src.id, { ok: false, exhaustedUntil: exh.exhaustedUntil, ...mainFlag }];
 

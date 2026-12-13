@@ -286,6 +286,14 @@ function finalizeBuckets(map) {
   return out;
 }
 
+const UNASSIGNED = 'unassigned';
+
+// The machine's local calendar date (YYYY-MM-DD), the day the window shows for a run.
+function localDate(ms) {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
 /**
  * Aggregate statistics from subagent reports in both
  * `~/.claude/codex-subagents/reports` and `~/.orchestration/reports`.
@@ -396,8 +404,11 @@ export async function history(options = {}, envOpts) {
 
     let reportResetCount = 0;
     if (rec.usageResets) {
-      // Format: "Second (reset)" or comma-separated entries
+      // Format: "Second (reset)" or comma-separated entries. Only a confirmed reset counts:
+      // "unknown", "alreadyRedeemed" and errors left the limit as it was.
       for (const part of rec.usageResets.split(',').map((s) => s.trim()).filter(Boolean)) {
+        const outcome = /\(([^)]*)\)\s*$/.exec(part)?.[1].trim();
+        if (outcome !== undefined && outcome !== 'reset') continue;
         reportResetCount++;
         const accName = part.replace(/\s*\([^)]*\)\s*$/, '').trim() || part;
         resetsByAccount[accName] = (resetsByAccount[accName] || 0) + 1;
@@ -409,9 +420,7 @@ export async function history(options = {}, envOpts) {
       }
     }
 
-    const dayKey = Number.isFinite(rec.timestampMs)
-      ? new Date(rec.timestampMs).toISOString().slice(0, 10)
-      : 'unknown';
+    const dayKey = Number.isFinite(rec.timestampMs) ? localDate(rec.timestampMs) : 'unknown';
 
     let day = dayMap.get(dayKey);
     if (!day) {
@@ -441,8 +450,12 @@ export async function history(options = {}, envOpts) {
     day.resets += reportResetCount;
 
     // Claude may write a run before there is an executor, including when
-    // every candidate was rejected. Count the run without attributing work.
-    if (!rec.agent) continue;
+    // every candidate was rejected. Count the run in the day's series as
+    // unassigned without attributing work to an agent or model.
+    if (!rec.agent) {
+      day.byExecutor[UNASSIGNED] = (day.byExecutor[UNASSIGNED] || 0) + 1;
+      continue;
+    }
 
     day.byExecutor[rec.executor] = (day.byExecutor[rec.executor] || 0) + 1;
     day.byAgent[rec.agent] = (day.byAgent[rec.agent] || 0) + 1;

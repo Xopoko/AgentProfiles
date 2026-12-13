@@ -499,6 +499,13 @@ export async function catalog(envOpts = {}) {
       codexModelsBySource[id] = await readCodexModelsCache(home);
     }),
   );
+  // A scheme source whose home was found under another id gets that home's models under its own id.
+  for (const s of Array.isArray(envOpts?.scheme?.sources) ? envOpts.scheme.sources : []) {
+    if (s?.vendor !== 'openai' || typeof s.id !== 'string' || codexModelsBySource[s.id]) continue;
+    const home = typeof s.home === 'string' && s.home.trim() ? s.home : ctx.codexHome;
+    const seen = seenOpenAiHomes.get(normPathKey(home, ctx.platform));
+    if (seen) codexModelsBySource[s.id] = codexModelsBySource[seen.id];
+  }
 
   const claudeModels = {
     anthropic: CLAUDE_MODELS.map((id) => ({

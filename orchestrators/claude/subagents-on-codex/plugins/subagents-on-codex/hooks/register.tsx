@@ -254,9 +254,13 @@ let routingSettings: RoutingSettings = {
 // included). Claude's levels low…max are Codex's own names. A level the model
 // does not take is fitted to a supported level (at least the minimum).
 const EFFORT_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
-const ROUTING_TAG = /^[ \t]*\[(?:(model|route-model|effort):[ \t]*([a-z0-9._/-]+)[ \t]*|(profile|route-tags|route-reason):([^\]\r\n\u2028\u2029]*))\][ \t]*/i
+const ROUTING_TAG = /^[ \t]*\[(?:(model|route-model|effort):[ \t]*([a-z0-9._:/-]+(?:\[[a-z0-9]+\])?)[ \t]*|(profile|route-tags|route-reason):([^\]\r\n\u2028\u2029]*))\][ \t]*/i
 const MODEL_SLUG = /^[a-z0-9._-]+$/i
 const COPILOT_MODEL_SLUG = /^[a-z0-9._-]+\/[a-z0-9._-]+$/i
+// What a model profile may hold (docs/orchestration.md), all passed to model selection.
+const PROFILE_TAGS = 32
+const PROFILE_TAG_LENGTH = 64
+const PROFILE_NOTE_LENGTH = 2000
 const agentCallEffort = new Map<string, string>()
 const agentCallIsolation = new Map<string, string>()
 const agentsByCall = new Map<string, string>()
@@ -346,7 +350,12 @@ const harnessOf = (exec: SchemeExecutor): Harness =>
     : exec.agent === 'antigravity' ? 'antigravity'
       : exec.envLocal ? 'local' : 'copilot'
 
-function eligibleExecutors(settings: RoutingSettings, isReadOnly: boolean, nativeReadOnly = true): SchemeExecutor[] {
+// Codex signs in with a CODEX_HOME account; an api key or a local server is not one.
+const isUnsupportedSource = (exec: SchemeExecutor, src: SchemeSource) =>
+  exec.agent === 'codex' && src.kind !== undefined && src.kind !== 'subscription'
+
+// A native Claude agent stays read-only only where the engine itself restricts its tools.
+function eligibleExecutors(settings: RoutingSettings, isReadOnly: boolean, nativeReadOnly: boolean): SchemeExecutor[] {
   return enabledExecutors(settings).filter(exec =>
     (!isReadOnly || nativeReadOnly || exec.agent !== 'claude-code') &&
     (exec.tasks === 'all' || (isReadOnly ? exec.tasks === 'read-only' : exec.tasks === 'writers')))
@@ -358,11 +367,11 @@ const enabledExecutors = (settings: RoutingSettings): SchemeExecutor[] => {
     if (exec.off) continue
     const src = settings.sources.get(exec.source)
     if (!src || src.off) continue
-    if (!isSupportedAgent(exec.agent)) continue
+    if (!isSupportedAgent(exec.agent) || isUnsupportedSource(exec, src)) continue
     const usesGateway = isGatewayLocalExecutor(exec, src)
     if (usesGateway && !gatewayUrl) continue
     // A native Claude step inherits the leader's signed-in account.
-    if (settings.rules?.selection && exec.agent === 'claude-code' && !usesGateway &&
+    if (exec.agent === 'claude-code' && !usesGateway &&
         settings.claudeSource && exec.source !== settings.claudeSource) continue
     result.push(exec)
   }
@@ -410,6 +419,9 @@ const codexLevelsFor = (settings: RoutingSettings, sourceId?: string) => {
   return bySource && bySource.size > 0 ? bySource : modelLevels
 }
 
+// The effort suffix of a Gemini model id is part of the model.
+const GEMINI_EFFORT_SUFFIX = /^(gemini-[a-z0-9.-]+)-(low|medium|high|xhigh)$/i
+
 const mapGeminiEffort = (level: string) => {
   if (level === 'low' || level === 'minimal') return 'low'
   if (level === 'medium') return 'medium'
@@ -423,10 +435,24 @@ const geminiEffort = (r?: RoutingOverrides) => {
   return mapGeminiEffort(level)
 }
 
+// The canonical id a local source's own Copilot provider registers for a model.
+// A model of another provider is not offered there.
+const providerModel = (src: SchemeSource | undefined, model: string) => {
+  const lower = model.trim().toLowerCase()
+  if (!lower) return undefined
+  const providers = new Set([src?.vendor, src?.id].flatMap(name => name ? [name.toLowerCase()] : []))
+  for (const provider of providers) {
+    const key = lower.includes('/') ? lower : `${provider}/${lower}`
+    const canonical = key.startsWith(provider + '/') ? copilotModels.get(key) : undefined
+    if (canonical) return canonical
+  }
+  return undefined
+}
+
 const qualifyCopilotModel = (model: string, src?: SchemeSource) => {
   if (!model) return ''
   if (isStrataSource(src)) {
-    const byok = copilotModels.get(model.toLowerCase())
+    const byok = providerModel(src, model)
     if (byok) return byok
     if (!model.includes('/')) return `${src?.vendor || src?.id || 'strata'}/${model}`
   }
@@ -439,9 +465,11 @@ const modelOf = (r?: RoutingOverrides) => {
   const src = exec ? settings.sources.get(exec.source) : undefined
   const harness = r?.harness ?? (exec && exec.agent !== 'claude-code' ? harnessOf(exec) : 'codex')
   if (harness === 'antigravity') {
-    if (r?.model) return r.model
-    if (exec?.model) return exec.model
-    return 'gemini-4-neon-' + geminiEffort(r)
+    const model = r?.model || exec?.model
+    if (!model) return 'gemini-4-neon-' + geminiEffort(r)
+    // A task effort picks the model's variant; the card's effort does not.
+    const suffix = GEMINI_EFFORT_SUFFIX.exec(model)
+    return suffix && r?.effort ? `${suffix[1]}-${mapGeminiEffort(r.effort)}` : model
   }
   if (harness === 'local') {
     return r?.model ?? (exec?.model ? qualifyCopilotModel(exec.model, src) : LOCAL_MODEL)
@@ -485,23 +513,27 @@ const matchExecutorModel = (
   if (!req) return undefined
   const reqLower = req.toLowerCase()
   const claudeAlias = resolveClaudeAlias(reqLower)
+  // Without a scheme file `local` stands for Strata's qwen4 when the gateway is down.
+  const envLocal = !settings.fromScheme && reqLower === GATEWAY_LOCAL_MODEL && !gatewayUrl
+  const local = isStrataSource(src)
   if (exec.models !== undefined) {
     for (const candidate of exec.models) {
       const candLower = candidate.toLowerCase()
-      if (candLower === reqLower) {
-        return exec.agent === 'copilot' && isStrataSource(src) ? qualifyCopilotModel(candidate, src) : candidate
-      }
-      if (claudeAlias && candLower === claudeAlias.toLowerCase()) return candidate
-      if (exec.agent === 'copilot' && isStrataSource(src)) {
-        const qualified = qualifyCopilotModel(candidate, src)
-        const lookupKey = reqLower === GATEWAY_LOCAL_MODEL && !gatewayUrl ? 'qwen4' : reqLower
-        const reqByok = copilotModels.get(lookupKey)
-        if (qualified.toLowerCase() === reqLower || qualified.toLowerCase().endsWith('/' + reqLower) ||
-            (reqByok && qualified.toLowerCase() === reqByok.toLowerCase()) ||
-            (reqLower === GATEWAY_LOCAL_MODEL && !gatewayUrl && qualified.toLowerCase() === LOCAL_MODEL)) {
-          return qualified
+      // A local source runs only its own models: other entries are ignored on this card.
+      if (local && exec.agent === 'claude-code') {
+        if (candLower === GATEWAY_LOCAL_MODEL && (reqLower === GATEWAY_LOCAL_MODEL || (!settings.fromScheme && reqLower === 'qwen4'))) {
+          return GATEWAY_LOCAL_MODEL
         }
+        continue
       }
+      if (local && exec.agent === 'copilot') {
+        const offered = providerModel(src, candidate)
+        const wanted = providerModel(src, envLocal ? 'qwen4' : req)
+        if (offered && wanted && offered.toLowerCase() === wanted.toLowerCase()) return offered
+        continue
+      }
+      if (candLower === reqLower) return candidate
+      if (claudeAlias && candLower === claudeAlias.toLowerCase()) return candidate
     }
     return undefined
   }
@@ -530,15 +562,13 @@ const matchExecutorModel = (
     return exec.model && exec.model.toLowerCase() === reqLower ? exec.model : undefined
   }
   if (exec.agent === 'copilot') {
-    if (isStrataSource(src)) {
-      const lookupKey = reqLower === GATEWAY_LOCAL_MODEL && !gatewayUrl ? 'qwen4' : reqLower
-      const byok = copilotModels.get(lookupKey)
+    if (local) {
+      const byok = providerModel(src, envLocal ? 'qwen4' : req)
       if (byok) return byok
-      if (byok === null) return undefined
       if (exec.model) {
         const qualified = qualifyCopilotModel(exec.model, src)
         if (exec.model.toLowerCase() === reqLower || qualified.toLowerCase() === reqLower ||
-            (reqLower === GATEWAY_LOCAL_MODEL && !gatewayUrl && (exec.model.toLowerCase() === 'qwen4' || qualified.toLowerCase() === LOCAL_MODEL))) {
+            (envLocal && (exec.model.toLowerCase() === 'qwen4' || qualified.toLowerCase() === LOCAL_MODEL))) {
           return qualified
         }
       }
@@ -642,6 +672,8 @@ const effortOf = (r?: RoutingOverrides) => {
   const level = r?.effort ?? exec?.effort ?? settings.pinned.effort
   const harness = r?.harness ?? (exec && exec.agent !== 'claude-code' ? harnessOf(exec) : 'codex')
   if (harness === 'antigravity') {
+    const suffix = GEMINI_EFFORT_SUFFIX.exec(modelOf(r))
+    if (suffix) return suffix[2]!.toLowerCase()
     if (level) return mapGeminiEffort(level)
     return exec?.model ? '' : 'high'
   }
@@ -867,8 +899,10 @@ function workflowLabel(toolUseId: string) {
   const counts = new Map<string, number>()
   for (const id of ids) {
     const agent = routed.get(id)
-    if (!agent) continue
-    const label = harnessLabel(agent.fallback || codexExecutorsOf(agent.settings).length > 1 && agent.harness === 'codex' ? agentSandbox(agent) : undefined, agent)
+    const nativeAgent = agent ? undefined : native.get(id)
+    if (!agent && !nativeAgent) continue
+    const label = nativeAgent ? [nativeName(nativeAgent.model), nativeAgent.model, nativeAgent.effort].filter(Boolean).join(' · ')
+      : harnessLabel(agent!.fallback || codexExecutorsOf(agent!.settings).length > 1 && agent!.harness === 'codex' ? agentSandbox(agent!) : undefined, agent!)
     counts.set(label, (counts.get(label) ?? 0) + 1)
   }
   if (!counts.size) return `agents: default ${harnessLabel()}`
@@ -938,7 +972,7 @@ const saveReport = ($: EngineInterface, r: Routed, status: 'running' | 'complete
   if (r.executorId) lines.push(`- Executor: ${line(r.executorId)}`)
   if (r.sourceId) lines.push(`- Source: ${line(r.sourceId)}`)
   if (r.level !== undefined) lines.push(`- Level: ${r.level}`)
-  if (r.routing && r.nativeReadOnly) lines.push('- Native read only: true')
+  if (r.nativeReadOnly) lines.push('- Native read only: true')
   if (r.routing) lines.push(routingHeader(r.routing))
   if (r.profile === undefined) lines.push('- Profile source: working directory')
   if (r.harness === 'codex' && r.account) lines.push(`- Account: ${line(r.account)}`)
@@ -1429,6 +1463,8 @@ type HarnessRun = {
   isComplete: boolean
   usageLimitEvent?: boolean
   usageLimitStderr?: boolean
+  // Codex printed its exact usage-limit code: a limit even beside a generic error event.
+  usageLimitCode?: boolean
   quotaError?: string
 }
 
@@ -1509,6 +1545,7 @@ type RateLimits = {
 }
 
 const USAGE_LIMIT = /usage limit|usageLimitReached|usage_limit_reached/i
+const USAGE_LIMIT_CODE = /\busage_?limit_?reached\b/i
 const PROBE_CACHE_MS = 60_000
 const RESET_COOLDOWN_MS = 600_000
 const EXHAUSTION_FALLBACK_MS = 1_800_000
@@ -1848,6 +1885,30 @@ const sourceExhaustedUntil = (sourceId: string, saved = accountState) =>
 const isSourceExhausted = (sourceId: string, saved = accountState) =>
   sourceExhaustedUntil(sourceId, saved) > Date.now()
 
+// Sources signed into one account, by the last reserve snapshot that named them.
+let reserveAliases = new Map<string, string[]>()
+
+const SHARED_SUBSCRIPTION_VENDORS = new Set(['anthropic', 'google', 'github'])
+const sharedSubscription = (src: SchemeSource | undefined) =>
+  src?.kind === 'subscription' && SHARED_SUBSCRIPTION_VENDORS.has(src.vendor ?? '')
+
+// The sources one account spends from: a confirmed shared Codex login or subscriptions of one
+// vendor, as core groups them. One mark blocks them all.
+function accountSourcesOf(sourceId: string, settings: RoutingSettings) {
+  const ids = new Set([sourceId, ...reserveAliases.get(sourceId) ?? []])
+  const src = settings.sources.get(sourceId)
+  const accountId = src?.accountId?.toLowerCase()
+  for (const other of settings.sources.values()) {
+    if (accountId && other.accountId?.toLowerCase() === accountId) ids.add(other.id)
+    if (sharedSubscription(src) && sharedSubscription(other) && other.vendor === src!.vendor) ids.add(other.id)
+  }
+  return [...ids]
+}
+const accountExhaustedUntil = (sourceId: string, settings: RoutingSettings, saved = accountState) =>
+  Math.max(...accountSourcesOf(sourceId, settings).map(id => sourceExhaustedUntil(id, saved)))
+const isAccountExhausted = (sourceId: string, settings: RoutingSettings, saved = accountState) =>
+  accountExhaustedUntil(sourceId, settings, saved) > Date.now()
+
 type ReserveObservation = {
   checkedAt: number | null
   identity?: string
@@ -1859,12 +1920,28 @@ type ReserveSnapshot = Record<string, ReserveObservation>
 const RESERVE_FRESH_MS = 120_000
 
 async function readReserve($: EngineInterface, settings: RoutingSettings): Promise<ReserveSnapshot> {
+  const aliases = new Map<string, string[]>()
+  try {
+    return await readReserveSnapshot($, settings, aliases)
+  } finally {
+    reserveAliases = aliases
+  }
+}
+
+async function readReserveSnapshot(
+  $: EngineInterface, settings: RoutingSettings, aliases: Map<string, string[]>,
+): Promise<ReserveSnapshot> {
   if (!reservePath || !settings.rules?.selection &&
       ![...settings.sources.values()].some(src => (src.reservePercent ?? 0) > 0)) return {}
   try {
     const raw = parseJson((await $.fs.read(reservePath)).replace(/^\uFEFF/, ''))
     if (!isSettingsObject(raw) || raw.version !== 1 || !isSettingsObject(raw.sources)) return {}
-    return raw.sources as ReserveSnapshot
+    const snapshot = raw.sources as ReserveSnapshot
+    for (const [id, entry] of Object.entries(snapshot)) {
+      const named = isSettingsObject(entry) && Array.isArray(entry.accountSources) ? entry.accountSources : []
+      aliases.set(id, named.filter((alias): alias is string => typeof alias === 'string'))
+    }
+    return snapshot
   } catch {
     return {}
   }
@@ -2175,7 +2252,7 @@ function watchUsage($: EngineInterface, r: Routed, source: SchemeSource, codexSo
       rateLimitProbes.delete(probeKey(source))
       if (await isUsedUp($, source)) {
         await markCodexExhausted($, source)
-        if (codexSources.every(candidate => isSourceExhausted(candidate.id))) await resetOnce($, r, codexSources, watch.signal)
+        if (codexSources.every(candidate => isAccountExhausted(candidate.id, r.settings))) await resetOnce($, r, codexSources, watch.signal)
         if (isSourceExhausted(source.id) && !watch.signal.aborted) {
           isSpent = true
           debug($, { ev: 'account.spent', account: source.name || source.id, source: source.id })
@@ -2194,15 +2271,17 @@ function watchUsage($: EngineInterface, r: Routed, source: SchemeSource, codexSo
   }
 }
 
-const canAttemptReset = (source: SchemeSource, codexSources: readonly SchemeSource[], saved = accountState) => {
+const canAttemptReset = (
+  source: SchemeSource, codexSources: readonly SchemeSource[], settings: RoutingSettings, saved = accountState,
+) => {
   const attempt = saved.get(source.id)?.lastResetAttempt
-  return codexSources.every(candidate => isSourceExhausted(candidate.id, saved)) &&
+  return codexSources.every(candidate => isAccountExhausted(candidate.id, settings, saved)) &&
     (!attempt || Date.now() - attempt.at >= RESET_COOLDOWN_MS)
 }
 
 async function redeemReset($: EngineInterface, r: Routed, codexSources: readonly SchemeSource[], signal: AbortSignal) {
   for (const source of codexSources) {
-    if (!canResetSource(source, r.settings) || !canAttemptReset(source, codexSources) || signal.aborted) continue
+    if (!canResetSource(source, r.settings) || !canAttemptReset(source, codexSources, r.settings) || signal.aborted) continue
     const limits = await readRateLimits($, source)
     const availableCount = limits?.rateLimitResetCredits?.availableCount ?? 0
     if (!Number.isInteger(availableCount) || availableCount <= 0 || signal.aborted) continue
@@ -2211,14 +2290,14 @@ async function redeemReset($: EngineInterface, r: Routed, codexSources: readonly
     const at = Date.now()
     const reserved = await updateUsage($, data => {
       const savedMap = new Map(Object.entries(data.sources).map(([id, entry]) => [id, entry]))
-      if (!canResetSource(source, r.settings) || !canAttemptReset(source, codexSources, savedMap)) return false
+      if (!canResetSource(source, r.settings) || !canAttemptReset(source, codexSources, r.settings, savedMap)) return false
       data.sources[source.id] = { ...data.sources[source.id], lastResetAttempt: { at, outcome: 'pending' } }
       return true
     })
     if (!reserved) continue
     const response = await appServerRequest($, source, RESET_METHOD, { idempotencyKey: crypto.randomUUID() },
       async () => {
-        if (signal.aborted || !canResetSource(source, r.settings) || !codexSources.every(candidate => isSourceExhausted(candidate.id))) return false
+        if (signal.aborted || !canResetSource(source, r.settings) || !codexSources.every(candidate => isAccountExhausted(candidate.id, r.settings))) return false
         const liveId = await readCodexAccountId($, source.home)
         return !!liveId && !r.settings.mainAccountIds.has(liveId) && !routingSettings.mainAccountIds.has(liveId)
       })
@@ -2266,7 +2345,7 @@ const codexFallbackReason = (settings: RoutingSettings) => codexExecutorsOf(sett
 function codexExhaustion(settings: RoutingSettings, codexSources = codexSourcesOf(enabledExecutors(settings), settings)) {
   if (!codexSources.length) return CODEX_DISABLED + '.'
   const availability = codexSources.map(source => {
-    const until = sourceExhaustedUntil(source.id)
+    const until = accountExhaustedUntil(source.id, settings)
     return (source.name || 'the default Codex account') + (until ? ' (until ' + new Date(until).toISOString() + ')' : '')
   })
   return 'Codex usage is exhausted on ' + new Intl.ListFormat('en').format(availability) + '; no reset available.'
@@ -2294,7 +2373,7 @@ function buildExhaustionSummary(
     if (seen.has(exec.id)) return []
     seen.add(exec.id)
     const name = executorDisplayName(exec, settings)
-    const until = Math.max(sourceExhaustedUntil(exec.source),
+    const until = Math.max(accountExhaustedUntil(exec.source, settings),
       exec.agent === 'antigravity' ? agyExhaustedUntil(explicitModel ?? exec.model) : 0)
     if (until > Date.now()) return [`${name} (until ${new Date(until).toISOString()})`]
     const why = failures.get(exec.id)
@@ -2415,8 +2494,15 @@ function routingHeader(routing: RoutingRecord) {
   return '- Routing: ' + encoded
 }
 
+// A Claude alias names its catalog model, as in the core router: `opus` and `claude-opus-5-5` are one model.
+function canonicalModel(value: string) {
+  const trimmed = value.trim()
+  const lower = trimmed.toLowerCase()
+  return Object.hasOwn(CLAUDE_ALIAS_DEFAULTS, lower) ? CLAUDE_ALIAS_DEFAULTS[lower]! : trimmed
+}
+
 function prefModelId(value?: string) {
-  return value?.trim().toLowerCase()
+  return value === undefined ? undefined : canonicalModel(value).toLowerCase()
 }
 
 function preferenceAttempts(r: Routed, eligible: readonly SchemeExecutor[], selection: SchemeSelection): Attempt[] {
@@ -2490,7 +2576,10 @@ function buildAttempts(r: Routed, eligible: readonly SchemeExecutor[]): Attempt[
       return attempts
     }
   }
-  return eligible.map(exec => ({ exec, explicitModel: exec.agent === 'codex' ? r.model : undefined, isSubstitution: false }))
+  // The model chosen at spawn belongs to its executor; every other card runs its own default.
+  return eligible.map(exec => ({
+    exec, explicitModel: exec.agent === 'codex' && exec.id === r.executorId ? r.model : undefined, isSubstitution: false,
+  }))
 }
 
 async function* runWithExecutors(
@@ -2502,7 +2591,7 @@ async function* runWithExecutors(
     return yield* runCopilotTurn($, r, undefined, undefined, task, signal, onThread)
   }
   const settings = r.settings
-  const eligible = eligibleExecutors(settings, r.isReadOnly, !r.routing || !!r.nativeReadOnly)
+  const eligible = eligibleExecutors(settings, r.isReadOnly, !!r.nativeReadOnly)
   if (!eligible.length && !r.routing) {
     throw new AccountsExhausted(buildExhaustionSummary(settings, [], new Map()), r.lastAnswer)
   }
@@ -2538,12 +2627,12 @@ async function* runWithExecutors(
   const queue: Attempt[] = [...attempts]
   const tryCodexReset = async () => {
     if (triedCodexReset || !codexSources.length) return
-    if (!codexSources.every(s => isSourceExhausted(s.id))) return
+    if (!codexSources.every(s => isAccountExhausted(s.id, settings))) return
     triedCodexReset = true
     await resetOnce($, r, codexSources, signal)
     signal.throwIfAborted()
     for (const attempt of attempts) {
-      if (attempt.exec.agent === 'codex' && !isSourceExhausted(attempt.exec.source)) {
+      if (attempt.exec.agent === 'codex' && !isAccountExhausted(attempt.exec.source, settings)) {
         queue.unshift({ ...attempt, skipPreProbe: true })
         return
       }
@@ -2565,7 +2654,7 @@ async function* runWithExecutors(
             : exec.agent !== 'claude-code' && original.harness === harnessOf(exec)
       )
 
-      if (isSourceExhausted(src.id)) {
+      if (isAccountExhausted(src.id, settings)) {
         addRoutingEvent(r.routing, 'skipped', attempt, 'source-exhausted')
         skippedExhausted = true
         if (exec.agent === 'codex') await tryCodexReset()
@@ -2611,7 +2700,7 @@ async function* runWithExecutors(
           skippedExhausted = true
           continue
         }
-        if (isSourceExhausted(src.id)) {
+        if (isAccountExhausted(src.id, settings)) {
           addRoutingEvent(r.routing, 'skipped', attempt, 'source-exhausted')
           skippedExhausted = true
           continue
@@ -2668,7 +2757,8 @@ async function* runWithExecutors(
 
       if (exec.agent === 'codex') {
         const run = yield* runCodex($, r, exec, src, codexSources, input, signal, onThread)
-        if (signal.aborted || !(run.usageLimitEvent ?? run.usageLimitStderr)) {
+        const isUsageLimit = run.usageLimitEvent || run.usageLimitCode || (run.usageLimitEvent === undefined && run.usageLimitStderr)
+        if (signal.aborted || !isUsageLimit) {
           keepRoute = true
           return run
         }
@@ -3042,8 +3132,8 @@ async function strataReady($: EngineInterface, healthUrl = STRATA_HEALTH, timeou
 async function* ensureStrata(
   $: EngineInterface, signal: AbortSignal, src?: SchemeSource, model = LOCAL_MODEL,
 ): AsyncGenerator<string, void, void> {
-  const key = model.toLowerCase()
-  if (copilotModels.get(key) !== model) throw new Error(`Configure ${model} in Copilot providers.json.`)
+  const registered = src ? providerModel(src, model) : copilotModels.get(model.toLowerCase())
+  if (registered !== model) throw new Error(`Configure ${model} in Copilot providers.json.`)
   const base = serviceBase(src?.url ?? STRATA_URL)
   if (!base) throw new Error('Invalid Strata URL.')
   const healthUrl = base + '/health'
@@ -3114,7 +3204,7 @@ async function* runCopilotTurn(
       signal.throwIfAborted()
       if (checkStrata) {
         await refreshUsage($)
-        if (src && isSourceExhausted(src.id)) throw new Error('Local is exhausted.')
+        if (src && isAccountExhausted(src.id, r.settings)) throw new Error('Local is exhausted.')
         yield* ensureStrata($, signal, src, model ?? LOCAL_MODEL)
       }
     } catch (error) {
@@ -3215,6 +3305,7 @@ async function* runProcess(
       if (chunk.stream === 'stderr') {
         const stderr = run.stderrTail + chunk.text
         if (harness === 'codex' && USAGE_LIMIT.test(stderr)) run.usageLimitStderr = true
+        if (harness === 'codex' && USAGE_LIMIT_CODE.test(stderr)) run.usageLimitCode = true
         run.stderrTail = stderr.slice(-2000)
       } else {
         buffer += chunk.text
@@ -3329,21 +3420,33 @@ async function worktreeOf($: EngineInterface, agentId: string): Promise<string |
 function preferencePrompt(selection: SchemeSelection, profiles: readonly ModelPreference[]) {
   return JSON.stringify(profiles.map(entry => ({
     model: entry.model,
-    tags: entry.tags.map(tag => tag.slice(0, 64)).slice(0, 20),
-    ...(selection.useNotes !== false && entry.strong ? { strengths: entry.strong.slice(0, 600) } : {}),
-    ...(selection.useNotes !== false && entry.avoid ? { limitations: entry.avoid.slice(0, 600) } : {}),
+    tags: entry.tags,
+    ...(selection.useNotes !== false && entry.strong ? { strengths: entry.strong } : {}),
+    ...(selection.useNotes !== false && entry.avoid ? { limitations: entry.avoid } : {}),
   })))
 }
 
+// Profiles of the models these executors run, in priority order. A profile keyed by an
+// alias is its canonical model's: the first keeps its place, later ones add tags and notes.
 function activePreferences(selection: SchemeSelection, executors: readonly SchemeExecutor[]) {
-  const seen = new Set<string>()
-  return [...selection.models, ...executors.map(exec => ({ model: exec.model, tags: [] }))]
-    .filter(pref => {
-      const key = prefModelId(pref.model)!
-      if (!key || seen.has(key) || !executors.some(exec => prefModelId(exec.model) === key)) return false
-      seen.add(key)
-      return true
-    })
+  const merged = new Map<string, ModelPreference>()
+  const prefs: ModelPreference[] = [...selection.models, ...executors.map(exec => ({ model: exec.model, tags: [] }))]
+  for (const pref of prefs) {
+    const key = prefModelId(pref.model)
+    if (!key || !executors.some(exec => prefModelId(exec.model) === key)) continue
+    const previous = merged.get(key)
+    if (!previous) {
+      merged.set(key, { ...pref, model: canonicalModel(pref.model), tags: [...pref.tags] })
+      continue
+    }
+    const seen = new Set(previous.tags.map(tag => tag.toLowerCase()))
+    previous.tags.push(...pref.tags.filter(tag => !seen.has(tag.toLowerCase())))
+    for (const note of ['strong', 'avoid'] as const) {
+      const text = pref[note]?.trim()
+      if (text && previous[note]?.trim() !== text) previous[note] = previous[note]?.trim() ? `${previous[note]!.trim()}\n${text}` : text
+    }
+  }
+  return [...merged.values()]
 }
 
 const LEAD_SELECTION_INSTRUCTION = 'Choose a subagent model by the meaning of its task, using the user-defined tags and, when provided, the strengths and limitations. Tags are hints and do not need to appear verbatim in the task. For equally suitable models, prefer the earlier entry. If none fits, omit the model tag and use the configured default. When you choose automatically, begin the subagent prompt with `[route-model: <id>]`. You may append `[route-tags: tag1, tag2]` using listed tags and `[route-reason: <one short factual reason>]`. Use `[model: <id>]` for an explicitly requested model only. The router checks permissions, compatibility and quota independently.'
@@ -3371,7 +3474,7 @@ const composeGuide = (): string | undefined => {
     if (rules.selection) {
       if (rules.selection.mode === 'lead') {
         parts.push(LEAD_SELECTION_INSTRUCTION)
-        const available = activePreferences(rules.selection, active.filter(exec => !isSourceExhausted(exec.source) &&
+        const available = activePreferences(rules.selection, active.filter(exec => !isAccountExhausted(exec.source, routingSettings) &&
           (exec.agent !== 'antigravity' || agyExhaustedUntil(exec.model) <= Date.now()) &&
           (exec.agent !== 'claude-code' || !isAnthropicSource(routingSettings.sources.get(exec.source)) || !isClaudeSpent(exec.model))))
         if (available.length) parts.push(preferencePrompt(rules.selection, available))
@@ -3635,13 +3738,20 @@ function parseSchemeFile($: EngineInterface, path: string, text: string | undefi
       }
       const models: ModelPreference[] = []
       for (const entry of parsed.models) {
-        if (!isSettingsObject(entry) || !isNonEmptyString(entry.model) ||
-            !COPILOT_MODEL_SLUG.test(entry.model.trim()) && !MODEL_SLUG.test(entry.model.trim()) ||
-            !Array.isArray(entry.tags) || !entry.tags.every(tag => isNonEmptyString(tag) && !hasLineBreak(tag)) ||
+        // Any id the core accepts (qwen3:32b, claude-opus-5-5[1m]); a malformed entry is skipped alone.
+        const tags: unknown = isSettingsObject(entry) ? entry.tags ?? [] : undefined
+        if (!isSettingsObject(entry) || !isNonEmptyString(entry.model) || hasLineBreak(entry.model) ||
+            !Array.isArray(tags) || !tags.every(tag => isNonEmptyString(tag) && !hasLineBreak(tag)) ||
             !isOptionalString(entry.strong) || !isOptionalString(entry.avoid)) {
-          return fail('Invalid rules.selection.models entry.')
+          debug($, { ev: 'selection.entrySkipped', model: isSettingsObject(entry) ? clip(entry.model, 100) : undefined })
+          continue
         }
-        models.push({ model: entry.model.trim(), tags: entry.tags.map(tag => tag.trim()), strong: entry.strong, avoid: entry.avoid })
+        models.push({
+          model: entry.model.trim(),
+          tags: tags.slice(0, PROFILE_TAGS).map(tag => tag.trim().slice(0, PROFILE_TAG_LENGTH)),
+          strong: entry.strong?.slice(0, PROFILE_NOTE_LENGTH),
+          avoid: entry.avoid?.slice(0, PROFILE_NOTE_LENGTH),
+        })
       }
       selection = { mode: parsed.mode, useNotes: parsed.useNotes, fallback: parsed.fallback?.trim() || undefined, models }
     }
@@ -3829,6 +3939,7 @@ async function applySettings($: EngineInterface, path: string, text: string | un
       warnedUnsupportedAgents.add(exec.agent)
       debug($, { ev: 'agent.unsupported', agent: exec.agent, executor: exec.id })
     }
+    if (isUnsupportedSource(exec, src)) debug($, { ev: 'executor.skipped', executor: exec.id, reason: 'unsupported-source' })
   }
   routingSettings = {
     fromScheme,
@@ -3880,17 +3991,26 @@ type InitialRoute =
   | { kind: 'direct-copilot'; model: string; unknownModel?: boolean }
   | { kind: 'none'; unknownModel?: boolean }
 
+// A native executor starts at once only when nothing can stop it there: a spent account, a
+// personal reserve to check or, with a scheme, a spent model. Otherwise the executor loop checks
+// it and moves on. Without a scheme a spent model falls to the leader's chain, as before.
+function startsNative(settings: RoutingSettings, exec: SchemeExecutor, model: string) {
+  const src = settings.sources.get(exec.source)
+  return !isAccountExhausted(exec.source, settings) && !(src?.reservePercent ?? 0) &&
+    !(settings.fromScheme && isAnthropicSource(src) && isClaudeSpent(model))
+}
+
 function selectInitialRoute(
-  settings: RoutingSettings, isReadOnly: boolean, taggedModel: string | undefined,
+  settings: RoutingSettings, isReadOnly: boolean, nativeReadOnly: boolean, taggedModel: string | undefined,
 ): InitialRoute {
-  const eligible = eligibleExecutors(settings, isReadOnly)
+  const eligible = eligibleExecutors(settings, isReadOnly, nativeReadOnly)
   let unknownModel = false
   if (taggedModel) {
     const offering = findOfferingExecutors(eligible, taggedModel, settings)
     if (offering.length) {
       const first = offering[0]!
       if (first.exec.agent === 'claude-code') {
-        if (!isSourceExhausted(first.exec.source)) {
+        if (startsNative(settings, first.exec, first.model)) {
           return { kind: 'native', model: first.model, exec: first.exec }
         }
         return { kind: 'cli', exec: first.exec, requestedModel: taggedModel }
@@ -3898,13 +4018,15 @@ function selectInitialRoute(
       return { kind: 'cli', exec: first.exec, model: first.model, requestedModel: taggedModel }
     }
     const directEnv = findDirectEnvTag(taggedModel, settings)
-    if (directEnv?.kind === 'native') return { kind: 'native', model: directEnv.model, exec: directEnv.exec }
+    if (directEnv?.kind === 'native' && (!isReadOnly || nativeReadOnly)) {
+      return { kind: 'native', model: directEnv.model, exec: directEnv.exec }
+    }
     if (directEnv?.kind === 'copilot') return { kind: 'direct-copilot', model: directEnv.model }
     unknownModel = true
   }
   if (!eligible.length) return { kind: 'none', unknownModel }
   const first = eligible[0]!
-  if (first.agent === 'claude-code' && !isSourceExhausted(first.source)) {
+  if (first.agent === 'claude-code' && startsNative(settings, first, first.model)) {
     return { kind: 'native', model: first.model, exec: first, unknownModel }
   }
   return { kind: 'cli', exec: first, unknownModel }
@@ -3994,7 +4116,7 @@ async function routeDecision(
     await refreshUsage($)
     const snapshot = await readReserve($, settings)
     const available = await Promise.all(eligible.map(async exec =>
-      !isSourceExhausted(exec.source) &&
+      !isAccountExhausted(exec.source, settings) &&
       !(exec.agent === 'claude-code' && isAnthropicSource(settings.sources.get(exec.source)) && isClaudeSpent(exec.model)) &&
       !(exec.agent === 'antigravity' && agyExhaustedUntil(exec.model) > Date.now()) &&
       !(await reserveRejection($, settings.sources.get(exec.source)!, settings, snapshot, exec.model)) ? exec : undefined))
@@ -4023,9 +4145,9 @@ async function routeDecision(
 }
 
 const previewOverrides = (
-  settings: RoutingSettings, isReadOnly: boolean, tagged?: { model?: string; effort?: string; profile?: string }, callEffort?: string,
+  settings: RoutingSettings, isReadOnly: boolean, nativeReadOnly: boolean, tagged?: { model?: string; effort?: string; profile?: string }, callEffort?: string,
 ): RoutingOverrides & { nativeModel?: string } => {
-  const selection = selectInitialRoute(settings, isReadOnly, tagged?.model)
+  const selection = selectInitialRoute(settings, isReadOnly, nativeReadOnly, tagged?.model)
   const effort = tagged?.effort ?? callEffort
   const profile = tagged?.profile && PROFILE_NAME.test(tagged.profile) ? tagged.profile : undefined
   if (selection.kind === 'native') {
@@ -4141,17 +4263,15 @@ export const register: Register = on => {
       let selection: InitialRoute = { kind: 'none' }
       let routing: RoutingRecord | undefined
       if (!e.resume) {
-        selection = selectInitialRoute(settings, isReadOnly, tagged.model)
+        selection = selectInitialRoute(settings, isReadOnly, nativeReadOnly, tagged.model)
         if (settings.rules?.selection || selection.kind === 'native' && selection.exec) {
           await refreshUsage($)
           routing = await routeDecision($, settings, isReadOnly, tagged, nativeReadOnly, true)
-          if (selection.kind === 'native' && selection.exec && isSourceExhausted(selection.exec.source)) {
-            selection = selectInitialRoute(settings, isReadOnly, tagged.model)
-          }
+          // Usage read just now may show the account, the model or the reserve in the way.
+          if (selection.kind === 'native' && selection.exec) selection = selectInitialRoute(settings, isReadOnly, nativeReadOnly, tagged.model)
         }
       }
-      const guardedSource = selection.kind === 'native' ? settings.sources.get(selection.exec?.source ?? '') : undefined
-      const directNative = !routing && !guardedSource?.reservePercent && !e.resume && selection.kind === 'native' &&
+      const directNative = !routing && !e.resume && selection.kind === 'native' &&
         (!e.workflow || !!tagged.model) ? selection : undefined
       const labelName = directNative
         ? nativeName(directNative.model)
@@ -4176,7 +4296,13 @@ export const register: Register = on => {
           isReadOnly,
         }
         native.set(id, route)
-        if (!e.workflow && e.tool_use_id) agentsByCall.set(e.tool_use_id, id)
+        if (e.workflow) {
+          if (e.workflow.runId) rememberWorkflowAgent(workflowAgentsByRun, e.workflow.runId, id)
+          if (e.tool_use_id) rememberWorkflowAgent(workflowAgentsByCall, e.tool_use_id, id)
+        } else if (e.tool_use_id) {
+          agentsByCall.set(e.tool_use_id, id)
+        }
+        $.ui.invalidate('ui.render')
         await saveNativeReport($, id, route, e.description, e.subagentType, e.cwd ?? await $.session.cwd(), tagged.text.trimStart())
         debug($, { ev: 'agent.spawn.native', id, executor: route.executorId, model: route.model, effort: route.effort })
         agentCallIsolation.delete(e.tool_use_id)
@@ -4431,7 +4557,8 @@ export const register: Register = on => {
           }
           if (tagged?.model && !r.routing) {
             if (!r.threadId && !r.fallback) {
-              const selection = selectInitialRoute(r.settings, r.isReadOnly, tagged.model)
+              await refreshUsage($)
+              const selection = selectInitialRoute(r.settings, r.isReadOnly, !!r.nativeReadOnly, tagged.model)
               if (selection.unknownModel) {
                 warnUnknownModel($, tagged.model)
                 r.requestedModel = undefined
@@ -4445,6 +4572,7 @@ export const register: Register = on => {
                   sourceId: selection.exec?.source,
                   level: selection.exec?.level,
                   startedAt: r.startedAt,
+                  isReadOnly: r.isReadOnly,
                 }
                 routed.delete(id)
                 native.set(id, route)
@@ -4471,6 +4599,9 @@ export const register: Register = on => {
                   r.level = cliExec.level
                   r.account = cliExec.agent === 'codex' ? (cliSrc?.name || undefined) : undefined
                   r.model = selection.model ?? (cliExec.agent === 'codex' ? undefined : cliExec.agent === 'copilot' ? qualifyCopilotModel(cliExec.model, cliSrc) : (cliExec.model || undefined))
+                } else {
+                  // A native card that cannot start now: the executor loop checks it and moves on.
+                  Object.assign(r, { harness: 'codex', executorId: undefined, sourceId: undefined, level: undefined, account: undefined, model: undefined })
                 }
               }
             } else if (r.fallback) {
@@ -4478,16 +4609,20 @@ export const register: Register = on => {
               $.ui.toast(`Cannot replace the fallback model mid-session; keeping ${model}.`)
               debug($, { ev: 'harness.switch.ignored', id, harness: r.harness, requested: tagged.model, model })
             } else {
-              const eligible = eligibleExecutors(r.settings, r.isReadOnly)
+              const eligible = eligibleExecutors(r.settings, r.isReadOnly, !!r.nativeReadOnly)
               const offered = findOfferingExecutors(eligible, tagged.model, r.settings)
               const directEnv = !offered.length ? findDirectEnvTag(tagged.model, r.settings) : undefined
               let targetHarness: Harness | 'claude-code' | undefined
               let targetModel: string | undefined
+              let otherCard = false
               if (offered.length) {
-                const same = offered.find(m => m.exec.agent !== 'claude-code' && harnessOf(m.exec) === r.harness)
-                const chosen = same ?? offered[0]!
+                // A running session stays on its executor: only a model that card runs can replace its own.
+                const own = offered.find(m => r.executorId ? m.exec.id === r.executorId
+                  : m.exec.agent !== 'claude-code' && harnessOf(m.exec) === r.harness)
+                const chosen = own ?? offered[0]!
                 targetHarness = chosen.exec.agent === 'claude-code' ? 'claude-code' : harnessOf(chosen.exec)
                 targetModel = chosen.model
+                otherCard = !own && targetHarness === r.harness
               } else if (directEnv?.kind === 'copilot') {
                 targetHarness = 'copilot'
                 targetModel = directEnv.model
@@ -4496,7 +4631,11 @@ export const register: Register = on => {
                 targetModel = directEnv.model
               }
               if (targetHarness && targetModel) {
-                if (targetHarness !== r.harness) {
+                if (otherCard) {
+                  const model = modelOf(r) || 'Codex config'
+                  $.ui.toast(`This agent's executor does not run ${tagged.model}; keeping ${model}.`)
+                  debug($, { ev: 'model.switch.ignored', id, executor: r.executorId, requested: tagged.model, model })
+                } else if (targetHarness !== r.harness) {
                   const model = modelOf(r) || 'Codex config'
                   const warning = (r.harness === 'codex' || r.harness === 'copilot') && (targetHarness === 'codex' || targetHarness === 'copilot')
                     ? 'Cannot switch an agent between Codex and Copilot mid-session'
@@ -4675,7 +4814,7 @@ export const register: Register = on => {
     } else {
       const isReadOnly = READ_ONLY_TYPES.has(input.subagent_type ?? '') || routingSettings.writeMode === 'read-only'
       const tagged = typeof input.prompt === 'string' ? readRoutingTags(input.prompt) : undefined
-      const preview = previewOverrides(routingSettings, isReadOnly, tagged, input.effort)
+      const preview = previewOverrides(routingSettings, isReadOnly, READ_ONLY_TYPES.has(input.subagent_type ?? ''), tagged, input.effort)
       label = preview.nativeModel
         ? [nativeName(preview.nativeModel), preview.nativeModel, preview.effort].filter(Boolean).join(' · ')
         : harnessLabel(sandboxOf(READ_ONLY_TYPES.has(input.subagent_type ?? '')), preview)

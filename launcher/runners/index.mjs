@@ -6,6 +6,7 @@ import {
   loadRoutingModelData,
   readRoutingTags,
   readSelectionCatalog,
+  resolveModelAlias,
   routeNext,
   routeTask,
 } from '../core/route.mjs';
@@ -78,8 +79,15 @@ export async function runAgentTurn(ctx, route, opts) {
   }
 }
 
+// Claude subscription limits and Antigravity quota pools apply to one model (pool), not the whole source.
+function exhaustionReason(route) {
+  return route.agent === 'antigravity' || (route.agent === 'claude-code' && route.sourceConfig?.vendor === 'anthropic')
+    ? 'model-exhausted'
+    : 'source-exhausted';
+}
+
 /**
- * Record source or quota pool exhaustion in `~/.orchestration/usage.json`.
+ * Record source, Claude model or quota pool exhaustion in `~/.orchestration/usage.json`.
  * NEVER consumes any reset credit.
  */
 export async function markSourceExhausted(ctx, route, untilMs) {
@@ -97,16 +105,8 @@ export async function markSourceExhausted(ctx, route, untilMs) {
       return u;
     }
 
-    const srcId = route.source;
-    const prev = u.sources[srcId] && typeof u.sources[srcId] === 'object' ? u.sources[srcId] : {};
-    const prevUntil = typeof prev.exhaustedUntil === 'number' ? prev.exhaustedUntil : 0;
-    u.sources[srcId] = {
-      ...prev,
-      exhaustedUntil: Math.max(prevUntil, safeUntil),
-    };
-
     if (route.agent === 'claude-code' && route.sourceConfig?.vendor === 'anthropic' && route.model) {
-      const key = route.model.toLowerCase();
+      const key = resolveModelAlias(route.model).toLowerCase();
       const prevModel = u.models[key] && typeof u.models[key] === 'object' ? u.models[key] : {};
       const prevModelUntil =
         typeof prevModel.exhaustedUntil === 'number'
@@ -118,7 +118,16 @@ export async function markSourceExhausted(ctx, route, untilMs) {
         ...prevModel,
         exhaustedUntil: Math.max(prevModelUntil, safeUntil),
       };
+      return u;
     }
+
+    const srcId = route.source;
+    const prev = u.sources[srcId] && typeof u.sources[srcId] === 'object' ? u.sources[srcId] : {};
+    const prevUntil = typeof prev.exhaustedUntil === 'number' ? prev.exhaustedUntil : 0;
+    u.sources[srcId] = {
+      ...prev,
+      exhaustedUntil: Math.max(prevUntil, safeUntil),
+    };
 
     return u;
   }, ctx);
@@ -503,8 +512,10 @@ export class AgentManager {
   async _runTurnWithMigration(agent, message, isFollowUp) {
     let promptForTurn = message;
     let turnIsFollowUp = isFollowUp;
+    // The earlier answer is context for a migration; the result is this turn's own answer.
     let previousAnswer = agent.lastAnswer;
     let previousAgent = agent.route.agent;
+    agent.lastAnswer = '';
 
     while (true) {
       if (agent.stoppedByUser) {
@@ -588,6 +599,11 @@ export class AgentManager {
           previousAnswer = result.answer;
         }
 
+        // A finished turn is done even if a limit error was reported on the way.
+        if (result.isComplete && !result.error) {
+          return { ok: true };
+        }
+
         if (result.exhausted) {
           const prevAgentBeforeMove = agent.route.agent;
           const migrated = await this._handleExhaustion(
@@ -596,17 +612,13 @@ export class AgentManager {
             previousAnswer,
             message,
             prevAgentBeforeMove,
-            agent.route.agent === 'antigravity' ? 'model-exhausted' : 'source-exhausted',
+            exhaustionReason(agent.route),
           );
           if (!migrated.ok) return migrated;
           promptForTurn = migrated.prompt;
           turnIsFollowUp = false;
           previousAgent = agent.route.agent;
           continue;
-        }
-
-        if (result.isComplete && !result.error) {
-          return { ok: true };
         }
 
         if (!result.isComplete && result.answer) {
@@ -739,11 +751,14 @@ export class AgentManager {
     agent.stoppedByUser = false;
     agent.delivered = false;
     agent.activity = 'resuming';
-    await this._startTurn(agent, text, true);
+    // Messages queued before a failed turn still run first, in the order they were sent.
+    agent.queue.push(text);
+    await this._startTurn(agent, agent.queue.shift(), true);
 
     return {
       id: agent.id,
       status: 'running',
+      ...(agent.queue.length > 0 ? { queued: agent.queue.length } : {}),
       resumed: Boolean(agent.threadId),
       executor: agent.route.executor,
       agent: agent.route.agent,

@@ -2704,9 +2704,11 @@ check('a Codex source sharing Main account id is never reset, while Second with 
   const result = await f.step(0, 'guard-same-acct')
   expect(f.input(result.chunks).message).toContain('done')
   expect(f.rpcCalls.filter(call => call.method === consumeReset).map(call => call.home)).toEqual([second])
+  // The limit marked on the shared login blocks Main without running it.
+  expect(f.calls.map(call => call.env?.CODEX_HOME)).not.toContain(main)
   const saved = JSON.parse(f.files.get(usagePath(f))!)
   expect(saved.sources['openai-own'].lastResetAttempt).toBeUndefined()
-  expect(saved.sources['openai-main'].lastResetAttempt).toBeUndefined()
+  expect(saved.sources['openai-main']?.lastResetAttempt).toBeUndefined()
   expect(saved.sources['openai-second'].lastResetAttempt.outcome).toBe('reset')
 })
 
@@ -3289,4 +3291,196 @@ check('session.measure writes claude-usage.json atomically when rate-limit windo
   })
   expect(f.versions.get(path)).toBe(2)
   expect(JSON.parse(f.files.get(path)!).windows[0].usedPercent).toBe(14)
+})
+
+// The cards of preferenceScheme without model profiles: routing by levels.
+function levelsScheme(f: Fixture, levels: object[]) {
+  const { rules: _rules, subagents: _subagents, ...scheme } = preferenceScheme(f)
+  return { ...scheme, subagents: { levels } }
+}
+const opusCard = { id: 'claude-opus', agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-5' }
+const astraCard = { id: 'codex-main', agent: 'codex', source: 'openai-main', model: 'gpt-6.3-astra' }
+
+check('levels mode runs native Claude only on the leader account and with engine-enforced read-only', async (_, f) => {
+  const scheme = levelsScheme(f, [{ id: 'l1', executors: [opusCard] }, { id: 'l2', executors: [astraCard] }])
+  f.put(schemePath(f), JSON.stringify({ ...scheme, subagents: { ...scheme.subagents, sandbox: 'read-only' } }))
+  await f.start()
+  await f.spawn({ prompt: '[model: claude-opus-5-5] read' }, 'writer')
+  await f.step(0, 'writer')
+  expect(f.engineSteps).toEqual([])
+  sandbox(f.calls[0]!.argv, 'read-only')
+  await f.spawn({ prompt: '[model: claude-opus-5-5] read', permissionMode: 'plan' }, 'planner')
+  await f.step(0, 'planner')
+  expect(f.engineSteps.map(step => step.model)).toEqual(['claude-opus-5-5'])
+
+  scheme.sources.push({ id: 'other-claude', kind: 'subscription', vendor: 'anthropic', name: 'Other' })
+  scheme.orchestrators[0]!.source = 'other-claude'
+  f.put(schemePath(f), JSON.stringify(scheme))
+  await f.spawn({ prompt: '[model: claude-opus-5-5] write' }, 'other-account')
+  await f.step(0, 'other-account')
+  expect(f.engineSteps).toHaveLength(1)
+  expect(option(f.calls[1]!.argv, '-m')).toBe('gpt-6.3-astra')
+})
+
+check('a spent Claude model or a reserve sends a levels request on along the levels', async ($, f) => {
+  const scheme = levelsScheme(f, [{ id: 'l1', executors: [opusCard] }, { id: 'l2', executors: [astraCard] }])
+  scheme.orchestrators[0]!.models.push({ model: 'claude-sonnet-5-5' })
+  f.put(schemePath(f), JSON.stringify(scheme))
+  f.put(usagePath(f), JSON.stringify({ sources: {}, models: { 'claude-opus-5-5': { exhaustedUntil: Date.now() + 3_600_000 } } }))
+  await f.start()
+  await f.spawn({ prompt: '[model: opus] write' }, 'spent')
+  await f.step(0, 'spent')
+  expect(option(f.calls[0]!.argv, '-m')).toBe('gpt-6.3-astra')
+
+  scheme.sources[2]!.reservePercent = 100
+  f.put(schemePath(f), JSON.stringify(scheme))
+  f.put(usagePath(f), JSON.stringify({ sources: {}, models: {} }))
+  await f.spawn({ workflow: { runId: 'wf_reserve', agentIndex: 0 }, prompt: 'placeholder' }, 'reserved')
+  await $.turn.start({ agentId: 'reserved', turnId: 'first', text: '[model: opus] write' })
+  await f.step(0, 'reserved', 'first')
+  expect(f.engineSteps).toEqual([])
+  expect(option(f.calls[1]!.argv, '-m')).toBe('gpt-6.3-astra')
+})
+
+check('without a scheme a spent Claude model still falls to the next chain model', async (_, f) => {
+  f.put(usagePath(f), JSON.stringify({ sources: {}, models: { 'claude-opus-5-5': { exhaustedUntil: Date.now() + 3_600_000 } } }))
+  await f.start()
+  await f.spawn({ prompt: '[model: opus] write' })
+  await f.step()
+  expect(f.engineSteps.map(step => step.model)).toEqual(['claude-sonnet-5-5'])
+  expect(f.calls).toEqual([])
+})
+
+check('a mark on one subscription closes the other sources of that vendor', async (_, f) => {
+  const scheme = levelsScheme(f, [
+    { id: 'l1', executors: [{ id: 'agy-work', agent: 'antigravity', source: 'google-work', model: 'gemini-4-neon-high' }] },
+    { id: 'l2', executors: [astraCard] },
+  ])
+  scheme.sources.push(
+    { id: 'google', kind: 'subscription', vendor: 'google', name: 'Google AI' },
+    { id: 'google-work', kind: 'subscription', vendor: 'google', name: 'Google AI Work' },
+  )
+  f.put(schemePath(f), JSON.stringify(scheme))
+  f.put(usagePath(f), JSON.stringify({ sources: { google: { exhaustedUntil: Date.now() + 3_600_000 } }, models: {} }))
+  await f.start()
+  await f.spawn()
+  await f.step()
+  expect(f.calls.map(call => call.argv[0])).toEqual(['fake-codex'])
+  expect(option(f.calls[0]!.argv, '-m')).toBe('gpt-6.3-astra')
+})
+
+check('levels mode gives each card its own model and keeps a running session on its card', async ($, f) => {
+  const scheme = levelsScheme(f, [
+    { id: 'l1', executors: [
+      { id: 'codex-api', agent: 'codex', source: 'router', model: 'gpt-6.3-astra' },
+      { id: 'copilot', agent: 'copilot', source: 'github', model: 'auto' },
+    ] },
+    { id: 'l2', executors: [astraCard, { id: 'codex-second', agent: 'codex', source: 'openai-second', model: 'gpt-6.2-sol' }] },
+  ])
+  scheme.sources.push(
+    { id: 'router', kind: 'api', vendor: 'openrouter', name: 'Router' },
+    { id: 'github', kind: 'subscription', vendor: 'github', name: 'Copilot' },
+  )
+  f.put(schemePath(f), JSON.stringify(scheme))
+  f.put(usagePath(f), JSON.stringify({ sources: { github: { exhaustedUntil: Date.now() + 3_600_000 } }, models: {} }))
+  await f.start()
+  await f.spawn()
+  await f.step()
+  expect(f.calls[0]!.env?.CODEX_HOME).toBe(scheme.sources[1]!.home)
+  expect(option(f.calls[0]!.argv, '-m')).toBe('gpt-6.3-astra')
+  await $.turn.start({ agentId: 'agent-1', turnId: 'switch', text: '[model: gpt-6.2-sol] go on' })
+  await f.step(0, 'agent-1', 'switch')
+  expect(f.calls[1]!.argv).toContain('resume')
+  expect(f.calls[1]!.env?.CODEX_HOME).toBe(scheme.sources[1]!.home)
+  expect(option(f.calls[1]!.argv, '-m')).toBe('gpt-6.3-astra')
+  expect(f.toasts).toEqual(["This agent's executor does not run gpt-6.2-sol; keeping gpt-6.3-astra."])
+})
+
+check('a local card runs only the models of its own source', async (_, f) => {
+  f.put(`${f.root}/.copilot/providers.json`, providersJson(qwen, { id: 'foo', provider: 'remote' }))
+  f.put(schemePath(f), JSON.stringify(levelsScheme(f, [
+    { id: 'l1', executors: [
+      { id: 'local-claude', agent: 'claude-code', source: 'strata', model: 'local', models: ['local', 'claude-opus-5-5'], tasks: 'read-only' },
+      astraCard,
+    ] },
+    { id: 'l2', executors: [{ id: 'strata-worker', agent: 'copilot', source: 'strata', model: 'qwen4' }] },
+  ])))
+  await f.start()
+  for (const model of ['remote/foo', 'local']) {
+    await f.spawn({ prompt: `[model: ${model}] write` }, model.replace('/', '-'))
+    await f.step(0, model.replace('/', '-'))
+    expect(f.calls.at(-1)!.argv[0]).toBe('fake-codex')
+  }
+  f.gatewayUp = true
+  await f.start({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:8796' })
+  await f.spawn({ subagentType: 'Explore', prompt: '[model: opus] read' }, 'reader')
+  await f.step(0, 'reader')
+  expect(f.engineSteps.map(step => step.model)).not.toContain('claude-opus-5-5')
+})
+
+check('model profiles accept any core model id, merge an alias into its model and reach the lead whole', async ($, f) => {
+  const scheme = preferenceScheme(f, 'priority')
+  const tags = Array.from({ length: 25 }, (_, i) => `тег-${i}`)
+  scheme.rules.selection.models = [
+    { model: 'opus', tags: ['сюжет'] },
+    { model: 'gpt-6.3-astra', tags, strong: 'а'.repeat(900) + ' конец заметки' },
+    { model: 'claude-opus-5-5', tags: ['диалоги'] },
+    { model: 'qwen3:32b', tags: [] },
+    { model: 'claude-opus-5-5[1m]', tags: [] },
+  ] as typeof scheme.rules.selection.models
+  f.put(schemePath(f), JSON.stringify(scheme))
+  await f.start()
+  await f.spawn()
+  await f.step()
+  expect(f.toasts).toEqual([])
+  expect(f.calls).toEqual([])
+  expect(f.engineSteps.map(step => step.model)).toEqual(['claude-opus-5-5'])
+
+  scheme.rules.selection.mode = 'lead'
+  f.put(schemePath(f), JSON.stringify(scheme))
+  await f.start()
+  const guide = (await $.prompt.compose(composeFor(['Agent']))).sections.at(-1)?.text ?? ''
+  const profiles = JSON.parse(guide.split('\n\n').at(-1)!) as { model: string; tags: string[]; strengths?: string }[]
+  expect(profiles.map(profile => profile.model)).toEqual(['claude-opus-5-5', 'gpt-6.3-astra'])
+  expect(profiles[0]!.tags).toEqual(['сюжет', 'диалоги'])
+  expect(profiles[1]!.tags).toEqual(tags)
+  expect(profiles[1]!.strengths).toContain('конец заметки')
+})
+
+check('a usage-limit code on stderr moves on even beside a generic JSON error', async (_, f) => {
+  const { main, second, vars } = testAccounts(f)
+  f.codexFailure = request => request.env?.CODEX_HOME === main
+    ? { event: { type: 'turn.failed', error: { message: 'Request failed' } }, stderr: 'ERROR: usage_limit_reached' }
+    : undefined
+  await f.start(vars)
+  await f.spawn()
+  const result = await f.step()
+  expect(f.calls.map(call => call.env?.CODEX_HOME)).toEqual([main, second])
+  expect(f.input(result.chunks).message).toContain('done')
+})
+
+check('an effort suffix of a Gemini model gives way to a task effort only', async (_, f) => {
+  const scheme = levelsScheme(f, [{ id: 'l1', executors: [
+    { id: 'agy', agent: 'antigravity', source: 'google', model: 'gemini-4-neon-high', effort: 'low' },
+  ] }])
+  scheme.sources.push({ id: 'google', kind: 'subscription', vendor: 'google', name: 'Google AI' })
+  f.put(schemePath(f), JSON.stringify(scheme))
+  await f.start()
+  await f.spawn({}, 'card-effort')
+  await f.step(0, 'card-effort')
+  await f.spawn({ prompt: '[effort: low] task' }, 'task-effort')
+  await f.step(0, 'task-effort')
+  expect(f.calls.map(({ argv }) => [option(argv, '--model'), option(argv, '--effort')])).toEqual([
+    ['gemini-4-neon-high', 'high'], ['gemini-4-neon-low', 'low'],
+  ])
+})
+
+check('a Workflow row counts agents that run in the Claude Code loop', async ($, f) => {
+  f.put(schemePath(f), JSON.stringify(levelsScheme(f, [{ id: 'l1', executors: [astraCard] }, { id: 'l2', executors: [opusCard] }])))
+  await f.start()
+  const ui = await mountWorkflowRow($)
+  try {
+    await f.spawn({ tool_use_id: 'workflow-call', workflow: { runId: 'wf_native', agentIndex: 0 }, prompt: '[model: opus] task' })
+    expect(await ui.label()).toBe('agents: Claude · claude-opus-5-5 ×1')
+  } finally { await ui.unmount() }
 })

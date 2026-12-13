@@ -9,6 +9,7 @@ import {
   applyOrchestrators,
   loadScheme,
   saveScheme,
+  updateCodexConfigToml,
 } from '../core/index.mjs';
 
 describe('applyOrchestrators edits only its keys and managed block', () => {
@@ -233,5 +234,70 @@ describe('saveScheme applies only orchestrator changes', () => {
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('applyOrchestrators follows the agent of each entry', () => {
+  const ctxFor = (dir) => ({ home: dir, env: { USERPROFILE: dir }, userEnv: {}, nodePath: 'C:\\node\\node.exe', launcherDir: 'D:\\launcher' });
+  const sources = (dir) => [
+    { id: 'anthropic', kind: 'subscription', vendor: 'anthropic' },
+    { id: 'a', kind: 'subscription', vendor: 'openai', home: path.join(dir, 'a') },
+    { id: 'b', kind: 'subscription', vendor: 'openai', home: path.join(dir, 'b') },
+  ];
+  const codex = (source, extra = {}) => ({ id: 'codex', agent: 'codex', source, models: [{ model: 'gpt-6.2-sol', effort: 'high' }], ...extra });
+
+  it('never writes a Claude model into config.toml, whatever the entry id', async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-apply-agent-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const scheme = {
+      version: 2,
+      sources: sources(dir),
+      orchestrators: [
+        { id: 'claude', agent: 'codex', source: 'a', models: [{ model: 'claude-fable-5-2' }] },
+        codex('b'),
+      ],
+    };
+    await applyOrchestrators(scheme, ctxFor(dir));
+    const toml = await fs.readFile(path.join(dir, 'a', 'config.toml'), 'utf8');
+    assert.ok(!toml.includes('claude-fable-5-2'));
+    assert.ok(toml.includes(MANAGED_START));
+    await assert.rejects(fs.stat(path.join(dir, '.claude', 'settings.json')));
+  });
+
+  it('removes the bridge from the old home when Codex moves, and a cleared effort from config.toml', async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-apply-move-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const ctx = ctxFor(dir);
+    const first = { version: 2, sources: sources(dir), orchestrators: [codex('a')] };
+    await applyOrchestrators(first, ctx);
+    assert.match(await fs.readFile(path.join(dir, 'a', 'config.toml'), 'utf8'), /model_reasoning_effort = "high"/);
+
+    const noEffort = structuredClone(first);
+    delete noEffort.orchestrators[0].models[0].effort;
+    await applyOrchestrators(noEffort, ctx, first);
+    const cleared = await fs.readFile(path.join(dir, 'a', 'config.toml'), 'utf8');
+    assert.ok(!cleared.includes('model_reasoning_effort'));
+    assert.ok(cleared.includes('model = "gpt-6.2-sol"'));
+
+    const moved = structuredClone(noEffort);
+    Object.assign(moved.orchestrators[0], { source: 'b', off: true });
+    await applyOrchestrators(moved, ctx, noEffort);
+    assert.ok(!(await fs.readFile(path.join(dir, 'a', 'config.toml'), 'utf8')).includes(MANAGED_START));
+  });
+});
+
+describe('updateCodexConfigToml respects TOML structure', () => {
+  const opts = { model: 'gpt-6.2-sol', enabled: true, nodePath: 'node', mcpPath: 'mcp.mjs' };
+
+  it('does not edit a model line inside a multi-line string', () => {
+    const existing = ['developer_instructions = """', 'model = "example"', '[not-a-table]', '"""', '', '[tui]', 'theme = "dark"', ''].join('\n');
+    const { content } = updateCodexConfigToml(existing, opts);
+    assert.ok(content.startsWith('model = "gpt-6.2-sol"\ndeveloper_instructions = """\nmodel = "example"\n[not-a-table]\n"""'));
+  });
+
+  it('refuses to add a second orchestration table next to a hand-written one', () => {
+    const existing = '[mcp_servers.orchestration]\ncommand = "node"\n';
+    assert.throws(() => updateCodexConfigToml(existing, opts), /orchestration/);
+    assert.equal(updateCodexConfigToml(existing, { ...opts, enabled: false }).content.match(/\[mcp_servers\.orchestration\]/g).length, 1);
   });
 });

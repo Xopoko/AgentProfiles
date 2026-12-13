@@ -256,25 +256,27 @@ export async function probeCodexRateLimits(ctx, codexBin, source) {
 }
 
 /**
- * Inspect `account/rateLimits/read` result to check if any window is >= 100% used
- * and compute the appropriate `exhaustedUntil` timestamp in ms.
+ * Inspect `account/rateLimits/read` result to check if any current window is >= 100% used
+ * and compute the appropriate `exhaustedUntil` timestamp in ms. A window whose reset has
+ * already passed is over and counts neither as spent nor as a reset time.
  */
 export function evaluateCodexLimits(limits, now = Date.now()) {
-  const rawWindows = [limits?.rateLimits?.primary, limits?.rateLimits?.secondary];
-  const isSpent = rawWindows.some((w) => (w?.usedPercent ?? 0) >= 100);
-  const windows = rawWindows.flatMap((w) => {
-    const rawReset = typeof w?.resetsAt === 'number' ? w.resetsAt : NaN;
+  const windows = [limits?.rateLimits?.primary, limits?.rateLimits?.secondary].flatMap((w) => {
+    if (!w) return [];
+    const rawReset = typeof w.resetsAt === 'number' ? w.resetsAt : NaN;
     const ms = rawReset > 1e12 ? rawReset : rawReset * 1000;
-    return Number.isFinite(ms) && ms > now && ms <= 8.64e15
-      ? [{ until: ms, full: (w?.usedPercent ?? 0) >= 100 }]
-      : [];
+    if (Number.isFinite(ms) && ms <= now) return [];
+    const until = Number.isFinite(ms) && ms <= 8.64e15 ? ms : null;
+    return [{ until, full: (w.usedPercent ?? 0) >= 100 }];
   });
-  const full = windows.filter((w) => w.full).map((w) => w.until);
+  const isSpent = windows.some((w) => w.full);
+  const timed = windows.filter((w) => w.until !== null);
+  const full = timed.filter((w) => w.full).map((w) => w.until);
   const exhaustedUntil =
     full.length > 0
       ? Math.max(...full)
-      : windows.length > 0
-        ? Math.min(...windows.map((w) => w.until))
+      : !isSpent && timed.length > 0
+        ? Math.min(...timed.map((w) => w.until))
         : now + EXHAUSTION_FALLBACK_MS;
   return { isSpent, exhaustedUntil };
 }
@@ -471,7 +473,7 @@ export async function runCodex(ctx, opts) {
     );
 
     const abortedByUser = Boolean(opts.signal?.aborted);
-    const exhausted = !abortedByUser && (spentByWatch || usageLimitEvent || usageLimitStderr);
+    const exhausted = !abortedByUser && !run.isComplete && (spentByWatch || usageLimitEvent || usageLimitStderr);
     let resetAt = watchResetAt;
     if (exhausted && !resetAt) {
       const limits = await probeCodexRateLimits(ctx, codexBin, opts.source);

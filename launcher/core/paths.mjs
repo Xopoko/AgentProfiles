@@ -175,10 +175,12 @@ export async function isFile(filePath) {
 
 /**
  * Atomically write UTF-8 text to filePath via a temporary sibling file and rename.
+ * `beforeRename` runs right before the rename; when it throws, the target is left as it was.
  * @param {string} filePath
  * @param {string} content
+ * @param {{ beforeRename?: () => unknown }} [opts]
  */
-export async function writeFileAtomic(filePath, content) {
+export async function writeFileAtomic(filePath, content, opts = {}) {
   const dir = path.dirname(filePath);
   await fs.mkdir(dir, { recursive: true });
   const tmp = path.join(
@@ -187,6 +189,7 @@ export async function writeFileAtomic(filePath, content) {
   );
   try {
     await fs.writeFile(tmp, content, 'utf8');
+    await opts.beforeRename?.();
     await fs.rename(tmp, filePath);
   } catch (err) {
     await fs.unlink(tmp).catch(() => {});
@@ -273,6 +276,8 @@ export function createContext(opts = {}) {
 
     orchestrationHome,
     schemePath: path.join(orchestrationHome, 'scheme.json'),
+    schemeLockPath: path.join(orchestrationHome, 'scheme.json.lock'),
+    applyPendingPath: path.join(orchestrationHome, 'apply-pending.json'),
     usagePath: path.join(orchestrationHome, 'usage.json'),
     usageLockPath: path.join(orchestrationHome, 'usage.json.lock'),
     claudeUsagePath: path.join(orchestrationHome, 'claude-usage.json'),

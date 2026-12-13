@@ -15,6 +15,7 @@ import {
   runCodex,
   runCopilot,
 } from '../runners/index.mjs';
+import { evaluateCodexLimits } from '../runners/codex.mjs';
 import { runStreamingProcess } from '../runners/common.mjs';
 
 function makeFakeChild({ stdoutLines = [], stderr = '', exitCode = 0, delayMs = 5, onStdin }) {
@@ -565,6 +566,134 @@ describe('agent runners and exhaustion migration', () => {
       assert.equal(qWait.agents[0].answer, 'Turn 2: Queued follow-up');
       assert.equal(queuedCalls[1].threadId, 'thr-q');
     } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('runner results and agent turns', () => {
+  const fakeCtx = (dir, platform, env, stdoutLines, spawns) => ({
+    _isContext: true, isCustom: true, platform, home: dir, codexHome: path.join(dir, '.codex'),
+    env: { USERPROFILE: dir, ...env },
+    now: () => 1_700_000_000_000,
+    runCommand: async (cmd, args) => cmd === 'where.exe' && args[0] === 'claude'
+      ? { stdout: 'C:\\fake\\claude.exe\n', stderr: '', exitCode: 0 }
+      : { stdout: '', stderr: '', exitCode: 1 },
+    spawn: (cmd, args, opts) => {
+      spawns.push({ cmd, args, opts });
+      return makeFakeChild({ stdoutLines });
+    },
+  });
+
+  it('keeps a finished Claude turn after a limit error and uses the checked gateway address', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-claude-limit-'));
+    try {
+      const spawns = [];
+      const ctx = fakeCtx(dir, 'win32', { ANTHROPIC_BASE_URL: 'http://127.0.0.1:9999/' }, [
+        { type: 'error', error: { message: 'HTTP 429 rate limit' } },
+        { type: 'result', subtype: 'success', is_error: false, result: 'Done' },
+      ], spawns);
+      const res = await runClaudeCode(ctx, {
+        source: { id: 'strata', vendor: 'strata', kind: 'local' }, model: 'local',
+        sandbox: 'read-only', cwd: dir, prompt: 'Inspect',
+      });
+      assert.deepEqual([res.isComplete, res.exhausted, res.answer], [true, false, 'Done']);
+      assert.equal(spawns[0].opts.env.ANTHROPIC_BASE_URL, 'http://127.0.0.1:9999');
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('turns the clean Codex profile off only with an explicit clean: false', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-codex-clean-'));
+    try {
+      const spawns = [];
+      const ctx = fakeCtx(dir, 'linux', { CODEX_SUBAGENTS_BIN: '/fake/codex' }, [{ type: 'turn.completed' }], spawns);
+      const run = (executor) => runCodex(ctx, {
+        source: { id: 'openai', kind: 'subscription' }, executor, sandbox: 'read-only', cwd: dir,
+        prompt: 'Check', profile: '', skipUsageWatch: true,
+      });
+      await run({ id: 'codex' });
+      await run({ id: 'codex', clean: false });
+      assert.ok(spawns[0].args.includes('mcp_servers={}'));
+      assert.ok(!spawns[1].args.includes('mcp_servers={}'));
+      assert.ok(!spawns[1].args.includes('skills.include_instructions=false'));
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('ignores an elapsed Codex window when deciding exhaustion', () => {
+    const now = 1_700_000_000_000;
+    const week = now + 5 * 86_400_000;
+    const limits = (primaryUsed, primaryReset) => ({ rateLimits: {
+      primary: { usedPercent: primaryUsed, resetsAt: primaryReset },
+      secondary: { usedPercent: 12, resetsAt: week },
+    } });
+    assert.deepEqual(evaluateCodexLimits(limits(100, now - 1), now), { isSpent: false, exhaustedUntil: week });
+    assert.deepEqual(evaluateCodexLimits(limits(100, now + 60_000), now), { isSpent: true, exhaustedUntil: now + 60_000 });
+  });
+
+  it('marks only the Claude model whose limit ran out and moves to another Claude model', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-claude-model-limit-'));
+    try {
+      const now = Date.parse('2026-12-11T12:00:00Z');
+      const scheme = {
+        version: 2,
+        sources: [{ id: 'anthropic', kind: 'subscription', vendor: 'anthropic', name: 'Claude' }],
+        subagents: { enabled: true, sandbox: 'full-access', levels: [{ id: 'l1', executors: [
+          { id: 'sonnet', agent: 'claude-code', source: 'anthropic', model: 'sonnet' },
+          { id: 'opus', agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-5' },
+        ] }] },
+      };
+      const opts = { home: dir, env: { USERPROFILE: dir }, userEnv: {}, now: () => now, scheme, defaultCwd: dir, skipPreRunProbe: true };
+      const manager = new AgentManager({
+        ...opts,
+        customRunner: async ({ executor }) => executor === 'sonnet'
+          ? { exhausted: true, resetAt: now + 3_600_000 }
+          : { answer: 'Opus answer', isComplete: true, exhausted: true },
+      });
+      const done = await manager.runOnce({ task: 'Write the scene' });
+      assert.deepEqual([done.status, done.executor, done.answer], ['completed', 'opus', 'Opus answer']);
+      const usage = await readUsage(opts);
+      assert.equal(usage.sources.anthropic, undefined);
+      assert.deepEqual(Object.keys(usage.models), ['claude-sonnet-5-5']);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('runs messages queued before a failed turn first and reports only the latest answer', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-queue-order-'));
+    const gate = Promise.withResolvers();
+    try {
+      const scheme = {
+        version: 2,
+        sources: [{ id: 'openai', kind: 'subscription', vendor: 'openai', name: 'Codex' }],
+        subagents: { enabled: true, levels: [{ id: 'l1', executors: [{ id: 'codex', agent: 'codex', source: 'openai', model: 'gpt-6.2-sol' }] }] },
+      };
+      const prompts = [];
+      const manager = new AgentManager({
+        home: dir, env: { USERPROFILE: dir }, defaultCwd: dir, scheme,
+        customRunner: async (_route, { prompt }) => {
+          prompts.push(prompt);
+          if (prompt === 'A') {
+            await gate.promise;
+            return { error: 'boom' };
+          }
+          return { answer: prompt === 'B' ? 'Answer B' : '', isComplete: true };
+        },
+      });
+      const { id } = await manager.start({ task: 'A' });
+      assert.equal((await manager.message({ id, message: 'B' })).status, 'queued');
+      gate.resolve();
+      assert.equal((await manager.wait({ ids: [id], timeout_sec: 2 })).agents[0].status, 'failed');
+      assert.equal((await manager.message({ id, message: 'C' })).queued, 1);
+      const { agents: [run] } = await manager.wait({ ids: [id], timeout_sec: 2 });
+      assert.deepEqual(prompts, ['A', 'B', 'C']);
+      assert.deepEqual([run.status, run.answer], ['completed', '']);
+    } finally {
+      gate.resolve();
       await fs.rm(dir, { recursive: true, force: true });
     }
   });

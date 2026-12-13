@@ -344,11 +344,77 @@ async function readSchemeText(ctx) {
 }
 
 /**
+ * Parse scheme.json text. `readOnlyReason` marks a file an ordinary save must not replace:
+ * not a JSON object, or written by a newer version.
+ * @param {string} text
+ */
+function parseSchemeText(text) {
+  let parsed;
+  try {
+    parsed = JSON.parse(text.replace(/^\uFEFF/, ''));
+  } catch (err) {
+    return { readOnlyReason: 'unreadable', problems: [`Файл схемы не читается как JSON: ${err.message}.`] };
+  }
+  if (!isPlainObject(parsed)) {
+    return { readOnlyReason: 'unreadable', problems: validateScheme(parsed) };
+  }
+  if (typeof parsed.version === 'number' && parsed.version > 2) {
+    return { parsed, readOnlyReason: 'newer-version', problems: [`Схема версии ${parsed.version} создана более новой версией приложения.`] };
+  }
+  return { parsed, problems: validateScheme(parsed) };
+}
+
+/**
+ * Drop null and other non-object entries from the scheme's lists of objects (and
+ * non-strings from lists of strings), so the window never meets a broken card.
+ * @param {Record<string, any>} scheme
+ * @param {string[]} problems
+ */
+function dropBrokenEntries(scheme, problems) {
+  const listOf = (value) => (Array.isArray(value) ? value : []);
+  const clean = (owner, key, label, keep = isPlainObject) => {
+    if (!isPlainObject(owner) || !Array.isArray(owner[key])) return;
+    const kept = owner[key].filter(keep);
+    if (kept.length === owner[key].length) return;
+    owner[key] = kept;
+    problems.push(`Убраны пустые или некорректные записи в ${label}.`);
+  };
+  const isString = (value) => typeof value === 'string';
+  clean(scheme, 'sources', 'sources');
+  clean(scheme, 'orchestrators', 'orchestrators');
+  for (const orch of listOf(scheme.orchestrators)) clean(orch, 'models', `orchestrators.${orch.id}.models`);
+  clean(scheme.subagents, 'levels', 'subagents.levels');
+  for (const level of listOf(scheme.subagents?.levels)) {
+    clean(level, 'executors', `subagents.levels.${level.id}.executors`);
+    for (const exec of listOf(level.executors)) clean(exec, 'models', `models исполнителя ${exec.id}`, isString);
+  }
+  for (const key of ['selection', 'savedSelection']) {
+    clean(scheme.rules?.[key], 'models', `rules.${key}.models`);
+    for (const profile of listOf(scheme.rules?.[key]?.models)) clean(profile, 'tags', `тегах ${profile.model}`, isString);
+  }
+  clean(scheme.rules, 'models', 'rules.models');
+  return scheme;
+}
+
+async function schemeFromText(text, ctx) {
+  const etag = etagOf(text);
+  const { parsed, readOnlyReason, problems } = parseSchemeText(text);
+  if (readOnlyReason) {
+    return { scheme: await seedScheme(ctx), source: 'seed', problems, etag, readOnlyReason };
+  }
+  if (parsed.version !== 2) {
+    return { scheme: await seedScheme(ctx), source: 'seed', problems, etag };
+  }
+  return { scheme: dropBrokenEntries(parsed, problems), source: 'file', problems, etag };
+}
+
+/**
  * Load scheme from ~/.orchestration/scheme.json, or seed from current settings
- * when the file does not exist.
+ * when the file does not exist. A file that is not JSON or comes from a newer version
+ * also falls back to the seed, with `readOnlyReason` so the window does not save over it.
  *
  * @param {import('./paths.mjs').CoreContextOptions} [envOpts]
- * @returns {Promise<{ scheme: object, source: 'file' | 'seed', problems: string[], etag: string }>}
+ * @returns {Promise<{ scheme: object, source: 'file' | 'seed', problems: string[], etag: string, readOnlyReason?: 'unreadable' | 'newer-version' }>}
  */
 export async function loadScheme(envOpts) {
   const ctx = createContext(envOpts);
@@ -361,48 +427,55 @@ export async function loadScheme(envOpts) {
       etag: 'none',
     };
   }
+  return schemeFromText(text, ctx);
+}
 
-  const etag = etagOf(text);
-  let parsed;
-  try {
-    parsed = JSON.parse(text.replace(/^\uFEFF/, ''));
-  } catch (err) {
-    return {
-      scheme: await seedScheme(ctx),
-      source: 'seed',
-      problems: [`Файл схемы не читается как JSON: ${err.message}.`],
-      etag,
-    };
-  }
+const SCHEME_CHANGED = Symbol('scheme changed');
 
-  const problems = validateScheme(parsed);
-  if (!isPlainObject(parsed) || parsed.version !== 2) {
-    return {
-      scheme: await seedScheme(ctx),
-      source: 'seed',
-      problems,
-      etag,
-    };
-  }
-
+async function conflictResult(ctx) {
   return {
-    scheme: parsed,
-    source: 'file',
-    problems,
-    etag,
+    status: 409,
+    error: 'Файл схемы изменился снаружи. Загружена актуальная версия.',
+    ...(await loadScheme(ctx)),
   };
+}
+
+const APPLY_AGENTS = ['claude-code', 'codex'];
+
+// The scheme each agent's settings were last applied from: the one kept after a failed
+// apply while it is pending, otherwise the scheme on disk.
+async function appliedBaselines(ctx, currentText) {
+  const pending = await readJsonFile(ctx.applyPendingPath);
+  let disk;
+  const byAgent = {};
+  for (const agent of APPLY_AGENTS) {
+    const kept = pending?.byAgent?.[agent];
+    if (isPlainObject(kept)) byAgent[agent] = kept;
+    else {
+      disk ??= currentText === null ? (await loadScheme(ctx)).scheme : (await schemeFromText(currentText, ctx)).scheme;
+      byAgent[agent] = disk;
+    }
+  }
+  return byAgent;
 }
 
 /**
  * Validate, check optimistic concurrency etag, preserve unknown keys, write
  * scheme.json atomically, and apply orchestrator settings.
  *
+ * Saves are serialized by `scheme.json.lock`, and the etag is checked again right
+ * before the rename. A file that is not JSON or comes from a newer version is
+ * replaced only with `opts.force`. When applying fails after the write, the answer is
+ * still 200 with `applyError`, and the next save applies each agent against the scheme
+ * it was last applied from.
+ *
  * @param {unknown} scheme
  * @param {string} etag
  * @param {import('./paths.mjs').CoreContextOptions} [envOpts]
- * @returns {Promise<{ status: 200 | 400 | 409, [key: string]: unknown }>}
+ * @param {{ force?: boolean }} [opts]
+ * @returns {Promise<{ status: 200 | 400 | 409 | 423, [key: string]: unknown }>}
  */
-export async function saveScheme(scheme, etag, envOpts) {
+export async function saveScheme(scheme, etag, envOpts, opts = {}) {
   const ctx = createContext(envOpts);
   const problems = validateScheme(scheme);
   if (problems.length === 0) {
@@ -420,50 +493,109 @@ export async function saveScheme(scheme, etag, envOpts) {
     };
   }
 
-  const currentText = await readSchemeText(ctx);
-  if (etag !== etagOf(currentText)) {
-    const fresh = await loadScheme(ctx);
-    return {
-      status: 409,
-      error: 'Файл схемы изменился снаружи. Загружена актуальная версия.',
-      ...fresh,
-    };
-  }
+  return withLock(ctx.schemeLockPath, ctx, async () => {
+    const currentText = await readSchemeText(ctx);
+    if (etag !== etagOf(currentText)) return conflictResult(ctx);
 
-  // Preserve any unknown top-level keys from the existing file while keeping all
-  // unknown keys already present on the incoming scheme object and its children.
-  let preservedUnknowns = {};
-  if (currentText !== null) {
-    try {
-      const existing = JSON.parse(currentText.replace(/^\uFEFF/, ''));
-      if (isPlainObject(existing)) {
-        for (const [key, value] of Object.entries(existing)) {
-          if (!KNOWN_TOP_KEYS.has(key) && !(key in scheme)) {
-            preservedUnknowns[key] = value;
-          }
+    const disk = currentText === null ? null : parseSchemeText(currentText);
+    if (disk?.readOnlyReason && opts?.force !== true) {
+      return {
+        status: 423,
+        error: disk.readOnlyReason === 'newer-version'
+          ? 'Схема создана более новой версией приложения. Обычное сохранение её не заменит.'
+          : 'Файл схемы повреждён. Обычное сохранение его не заменит.',
+        readOnlyReason: disk.readOnlyReason,
+      };
+    }
+
+    // Preserve any unknown top-level keys from the existing file while keeping all
+    // unknown keys already present on the incoming scheme object and its children.
+    const preservedUnknowns = {};
+    if (isPlainObject(disk?.parsed)) {
+      for (const [key, value] of Object.entries(disk.parsed)) {
+        if (!KNOWN_TOP_KEYS.has(key) && !(key in scheme)) {
+          preservedUnknowns[key] = value;
         }
       }
-    } catch {
-      // Ignore corrupt prior file; we are overwriting with a valid scheme.
     }
-  }
 
-  const previous = (await loadScheme(ctx)).scheme;
-  const merged = { ...preservedUnknowns, ...scheme };
-  const serialized = JSON.stringify(merged, null, 2) + '\n';
-  await writeFileAtomic(ctx.schemePath, serialized);
+    const baselines = await appliedBaselines(ctx, currentText);
+    const merged = { ...preservedUnknowns, ...scheme };
+    const serialized = JSON.stringify(merged, null, 2) + '\n';
+    try {
+      await writeFileAtomic(ctx.schemePath, serialized, {
+        beforeRename: async () => {
+          if (etagOf(await readSchemeText(ctx)) !== etag) throw SCHEME_CHANGED;
+        },
+      });
+    } catch (err) {
+      if (err === SCHEME_CHANGED) return conflictResult(ctx);
+      throw err;
+    }
 
-  const applied = await applyOrchestrators(merged, ctx, previous);
-  const loaded = await loadScheme(ctx);
-
-  return {
-    status: 200,
-    ...loaded,
-    applied,
-  };
+    const saved = JSON.parse(serialized);
+    const result = { status: 200, scheme: saved, etag: etagOf(serialized), problems: [], source: 'file' };
+    try {
+      result.applied = await applyOrchestrators(saved, ctx, { byAgent: baselines });
+      await fs.rm(ctx.applyPendingPath, { force: true });
+    } catch (err) {
+      // An agent that applied now matches `saved`; the others keep their last applied scheme.
+      const byAgent = { ...baselines };
+      for (const agent of err?.appliedAgents ?? []) byAgent[agent] = saved;
+      await writeFileAtomic(ctx.applyPendingPath, JSON.stringify({ byAgent }, null, 2) + '\n').catch(() => {});
+      result.applied = { changed: Array.isArray(err?.changed) ? err.changed : [] };
+      result.applyError = `Схема сохранена, но настройки агентов не применены: ${err?.message ?? err}`;
+    }
+    return result;
+  });
 }
 
 const LOCK_STALE_MS = 10_000;
+
+/**
+ * Run `fn` under an exclusive lockfile. Locks older than 10 seconds are treated as
+ * abandoned and removed.
+ * @template T
+ * @param {string} lockPath
+ * @param {ReturnType<typeof createContext>} ctx
+ * @param {() => Promise<T>} fn
+ * @returns {Promise<T>}
+ */
+async function withLock(lockPath, ctx, fn) {
+  await fs.mkdir(path.dirname(lockPath), { recursive: true });
+
+  let lockHandle = null;
+  const deadline = Date.now() + 12_000;
+
+  while (!lockHandle) {
+    try {
+      lockHandle = await fs.open(lockPath, 'wx');
+      await lockHandle.writeFile(`${process.pid}\n${ctx.now()}\n`, 'utf8');
+    } catch (err) {
+      if (err?.code !== 'EEXIST') throw err;
+      try {
+        const st = await fs.stat(lockPath);
+        if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
+          await fs.unlink(lockPath).catch(() => {});
+          continue;
+        }
+      } catch (statErr) {
+        if (statErr?.code === 'ENOENT') continue;
+      }
+      if (Date.now() > deadline) {
+        throw new Error(`Timed out waiting for lock ${lockPath}`);
+      }
+      await new Promise((r) => setTimeout(r, 40));
+    }
+  }
+
+  try {
+    return await fn();
+  } finally {
+    await lockHandle.close().catch(() => {});
+    await fs.unlink(lockPath).catch(() => {});
+  }
+}
 
 /**
  * Read ~/.orchestration/usage.json, returning `{ sources: {}, models: {} }` when absent.
@@ -487,34 +619,7 @@ export async function readUsage(envOpts) {
  */
 export async function updateUsage(updater, envOpts) {
   const ctx = createContext(envOpts);
-  await fs.mkdir(path.dirname(ctx.usageLockPath), { recursive: true });
-
-  let lockHandle = null;
-  const deadline = Date.now() + 12_000;
-
-  while (!lockHandle) {
-    try {
-      lockHandle = await fs.open(ctx.usageLockPath, 'wx');
-      await lockHandle.writeFile(`${process.pid}\n${ctx.now()}\n`, 'utf8');
-    } catch (err) {
-      if (err?.code !== 'EEXIST') throw err;
-      try {
-        const st = await fs.stat(ctx.usageLockPath);
-        if (ctx.now() - st.mtimeMs > LOCK_STALE_MS) {
-          await fs.unlink(ctx.usageLockPath).catch(() => {});
-          continue;
-        }
-      } catch (statErr) {
-        if (statErr?.code === 'ENOENT') continue;
-      }
-      if (Date.now() > deadline) {
-        throw new Error(`Timed out waiting for lock ${ctx.usageLockPath}`);
-      }
-      await new Promise((r) => setTimeout(r, 40));
-    }
-  }
-
-  try {
+  return withLock(ctx.usageLockPath, ctx, async () => {
     const current = await readUsage(ctx);
     const next = (await updater(current)) ?? current;
     const output = {
@@ -523,10 +628,7 @@ export async function updateUsage(updater, envOpts) {
     };
     await writeFileAtomic(ctx.usagePath, JSON.stringify(output, null, 2) + '\n');
     return output;
-  } finally {
-    await lockHandle.close().catch(() => {});
-    await fs.unlink(ctx.usageLockPath).catch(() => {});
-  }
+  });
 }
 
 /**

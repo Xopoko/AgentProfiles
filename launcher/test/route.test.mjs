@@ -9,6 +9,7 @@ import {
   geminiEffort,
   planRoute,
   readRoutingTags,
+  readSelectionCatalog,
   routeNext,
   routeTask,
 } from '../core/index.mjs';
@@ -355,6 +356,9 @@ describe('routing algorithm (core/route.mjs)', () => {
     assert.equal(tagged.effort, 'low');
     assert.equal(tagged.profile, 'standard');
     assert.equal(tagged.text, 'Check file X');
+    // Ollama ids and context suffixes read the same way as in the mod.
+    assert.equal(readRoutingTags('[model: qwen3:32b] Sum up').model, 'qwen3:32b');
+    assert.equal(readRoutingTags('[model: claude-opus-5-5[1m]] Plan').model, 'claude-opus-5-5[1m]');
 
     assert.equal(fitEffort('ultra', ['low', 'medium', 'high']), 'high');
     assert.equal(fitEffort('none', ['low', 'medium']), 'low');
@@ -585,5 +589,100 @@ describe('model preferences and source order', () => {
     assert.equal(route.executor, 'claude-writers');
     assert.equal(route.routingSkipped[1].reason, 'source-exhausted');
     assert.equal(route.routingSkipped[1].source, 'openai-main');
+  });
+});
+
+describe('rules shared by both routers', () => {
+  const card = (id, agent, source, model, extra = {}) => ({ id, agent, source, model, ...extra });
+  const scheme = (executors, rules) => ({
+    version: 2,
+    sources: makeScheme().sources.concat({ id: 'router', kind: 'api', vendor: 'openrouter', keyEnv: 'ROUTER_KEY' }),
+    subagents: { enabled: true, sandbox: 'full-access', levels: [{ id: 'l1', executors }] },
+    ...(rules ? { rules } : {}),
+  });
+
+  it('runs only the local model on a local Claude Code card and skips Codex on non-subscription sources', () => {
+    const state = { ...makeModelData(), now: 1_000 };
+    const stale = card('claude-local', 'claude-code', 'strata', 'local', { models: ['claude-opus-5-5'] });
+    const named = planRoute(scheme([stale]), { model: 'opus', allowModelFallback: false }, state);
+    assert.equal(named.ok, false);
+    assert.equal(named.reason, 'model-not-offered');
+    const auto = planRoute(scheme([card('claude-local', 'claude-code', 'strata', 'claude-opus-5-5')]), {}, state);
+    assert.equal(auto.model, 'local');
+
+    const codexApi = card('codex-api', 'codex', 'router', 'gpt-6.2-sol');
+    const route = planRoute(scheme([codexApi, card('agy', 'antigravity', 'google', 'gemini-4-neon-high')]), {}, state);
+    assert.equal(route.executor, 'agy');
+    assert.deepEqual(route.skipped.map((s) => [s.executor, s.reason]), [['codex-api', 'unsupported-source']]);
+  });
+
+  it('treats an alias profile as its canonical model and checks the canonical limit', async () => {
+    const now = 5_000;
+    const executors = [
+      card('opus', 'claude-code', 'anthropic', 'opus'),
+      card('agy', 'antigravity', 'google', 'gemini-4-neon-high'),
+    ];
+    const usage = { sources: {}, models: { 'claude-opus-5-5': { exhaustedUntil: now + 60_000 } } };
+    const legacy = planRoute(scheme(executors), {}, { ...makeModelData(), now, usage });
+    assert.equal(legacy.executor, 'agy');
+    assert.equal(legacy.skipped[0].reason, 'model-exhausted');
+
+    const selection = {
+      mode: 'priority',
+      models: [
+        { model: 'opus', tags: ['сюжет'] },
+        { model: 'gemini-4-neon-high', tags: ['поиск'] },
+        { model: 'claude-opus-5-5', tags: ['режиссура', 'Сюжет'], strong: 'Диалоги' },
+      ],
+    };
+    const opts = { ...makeModelData(), scheme: scheme(executors, { selection }), usage: {}, skipPreRunProbe: true };
+    const catalog = await routeTask({}, opts);
+    assert.equal(catalog.executor, 'opus');
+    const { models } = await readSelectionCatalog({}, opts);
+    assert.deepEqual(models, [
+      { model: 'claude-opus-5-5', tags: ['сюжет', 'режиссура'], strong: 'Диалоги' },
+      { model: 'gemini-4-neon-high', tags: ['поиск'] },
+    ]);
+  });
+
+  it('closes every source of an account by one mark without profiles or reserves', async () => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'route-account-'));
+    const now = 7_000;
+    const homes = ['main', 'second'].map((name) => path.join(home, name));
+    await Promise.all(homes.map(async (dir) => {
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(path.join(dir, 'auth.json'), JSON.stringify({ tokens: { account_id: 'shared-account' } }));
+    }));
+    const sources = [
+      { id: 'openai-main', kind: 'subscription', vendor: 'openai', home: homes[0] },
+      { id: 'openai-second', kind: 'subscription', vendor: 'openai', home: homes[1] },
+      { id: 'google', kind: 'subscription', vendor: 'google' },
+    ];
+    const executors = [
+      card('codex-main', 'codex', 'openai-main', 'gpt-6.2-sol'),
+      card('agy', 'antigravity', 'google', 'gemini-4-neon-high'),
+    ];
+    const opts = {
+      ...makeModelData(), codexModelsByHome: { [homes[0]]: makeModelData().codexModelsByHome['/homes/main'] },
+      scheme: { ...scheme(executors), sources }, now: () => now, skipPreRunProbe: true,
+      home, env: { ORCHESTRATION_HOME: home },
+      usage: { sources: { 'openai-second': { exhaustedUntil: now + 60_000 } } },
+    };
+    try {
+      const route = await routeTask({}, opts);
+      assert.equal(route.executor, 'agy');
+      assert.deepEqual(route.skipped.map((s) => [s.executor, s.reason]), [['codex-main', 'source-exhausted']]);
+    } finally {
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the effort suffix of a Gemini model over the card effort', () => {
+    const state = { ...makeModelData(), now: 1_000 };
+    const agy = scheme([card('agy', 'antigravity', 'google', 'gemini-4-neon-high', { effort: 'low' })]);
+    const byCard = planRoute(agy, {}, state);
+    assert.deepEqual([byCard.model, byCard.effort], ['gemini-4-neon-high', 'high']);
+    const byTask = planRoute(agy, { effort: 'low' }, state);
+    assert.deepEqual([byTask.model, byTask.effort], ['gemini-4-neon-low', 'low']);
   });
 });

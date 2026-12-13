@@ -1,9 +1,19 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { createContext, writeFileAtomic } from './paths.mjs';
+import { createContext, normPathKey, writeFileAtomic } from './paths.mjs';
 
 export const MANAGED_START = '# >>> orchestration (managed) >>>';
 export const MANAGED_END = '# <<< orchestration <<<';
+
+// A table of the orchestration server written by hand, outside the managed block.
+const OWN_SERVER_TABLE_RE = /^\s*\[\s*mcp_servers\s*\.\s*(?:orchestration|"orchestration"|'orchestration')\s*(?:\.[^\]]*)?\]/;
+const CLAUDE_MODEL_RE = /^(?:claude-[a-z0-9.-]+|sonnet|opus|fable|haiku|opusplan)(?:\[1m\])?$/i;
+
+// Models each orchestrator CLI can run, so a model of one agent never lands in the other's config.
+const RUNS_MODEL = {
+  'claude-code': (model) => CLAUDE_MODEL_RE.test(model),
+  codex: (model) => !CLAUDE_MODEL_RE.test(model) && !/^gemini-/i.test(model) && model !== 'local',
+};
 
 /**
  * Format a string as a TOML basic string (double-quoted, properly escaped).
@@ -20,6 +30,54 @@ function tomlString(value) {
 function detectEol(text) {
   if (typeof text === 'string' && text.includes('\r\n')) return '\r\n';
   return '\n';
+}
+
+function multilineBasicEnd(line, from) {
+  for (let i = from; i < line.length; i++) {
+    if (line[i] === '\\') {
+      i++;
+      continue;
+    }
+    if (line.startsWith('"""', i)) return i;
+  }
+  return -1;
+}
+
+/**
+ * For each line, whether it starts outside a multi-line string: only such lines hold
+ * real TOML keys and table headers.
+ * @param {string[]} lines
+ */
+function codeLineFlags(lines) {
+  let open = null;
+  return lines.map((line) => {
+    const isCode = open === null;
+    let i = 0;
+    while (i < line.length) {
+      if (open) {
+        const end = open === '"""' ? multilineBasicEnd(line, i) : line.indexOf("'''", i);
+        if (end === -1) break;
+        i = end + 3;
+        open = null;
+        continue;
+      }
+      if (line[i] === '#') break;
+      if (line.startsWith('"""', i) || line.startsWith("'''", i)) {
+        open = line.slice(i, i + 3);
+        i += 3;
+      } else if (line[i] === '"') {
+        i++;
+        while (i < line.length && line[i] !== '"') i += line[i] === '\\' ? 2 : 1;
+        i++;
+      } else if (line[i] === "'") {
+        const end = line.indexOf("'", i + 1);
+        i = end === -1 ? line.length : end + 1;
+      } else {
+        i++;
+      }
+    }
+    return isCode;
+  });
 }
 
 /**
@@ -42,10 +100,13 @@ export function buildCodexManagedBlock(nodePath, mcpPath, eol = '\n') {
 
 /**
  * Update top-level TOML keys (strictly before the first [table] header) and
- * insert/update/remove the managed orchestration block.
+ * insert/update/remove the managed orchestration block. Lines inside multi-line strings
+ * are text, not keys. A hand-written `[mcp_servers.orchestration]` table is never
+ * duplicated: enabling then throws.
+ * `effort: null` removes the top-level `model_reasoning_effort`; `undefined` leaves it alone.
  *
  * @param {string} existing
- * @param {{ model?: string, effort?: string, enabled: boolean, nodePath: string, mcpPath: string }} opts
+ * @param {{ model?: string, effort?: string | null, enabled: boolean, nodePath: string, mcpPath: string }} opts
  * @returns {{ content: string, changes: string[] }}
  */
 export function updateCodexConfigToml(existing, opts) {
@@ -59,21 +120,26 @@ export function updateCodexConfigToml(existing, opts) {
   if (hasTrailingNewline && lines.length > 0 && lines[lines.length - 1] === '') {
     lines.pop();
   }
+  const code = codeLineFlags(lines);
 
-  let firstTableIdx = lines.findIndex((line) => /^\s*\[/.test(line));
+  let firstTableIdx = lines.findIndex((line, i) => code[i] && /^\s*\[/.test(line));
   if (firstTableIdx === -1) firstTableIdx = lines.length;
 
   const topLines = lines.slice(0, firstTableIdx);
+  const topCode = code.slice(0, firstTableIdx);
   const restLines = lines.slice(firstTableIdx);
+  const keyIndex = (key) => {
+    const pattern = new RegExp(`^\\s*${key}\\s*=`);
+    return topLines.findIndex((line, i) => topCode[i] && pattern.test(line));
+  };
 
   const upsertTopKey = (key, value, afterKey) => {
     if (!value) return;
     const formatted = `${key} = ${tomlString(value)}`;
-    const pattern = new RegExp(`^(\\s*)${key}\\s*=\\s*(.*)$`);
-    const idx = topLines.findIndex((line) => pattern.test(line));
+    const idx = keyIndex(key);
     if (idx !== -1) {
       const prev = topLines[idx];
-      const indent = pattern.exec(prev)?.[1] ?? '';
+      const indent = /^\s*/.exec(prev)[0];
       const next = `${indent}${formatted}`;
       if (prev !== next) {
         topLines[idx] = next;
@@ -84,8 +150,7 @@ export function updateCodexConfigToml(existing, opts) {
     // Insert right after `afterKey` if present, otherwise after leading comments/blank lines at top.
     let insertAt = 0;
     if (afterKey) {
-      const afterRe = new RegExp(`^\\s*${afterKey}\\s*=`);
-      const afterIdx = topLines.findIndex((line) => afterRe.test(line));
+      const afterIdx = keyIndex(afterKey);
       if (afterIdx !== -1) {
         insertAt = afterIdx + 1;
       }
@@ -96,11 +161,21 @@ export function updateCodexConfigToml(existing, opts) {
       }
     }
     topLines.splice(insertAt, 0, formatted);
+    topCode.splice(insertAt, 0, true);
     changes.push(`${key}=${value}`);
+  };
+
+  const removeTopKey = (key) => {
+    const idx = keyIndex(key);
+    if (idx === -1) return;
+    topLines.splice(idx, 1);
+    topCode.splice(idx, 1);
+    changes.push(`${key}=removed`);
   };
 
   if (opts.model) upsertTopKey('model', opts.model);
   if (opts.effort) upsertTopKey('model_reasoning_effort', opts.effort, 'model');
+  else if (opts.effort === null) removeTopKey('model_reasoning_effort');
 
   const combinedLines = [...topLines, ...restLines];
   text = combinedLines.length > 0 ? combinedLines.join(eol) + eol : '';
@@ -122,6 +197,11 @@ export function updateCodexConfigToml(existing, opts) {
         changes.push('mcp_servers.orchestration=updated');
       }
     } else {
+      const plain = text.split(/\r?\n/);
+      const plainCode = codeLineFlags(plain);
+      if (plain.some((line, i) => plainCode[i] && OWN_SERVER_TABLE_RE.test(line))) {
+        throw new Error('В config.toml уже есть свой сервер orchestration без меток окна. Уберите его, и окно подключит мост само.');
+      }
       const trimmedEnd = text.replace(/(?:\r?\n)+$/, '');
       text = trimmedEnd ? trimmedEnd + eol + eol + block + eol : block + eol;
       changes.push('mcp_servers.orchestration=added');
@@ -140,12 +220,45 @@ export function updateCodexConfigToml(existing, opts) {
   return { content: text, changes };
 }
 
+// The entry whose settings reach an agent's CLI config: found by agent only, the first one not off.
+function pickOrchestrator(scheme, agent) {
+  const list = (Array.isArray(scheme?.orchestrators) ? scheme.orchestrators : []).filter((o) => o && o.agent === agent);
+  return list.find((o) => !o.off) ?? list[0] ?? null;
+}
+
+// The first enabled model of an orchestrator that its agent can run.
+function firstRunnableModel(orchestrator) {
+  const runs = RUNS_MODEL[orchestrator?.agent] ?? (() => true);
+  return (Array.isArray(orchestrator?.models) ? orchestrator.models : []).find(
+    (m) => m && !m.off && typeof m.model === 'string' && m.model.trim() && runs(m.model.trim()),
+  ) ?? null;
+}
+
+function effortOf(entry) {
+  const effort = typeof entry?.effort === 'string' ? entry.effort.trim() : '';
+  return effort && effort !== 'config' ? effort : undefined;
+}
+
+function codexHomeOf(orchestrator, scheme, ctx) {
+  const src = (Array.isArray(scheme?.sources) ? scheme.sources : []).find((s) => s && s.id === orchestrator.source);
+  return (typeof src?.home === 'string' && src.home.trim()) || ctx.codexHome;
+}
+
 // What of an orchestrator reaches the CLI config: on/off, its home and its first model.
 function orchestratorKey(orchestrator, scheme) {
   if (!orchestrator) return 'none';
-  const first = (orchestrator.models ?? []).find((m) => m && !m.off && typeof m.model === 'string' && m.model.trim());
+  const first = firstRunnableModel(orchestrator);
   const source = (Array.isArray(scheme?.sources) ? scheme.sources : []).find((s) => s && s.id === orchestrator.source);
   return JSON.stringify([!!orchestrator.off, source?.home ?? null, first?.model?.trim() ?? null, first?.effort ?? null]);
+}
+
+async function readConfigText(filePath) {
+  try {
+    return await fs.readFile(filePath, 'utf8');
+  } catch (err) {
+    if (err?.code === 'ENOENT') return null;
+    throw err;
+  }
 }
 
 /**
@@ -153,43 +266,68 @@ function orchestratorKey(orchestrator, scheme) {
  * Codex config.toml. Only touches the specified keys / managed block and skips
  * writing when content is unchanged.
  *
+ * The Claude and Codex entries are found by `agent`; with several of one agent the
+ * first one not off wins. A model the agent cannot run is never written.
+ *
  * With `previous`, an orchestrator is applied only when its settings differ from
- * there, so saving a scheme never rewrites a model the user did not change.
+ * there, so saving a scheme never rewrites a model the user did not change. When
+ * Codex moves to another home or leaves the scheme, the bridge is removed from the
+ * old config.toml, and an effort cleared since `previous` is removed from the config.
+ * `previous` is one scheme for both agents or `{ byAgent: { 'claude-code', codex } }`
+ * with the scheme each agent was last applied from.
+ *
+ * Claude and Codex are applied independently. When one fails the other still applies,
+ * and the thrown error carries `appliedAgents` (the agents now matching `scheme`) and
+ * `changed`.
  *
  * @param {object} scheme
  * @param {import('./paths.mjs').CoreContextOptions} [envOpts]
- * @param {object} [previous] the scheme as it was before this save
+ * @param {object} [previous] the scheme as it was last applied
  * @returns {Promise<{ changed: Array<{ orchestrator: string, path: string, changes: string[] }> }>}
  */
 export async function applyOrchestrators(scheme, envOpts, previous) {
   const ctx = createContext(envOpts);
   const changed = [];
-  const orchestrators = Array.isArray(scheme?.orchestrators) ? scheme.orchestrators : [];
-  const sources = Array.isArray(scheme?.sources) ? scheme.sources : [];
-  const isClaude = (o) => o && (o.agent === 'claude-code' || o.id === 'claude');
-  const isCodex = (o) => o && (o.agent === 'codex' || o.id === 'codex');
-  const unchanged = (pick) => {
-    if (!previous) return false;
-    const before = (Array.isArray(previous.orchestrators) ? previous.orchestrators : []).find(pick);
-    return orchestratorKey(before, previous) === orchestratorKey(orchestrators.find(pick), scheme);
-  };
+  const mcpPath = path.join(ctx.launcherDir, 'mcp.mjs');
+  const appliedAgents = [];
+  const failures = [];
+  for (const [agent, apply] of [['claude-code', applyClaude], ['codex', applyCodex]]) {
+    const base = previous?.byAgent && typeof previous.byAgent === 'object' ? previous.byAgent[agent] : previous;
+    const prev = base && typeof base === 'object' ? base : undefined;
+    const unchanged = !!prev && orchestratorKey(pickOrchestrator(prev, agent), prev) === orchestratorKey(pickOrchestrator(scheme, agent), scheme);
+    try {
+      if (!unchanged) await apply({ scheme, previous: prev, ctx, mcpPath, changed });
+      appliedAgents.push(agent);
+    } catch (err) {
+      failures.push(err);
+    }
+  }
+  if (failures.length > 0) {
+    const err = new Error(failures.map((e) => e?.message ?? String(e)).join(' '));
+    err.appliedAgents = appliedAgents;
+    err.changed = changed;
+    throw err;
+  }
+  return { changed };
+}
 
-  // Claude Code orchestrator -> settings.json `model`
-  const claudeOrch = orchestrators.find(isClaude);
-  if (claudeOrch && !claudeOrch.off && !unchanged(isClaude)) {
-    const firstModel = (claudeOrch.models ?? []).find(
-      (m) => m && !m.off && typeof m.model === 'string' && m.model.trim(),
-    )?.model?.trim();
+// Claude Code orchestrator -> settings.json `model`
+async function applyClaude({ scheme, ctx, changed }) {
+  const claudeOrch = pickOrchestrator(scheme, 'claude-code');
+  if (claudeOrch && !claudeOrch.off) {
+    const firstModel = firstRunnableModel(claudeOrch)?.model?.trim();
     if (firstModel) {
-      let existingText = null;
-      try {
-        existingText = await fs.readFile(ctx.claudeSettingsPath, 'utf8');
-      } catch (err) {
-        if (err?.code !== 'ENOENT') throw err;
+      const existingText = await readConfigText(ctx.claudeSettingsPath);
+      let settings = {};
+      if (existingText !== null) {
+        try {
+          settings = JSON.parse(existingText.replace(/^\uFEFF/, ''));
+        } catch (err) {
+          throw new Error(`Не читается ${ctx.claudeSettingsPath}: ${err.message}`);
+        }
       }
-      const settings = existingText !== null ? JSON.parse(existingText.replace(/^\uFEFF/, '')) : {};
       if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
-        throw new Error(`Invalid JSON object in ${ctx.claudeSettingsPath}`);
+        throw new Error(`В ${ctx.claudeSettingsPath} должен быть объект JSON.`);
       }
       if (settings.model !== firstModel) {
         const eol = detectEol(existingText);
@@ -204,31 +342,37 @@ export async function applyOrchestrators(scheme, envOpts, previous) {
       }
     }
   }
+}
 
-  // Codex orchestrator -> config.toml top-level model/effort + managed MCP block
-  const codexOrch = orchestrators.find(isCodex);
-  if (codexOrch && !unchanged(isCodex)) {
-    const src = sources.find((s) => s && s.id === codexOrch.source);
-    const targetHome = (typeof src?.home === 'string' && src.home.trim()) || ctx.codexHome;
-    const configPath = path.join(targetHome, 'config.toml');
-    const enabled = !codexOrch.off;
-
-    let existingText = null;
-    try {
-      existingText = await fs.readFile(configPath, 'utf8');
-    } catch (err) {
-      if (err?.code !== 'ENOENT') throw err;
+// Codex orchestrator -> config.toml top-level model/effort + managed MCP block
+async function applyCodex({ scheme, previous, ctx, mcpPath, changed }) {
+  const codexOrch = pickOrchestrator(scheme, 'codex');
+  const prevCodex = previous ? pickOrchestrator(previous, 'codex') : null;
+  if (prevCodex) {
+    const oldHome = codexHomeOf(prevCodex, previous, ctx);
+    const moved = !codexOrch || normPathKey(oldHome, ctx.platform) !== normPathKey(codexHomeOf(codexOrch, scheme, ctx), ctx.platform);
+    const oldPath = path.join(oldHome, 'config.toml');
+    const oldText = moved ? await readConfigText(oldPath) : null;
+    if (oldText !== null) {
+      const { content, changes } = updateCodexConfigToml(oldText, { enabled: false, nodePath: ctx.nodePath, mcpPath });
+      if (content !== oldText) {
+        await writeFileAtomic(oldPath, content);
+        changed.push({ orchestrator: prevCodex.id || 'codex', path: oldPath, changes });
+      }
     }
+  }
+  if (codexOrch) {
+    const configPath = path.join(codexHomeOf(codexOrch, scheme, ctx), 'config.toml');
+    const enabled = !codexOrch.off;
+    const existingText = await readConfigText(configPath);
 
     // Do not create a brand-new config.toml when Codex orchestrator is off.
     if (existingText !== null || enabled) {
-      const firstEntry = (codexOrch.models ?? []).find(
-        (m) => m && !m.off && typeof m.model === 'string' && m.model.trim(),
-      );
-      const mcpPath = path.join(ctx.launcherDir, 'mcp.mjs');
+      const firstEntry = firstRunnableModel(codexOrch);
+      const effort = effortOf(firstEntry) ?? (effortOf(firstRunnableModel(prevCodex)) ? null : undefined);
       const { content, changes } = updateCodexConfigToml(existingText ?? '', {
         model: firstEntry?.model?.trim(),
-        effort: typeof firstEntry?.effort === 'string' ? firstEntry.effort.trim() : undefined,
+        effort,
         enabled,
         nodePath: ctx.nodePath,
         mcpPath,
@@ -244,6 +388,4 @@ export async function applyOrchestrators(scheme, envOpts, previous) {
       }
     }
   }
-
-  return { changed };
 }

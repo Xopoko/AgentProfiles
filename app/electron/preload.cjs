@@ -6,7 +6,7 @@ contextBridge.exposeInMainWorld(
     platform: process.platform,
     scheme: Object.freeze({
       load: () => ipcRenderer.invoke('orch:scheme:load'),
-      save: (scheme, etag) => ipcRenderer.invoke('orch:scheme:save', scheme, etag),
+      save: (scheme, etag, opts) => ipcRenderer.invoke('orch:scheme:save', scheme, etag, { force: opts?.force === true }),
     }),
     catalog: (opts) => ipcRenderer.invoke('orch:catalog', opts),
     updates: (opts) => ipcRenderer.invoke('orch:updates', opts),

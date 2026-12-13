@@ -1,5 +1,5 @@
 import { resolveAgentBinary } from '../core/catalog.mjs';
-import { DEFAULT_GATEWAY_URL, GATEWAY_LOCAL_MODEL } from '../core/route.mjs';
+import { GATEWAY_LOCAL_MODEL, gatewayUrl } from '../core/route.mjs';
 import {
   CLAUDE_CHILD_HIDDEN_ENV,
   EXHAUSTION_FALLBACK_MS,
@@ -59,8 +59,8 @@ export async function runClaudeCode(ctx, opts) {
   };
 
   if (isLocal) {
-    // Route local model requests explicitly through the local limit gateway.
-    env.ANTHROPIC_BASE_URL = DEFAULT_GATEWAY_URL;
+    // Route local model requests through the same gateway address the route checked.
+    env.ANTHROPIC_BASE_URL = await gatewayUrl(ctx);
   }
 
   const input =
@@ -148,7 +148,8 @@ export async function runClaudeCode(ctx, opts) {
   const quotaText =
     run.quotaError ||
     (!run.isComplete && CLAUDE_LIMIT_RE.test(run.stderrTail) ? run.stderrTail : undefined);
-  const exhausted = !aborted && Boolean(quotaText);
+  // A limit error followed by a finished turn is not exhaustion: the answer is ready.
+  const exhausted = !aborted && !run.isComplete && Boolean(quotaText);
 
   const resetAt = exhausted
     ? parseResetTime(quotaText, ctx.now()) ?? ctx.now() + EXHAUSTION_FALLBACK_MS

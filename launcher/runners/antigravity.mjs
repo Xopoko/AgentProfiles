@@ -193,7 +193,7 @@ export async function runAntigravity(ctx, opts) {
   const aborted = Boolean(opts.signal?.aborted);
   const quotaText =
     run.quotaError || (!run.isComplete && GEMINI_LIMIT_RE.test(run.stderrTail) ? run.stderrTail : undefined);
-  const exhausted = !aborted && Boolean(quotaText);
+  const exhausted = !aborted && !run.isComplete && Boolean(quotaText);
 
   let resetAt;
   if (exhausted) {

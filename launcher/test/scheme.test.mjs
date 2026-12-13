@@ -7,6 +7,7 @@ import {
   loadScheme,
   readUsage,
   saveScheme,
+  etagOf,
   updateUsage,
   validateScheme,
 } from '../core/index.mjs';
@@ -213,6 +214,125 @@ describe('resets follow the account, not the name', () => {
       const unknown = await saveScheme(scheme, 'none', tmp);
       assert.equal(unknown.status, 400);
       assert.match(unknown.problems.join(' '), /Не удалось узнать аккаунт источника «Second»/);
+    } finally {
+      await tmp.cleanup();
+    }
+  });
+});
+
+describe('saving never loses someone else\'s change', () => {
+  it('lets only one of two saves with the same etag through and returns the etag of the written bytes', async () => {
+    const tmp = await makeTempHome();
+    try {
+      const scheme = validScheme(tmp.home);
+      delete scheme.sources[0].resets;
+      const first = await saveScheme(scheme, 'none', tmp);
+      const a = structuredClone(scheme);
+      const b = structuredClone(scheme);
+      a.rules.guide = 'A';
+      b.rules.guide = 'B';
+      const results = await Promise.all([saveScheme(a, first.etag, tmp), saveScheme(b, first.etag, tmp)]);
+      assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
+      const winner = results.find((r) => r.status === 200);
+      const text = await fs.readFile(path.join(tmp.home, '.orchestration', 'scheme.json'), 'utf8');
+      assert.equal(winner.etag, etagOf(text));
+      assert.equal(JSON.parse(text).rules.guide, winner.scheme.rules.guide);
+    } finally {
+      await tmp.cleanup();
+    }
+  });
+
+  it('does not replace a broken or newer scheme without force', async () => {
+    const tmp = await makeTempHome();
+    try {
+      const schemeFile = path.join(tmp.home, '.orchestration', 'scheme.json');
+      await fs.mkdir(path.dirname(schemeFile), { recursive: true });
+      for (const [text, reason] of [['{not-json', 'unreadable'], ['{"version":3,"levels":[1]}', 'newer-version']]) {
+        await fs.writeFile(schemeFile, text, 'utf8');
+        const loaded = await loadScheme(tmp);
+        assert.equal(loaded.readOnlyReason, reason);
+        const refused = await saveScheme(loaded.scheme, loaded.etag, tmp);
+        assert.deepEqual([refused.status, refused.readOnlyReason], [423, reason]);
+        assert.equal(await fs.readFile(schemeFile, 'utf8'), text);
+      }
+      const loaded = await loadScheme(tmp);
+      const forced = await saveScheme(loaded.scheme, loaded.etag, tmp, { force: true });
+      assert.equal(forced.status, 200);
+      assert.equal((await loadScheme(tmp)).readOnlyReason, undefined);
+    } finally {
+      await tmp.cleanup();
+    }
+  });
+
+  it('drops null entries from lists on load and reports them', async () => {
+    const tmp = await makeTempHome();
+    try {
+      const schemeFile = path.join(tmp.home, '.orchestration', 'scheme.json');
+      await fs.mkdir(path.dirname(schemeFile), { recursive: true });
+      await fs.writeFile(schemeFile, '{"version":2,"sources":[null],"subagents":{"levels":[{"id":"l1","executors":[null,7]}]}}');
+      const loaded = await loadScheme(tmp);
+      assert.equal(loaded.source, 'file');
+      assert.deepEqual(loaded.scheme.sources, []);
+      assert.deepEqual(loaded.scheme.subagents.levels[0].executors, []);
+      assert.ok(loaded.problems.some((p) => p.includes('subagents.levels.l1.executors')));
+    } finally {
+      await tmp.cleanup();
+    }
+  });
+
+  it('keeps the scheme when applying fails and applies it on the next save', async () => {
+    const tmp = await makeTempHome();
+    try {
+      const settingsPath = path.join(tmp.home, '.claude', 'settings.json');
+      await fs.mkdir(path.dirname(settingsPath), { recursive: true });
+      await fs.writeFile(settingsPath, '{broken');
+      const scheme = validScheme(tmp.home);
+      delete scheme.sources[0].resets;
+      scheme.orchestrators[0].models = [{ model: 'claude-opus-5-5' }];
+      const first = await saveScheme(scheme, 'none', tmp);
+      assert.equal(first.status, 200);
+      assert.match(first.applyError, /не применены/);
+      const text = await fs.readFile(path.join(tmp.home, '.orchestration', 'scheme.json'), 'utf8');
+      assert.equal(first.etag, etagOf(text));
+
+      await fs.writeFile(settingsPath, '{}');
+      scheme.rules.guide = 'Next edit.';
+      const second = await saveScheme(scheme, first.etag, tmp);
+      assert.equal(second.status, 200);
+      assert.equal(second.applyError, undefined);
+      assert.equal(JSON.parse(await fs.readFile(settingsPath, 'utf8')).model, 'claude-opus-5-5');
+    } finally {
+      await tmp.cleanup();
+    }
+  });
+
+  it('does not reapply Claude on every save while only Codex fails', async () => {
+    const tmp = await makeTempHome();
+    try {
+      const settingsPath = path.join(tmp.home, '.claude', 'settings.json');
+      const tomlPath = path.join(tmp.home, '.codex', 'config.toml');
+      await fs.mkdir(path.dirname(tomlPath), { recursive: true });
+      await fs.writeFile(tomlPath, '[mcp_servers.orchestration]\ncommand = "node"\n');
+      const scheme = validScheme(tmp.home);
+      delete scheme.sources[0].resets;
+      scheme.orchestrators[1].off = false;
+      scheme.orchestrators[0].models = [{ model: 'claude-opus-5-5' }];
+      const first = await saveScheme(scheme, 'none', tmp);
+      assert.match(first.applyError, /orchestration/);
+      assert.equal(JSON.parse(await fs.readFile(settingsPath, 'utf8')).model, 'claude-opus-5-5');
+
+      await fs.writeFile(settingsPath, '{"model":"claude-sonnet-5-5"}');
+      scheme.rules.guide = 'Next edit.';
+      const second = await saveScheme(scheme, first.etag, tmp);
+      assert.match(second.applyError, /orchestration/);
+      assert.equal(JSON.parse(await fs.readFile(settingsPath, 'utf8')).model, 'claude-sonnet-5-5');
+
+      await fs.writeFile(tomlPath, '');
+      scheme.rules.guide = 'Third edit.';
+      const third = await saveScheme(scheme, second.etag, tmp);
+      assert.equal(third.applyError, undefined);
+      assert.match(await fs.readFile(tomlPath, 'utf8'), /^model = "gpt-6\.2-astra"/m);
+      assert.equal(JSON.parse(await fs.readFile(settingsPath, 'utf8')).model, 'claude-sonnet-5-5');
     } finally {
       await tmp.cleanup();
     }

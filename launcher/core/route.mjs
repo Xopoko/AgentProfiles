@@ -2,7 +2,9 @@ import { readCodexModelsCache, readCopilotProviders } from './catalog.mjs';
 import { createContext } from './paths.mjs';
 import { loadScheme, readUsage } from './scheme.mjs';
 import { CLAUDE_MODELS, DEFAULT_STRATA_URL } from './seed.mjs';
-import { antigravityQuotaGroup, sourceReserve, readReserveSnapshot } from './reserve.mjs';
+import {
+  antigravityQuotaGroup, assembleReserveSnapshot, readReserveSnapshot, resolveReserveAccounts, sourceReserve,
+} from './reserve.mjs';
 import { refreshReserveSnapshot } from './status.mjs';
 import { selectLocally } from './local-selector.mjs';
 
@@ -51,7 +53,7 @@ export const DEFAULT_GATEWAY_URL = 'http://127.0.0.1:8796';
 const CLAUDE_FAMILY_ALIASES = new Set(['sonnet', 'opus', 'fable', 'haiku']);
 const CLAUDE_MODEL_ID_RE = /^claude-[a-z0-9.-]+$/i;
 const ROUTING_TAG_RE =
-  /^[ \t]*\[(?:(model|effort):[ \t]*([a-z0-9._/-]+)[ \t]*|profile:([^\]\r\n\u2028\u2029]*))\][ \t]*/i;
+  /^[ \t]*\[(?:(model|effort):[ \t]*([a-z0-9._:/-]+(?:\[[a-z0-9]+\])?)[ \t]*|profile:([^\]\r\n\u2028\u2029]*))\][ \t]*/i;
 
 /**
  * Strip leading `[model: …]`, `[effort: …]`, `[profile: …]` tags from a task prompt,
@@ -160,10 +162,45 @@ export function executorNeedsGateway(exec, source) {
   if (typeof exec.model === 'string' && exec.model.trim().toLowerCase() === GATEWAY_LOCAL_MODEL) {
     return true;
   }
-  if (source?.vendor === 'strata' || source?.kind === 'local') {
-    return true;
+  return isLocalSource(source);
+}
+
+function isLocalSource(source) {
+  return source?.vendor === 'strata' || source?.kind === 'local';
+}
+
+/**
+ * Whether a card's source can run a model at all. Claude Code on a local source
+ * always runs the gateway's `local` model, so any other model is not offered there.
+ */
+function sourceRunsModel(exec, source, model) {
+  if (exec.agent === 'claude-code' && isLocalSource(source)) {
+    return model.trim().toLowerCase() === GATEWAY_LOCAL_MODEL;
   }
-  return false;
+  return true;
+}
+
+/**
+ * Codex runs only on a subscription login (its own CODEX_HOME), never on an API key or a local server.
+ */
+function unsupportedSource(exec, source) {
+  return exec.agent === 'codex' && source?.kind !== undefined && source.kind !== 'subscription';
+}
+
+/**
+ * The local limit gateway address, shared by the availability check and the Claude Code runner.
+ *
+ * @param {ReturnType<typeof createContext>} ctx
+ * @returns {Promise<string>}
+ */
+export async function gatewayUrl(ctx) {
+  const raw = typeof ctx.setting === 'function'
+    ? await ctx.setting('ANTHROPIC_BASE_URL')
+    : ctx.env?.ANTHROPIC_BASE_URL;
+  const configured = typeof raw === 'string' ? raw.trim().replace(/\/+$/, '') : '';
+  return configured && /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(configured)
+    ? configured
+    : DEFAULT_GATEWAY_URL;
 }
 
 /** @type {{ at: number, url: string, up: boolean } | null} */
@@ -178,11 +215,7 @@ const GATEWAY_CACHE_MS = 15_000;
  * @returns {Promise<{ up: boolean, url: string }>}
  */
 export async function probeGateway(ctx) {
-  const configured = (await ctx.setting('ANTHROPIC_BASE_URL'))?.trim().replace(/\/+$/, '');
-  const url =
-    configured && /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(configured)
-      ? configured
-      : DEFAULT_GATEWAY_URL;
+  const url = await gatewayUrl(ctx);
   const useCache = !ctx.isCustom && !ctx.bypassCache;
   const now = ctx.now();
   if (useCache && gatewayProbeCache && gatewayProbeCache.url === url && now - gatewayProbeCache.at < GATEWAY_CACHE_MS) {
@@ -218,7 +251,7 @@ export async function probeGateway(ctx) {
  * - Else: default `exec.model` +
  *   - codex: models from that source home's `models_cache.json`
  *   - claude-code / anthropic: `claude-*` ids (catalog + wildcard pattern)
- *   - claude-code / strata: `local`
+ *   - claude-code / strata: `local` (a local source runs nothing else, even when listed in `models`)
  *   - copilot / strata (or BYOK provider): ids from `providers.json` (both bare id & provider/id)
  *   - antigravity / google: optional `agyModels` if supplied
  *
@@ -268,6 +301,7 @@ export function offeredModelsForExecutor(exec, source, modelData = {}) {
   };
 
   const registerConfiguredModel = (raw, entries) => {
+    if (!sourceRunsModel(exec, source, raw)) return null;
     const model = exec.agent === 'claude-code' && source?.vendor === 'anthropic'
       ? resolveModelAlias(raw)
       : raw;
@@ -285,14 +319,17 @@ export function offeredModelsForExecutor(exec, source, modelData = {}) {
   const matchDefault = (requested) => matchAgainstLookup(requested, defaultLookup, false, exec, source, byokEntries);
   if (defaultModel) {
     const model = registerConfiguredModel(defaultModel, defaultLookup);
-    if (!explicit) {
+    if (model && !explicit) {
       ids.add(model);
       for (const [alias, match] of defaultLookup) lookup.set(alias, match);
     }
   }
 
   if (explicit) {
-    for (const raw of explicit) ids.add(registerConfiguredModel(raw, lookup));
+    for (const raw of explicit) {
+      const model = registerConfiguredModel(raw, lookup);
+      if (model) ids.add(model);
+    }
     return {
       ids: [...ids],
       allowsAnyClaude: false,
@@ -320,7 +357,7 @@ export function offeredModelsForExecutor(exec, source, modelData = {}) {
       ids.add(cid);
       register(cid, cid);
     }
-  } else if (exec.agent === 'claude-code' && (source?.vendor === 'strata' || source?.kind === 'local')) {
+  } else if (exec.agent === 'claude-code' && isLocalSource(source)) {
     ids.add(GATEWAY_LOCAL_MODEL);
     register(GATEWAY_LOCAL_MODEL, GATEWAY_LOCAL_MODEL);
   } else if (exec.agent === 'copilot' && byokProviderName) {
@@ -434,7 +471,9 @@ function matchAgainstLookup(requested, lookup, allowsAnyClaude, exec, source, by
  */
 function finalizeSelection(candidate, selectedModel, requestedEffort, substituted, requestedModel, cliModelOverride) {
   const { executor, source, level, levelId, offered } = candidate;
-  let model = selectedModel || executor.model;
+  let model = executor.agent === 'claude-code' && isLocalSource(source)
+    ? GATEWAY_LOCAL_MODEL
+    : selectedModel || executor.model;
   let cliModel = cliModelOverride;
 
   if (!cliModel && executor.agent === 'copilot' && source.vendor !== 'github') {
@@ -442,7 +481,8 @@ function finalizeSelection(candidate, selectedModel, requestedEffort, substitute
     cliModel = matched?.cliModel ?? (model.includes('/') ? model : `${source.vendor}/${model}`);
   }
 
-  // Determine raw effort: task effort takes precedence unless we substituted and task didn't specify one.
+  // Task effort takes precedence over the card's effort. An effort suffix of a Gemini
+  // model is part of the model: only a task effort replaces it, the card's effort does not.
   const rawEffort = requestedEffort || (executor.effort && executor.effort !== 'config' ? executor.effort : '');
   let effort = '';
 
@@ -501,11 +541,12 @@ function sourceExhaustedUntil(usage, source, now, accountSources = [source.id]) 
   return Math.max(0, ...limits.filter((until) => Number.isFinite(until) && until > now && until <= 8.64e15));
 }
 
-function getCandidateExhaustedUntil(usage, source, agent, model, now) {
-  let until = sourceExhaustedUntil(usage, source, now);
+function getCandidateExhaustedUntil(usage, source, agent, model, now, accountSources) {
+  let until = sourceExhaustedUntil(usage, source, now, accountSources);
   let modEntry;
   if (agent === 'claude-code' && source.vendor === 'anthropic' && model) {
-    modEntry = usage?.models?.[model.toLowerCase()] ?? usage?.models?.[model];
+    const key = resolveModelAlias(model).toLowerCase();
+    modEntry = usage?.models?.[key] ?? usage?.models?.[model];
   } else if (agent === 'antigravity' && source.vendor === 'google') {
     modEntry = usage?.models?.[`antigravity:${antigravityQuotaGroup(model)}`];
   }
@@ -517,12 +558,17 @@ function getCandidateExhaustedUntil(usage, source, agent, model, now) {
 /**
  * Format Step-5 error message listing when exhausted executors/sources will be free again.
  */
-function buildNoExecutorError(eligible, skipped, usage, now, requestedModel, extraReason) {
+function accountExhaustedUntil(cand, { usage, now, reserveSnapshot }) {
+  const { accountSources } = sourceReserve(cand.source, reserveSnapshot, now);
+  return getCandidateExhaustedUntil(usage, cand.source, cand.executor.agent, cand.executor.model, now, accountSources);
+}
+
+function buildNoExecutorError(eligible, skipped, state, requestedModel, extraReason) {
   const details = [];
   const seenSources = new Set();
 
   for (const cand of eligible) {
-    const until = getCandidateExhaustedUntil(usage, cand.source, cand.executor.agent, cand.executor.model, now);
+    const until = accountExhaustedUntil(cand, state);
     const label = `${cand.executor.id} (${cand.source.name || cand.source.id})`;
     if (until) {
       details.push(`${label} — до ${new Date(until).toISOString()}`);
@@ -548,10 +594,10 @@ function buildNoExecutorError(eligible, skipped, usage, now, requestedModel, ext
   return `Не осталось доступных исполнителей: ${details.join('; ')}.`;
 }
 
-function legacyRouteError(eligible, skipped, usage, now, requestedModel) {
+function legacyRouteError(eligible, skipped, state, requestedModel) {
   return skipped.some((item) => item.reason === 'reserve-threshold' || item.reason === 'reserve-unknown')
     ? describeRouteSkips(skipped)
-    : buildNoExecutorError(eligible, skipped, usage, now, requestedModel);
+    : buildNoExecutorError(eligible, skipped, state, requestedModel);
 }
 
 function optionalText(value) {
@@ -572,8 +618,29 @@ function uniqueModels(models) {
   });
 }
 
+// A profile keyed by an alias is the profile of its canonical model: the first
+// occurrence keeps its place, later ones add their tags and notes.
 function selectionRules(selection) {
-  return Array.isArray(selection?.models) ? selection.models.filter((rule) => optionalText(rule?.model)) : [];
+  const merged = new Map();
+  for (const rule of Array.isArray(selection?.models) ? selection.models : []) {
+    if (!optionalText(rule?.model)) continue;
+    const key = modelKey(rule.model);
+    const tags = Array.isArray(rule.tags) ? rule.tags : [];
+    const previous = merged.get(key);
+    if (!previous) {
+      merged.set(key, { ...rule, model: resolveModelAlias(rule.model), tags });
+      continue;
+    }
+    const seen = new Set(previous.tags.map((tag) => String(tag).trim().toLowerCase()));
+    previous.tags = [...previous.tags, ...tags.filter((tag) => !seen.has(String(tag).trim().toLowerCase()))];
+    for (const note of ['strong', 'avoid']) {
+      const text = optionalText(rule[note]);
+      if (text && optionalText(previous[note]) !== text) {
+        previous[note] = optionalText(previous[note]) ? `${previous[note].trim()}\n${text}` : text;
+      }
+    }
+  }
+  return [...merged.values()];
 }
 
 function selectionProfile(rule, useNotes) {
@@ -598,7 +665,8 @@ function candidateBlock(candidate, model, state) {
   const { source, executor } = candidate;
   const reserve = sourceReserve(source, reserveSnapshot, now, model);
   const sourceUntil = sourceExhaustedUntil(usage, source, now, reserve.accountSources);
-  const until = Math.max(sourceUntil, getCandidateExhaustedUntil(usage, source, executor.agent, model, now));
+  const until = Math.max(sourceUntil,
+    getCandidateExhaustedUntil(usage, source, executor.agent, model, now, reserve.accountSources));
   if (until) {
     return { reason: sourceUntil >= until ? 'source-exhausted' : 'model-exhausted', resetsAt: until };
   }
@@ -724,7 +792,7 @@ function planSelectionRoute({ eligible, skipped, selection, task, envState, now,
     reason: eligible.length === 0 ? 'no-eligible' : offered ? 'exhausted' : 'model-not-offered',
     error: routingSkipped.length > 0
       ? describeRouteSkips(routingSkipped)
-      : buildNoExecutorError(eligible, skipped, usage, now, requestedModel,
+      : buildNoExecutorError(eligible, skipped, { ...envState, usage, now }, requestedModel,
         requestedModel ? `Ни один доступный исполнитель не предлагает модель «${requestedModel}»` : undefined),
     ...(primary ? { requestedModel: primary } : {}),
     eligible: eligible.map((c) => c.executor.id),
@@ -739,6 +807,7 @@ function describeRouteSkips(skipped) {
     'source-off': 'источник выключен',
     'missing-source': 'источник отсутствует',
     'unsupported-agent': 'агент недоступен для этой схемы',
+    'unsupported-source': 'агент не работает с этим источником',
     'tasks-mismatch': 'права на файлы не подходят',
     'gateway-down': 'локальный шлюз не запущен',
     'source-unavailable': 'источник не отвечает',
@@ -819,6 +888,10 @@ function collectRouteCandidates(scheme, task, envState) {
         skip('unsupported-agent', {
           detail: UNSUPPORTED_AGENT_REASONS[exec.agent] ?? `неподдерживаемый агент ${exec.agent}`,
         });
+        continue;
+      }
+      if (unsupportedSource(exec, source)) {
+        skip('unsupported-source');
         continue;
       }
 
@@ -966,14 +1039,14 @@ export function planRoute(scheme, task = {}, envState = {}) {
     return {
       ok: false,
       reason: 'exhausted',
-      error: legacyRouteError(eligible, skipped, usage, now, requestedModel),
+      error: legacyRouteError(eligible, skipped, { ...envState, usage, now }, requestedModel),
       requestedModel,
       eligible: eligible.map((c) => c.executor.id),
       skipped,
       exhausted: eligible.map((c) => ({
         executor: c.executor.id,
         source: c.source.id,
-        exhaustedUntil: getCandidateExhaustedUntil(usage, c.source, c.executor.agent, c.executor.model, now),
+        exhaustedUntil: accountExhaustedUntil(c, { ...envState, usage, now }),
       })),
     };
   }
@@ -995,14 +1068,14 @@ export function planRoute(scheme, task = {}, envState = {}) {
   return {
     ok: false,
     reason: eligible.length === 0 ? 'no-eligible' : 'exhausted',
-    error: legacyRouteError(eligible, skipped, usage, now, requestedModel),
+    error: legacyRouteError(eligible, skipped, { ...envState, usage, now }, requestedModel),
     ...(requestedModel ? { requestedModel } : {}),
     eligible: eligible.map((c) => c.executor.id),
     skipped,
     exhausted: eligible.map((c) => ({
       executor: c.executor.id,
       source: c.source.id,
-      exhaustedUntil: getCandidateExhaustedUntil(usage, c.source, c.executor.agent, c.executor.model, now),
+      exhaustedUntil: accountExhaustedUntil(c, { ...envState, usage, now }),
     })),
   };
 }
@@ -1129,6 +1202,15 @@ async function findUnavailableLocalSources(scheme, ctx, opts) {
   return unavailable;
 }
 
+// Without profiles or reserves there is no reserve snapshot. An active source
+// mark still has to close every source of the same account.
+async function accountMap(scheme, ctx, usage, now) {
+  const marked = Object.values(usage?.sources ?? {}).some((entry) =>
+    Number.isFinite(entry?.exhaustedUntil) && entry.exhaustedUntil > now);
+  if (!marked) return null;
+  return assembleReserveSnapshot(await resolveReserveAccounts(ctx, scheme.sources ?? []), null);
+}
+
 async function planningState(scheme, ctx, opts) {
   const hasSelection = Boolean(scheme.rules?.selection);
   const usesReserves = scheme.sources?.some((source) => source.reservePercent > 0);
@@ -1151,11 +1233,12 @@ async function planningState(scheme, ctx, opts) {
     reserveSnapshot,
     findUnavailableLocalSources(scheme, ctx, opts),
   ]);
+  const now = ctx.now();
   return {
     ...modelData,
     usage,
-    now: ctx.now(),
-    reserveSnapshot: reserve,
+    now,
+    reserveSnapshot: reserve ?? await accountMap(scheme, ctx, usage, now),
     unavailableSources,
     triedExecutorIds: opts.triedExecutorIds,
     afterExecutorId: opts.afterExecutorId,
@@ -1275,7 +1358,7 @@ export function isModelOfferedByEnabledExecutors(scheme, modelSlug, modelData = 
       if (!exec || exec.off === true) continue;
       const src = sourcesById.get(exec.source);
       if (!src || src.off === true) continue;
-      if (!SUPPORTED_AGENTS.has(exec.agent)) continue;
+      if (!SUPPORTED_AGENTS.has(exec.agent) || unsupportedSource(exec, src)) continue;
       if (executorNeedsGateway(exec, src) && modelData.gatewayUp === false) continue;
       const offered = offeredModelsForExecutor(exec, src, modelData);
       if (offered.match(modelSlug)) return true;

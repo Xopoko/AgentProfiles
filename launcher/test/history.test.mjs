@@ -238,7 +238,29 @@ describe('history aggregation over sample reports', () => {
     assert.deepEqual(Object.keys(stats.byExecutor), ['codex-main']);
     assert.deepEqual(stats.fallbacks, { total: 1, byReason: { 'source-exhausted': 1 } });
     assert.equal(stats.byDay[0].fallbacks, 1);
+    assert.equal(stats.byDay[0].total, 2);
+    assert.deepEqual(stats.byDay[0].byExecutor, { unassigned: 1, 'codex-main': 1 });
     assert.equal(stats.byExecutor['codex-main'].fallbacks, 1);
+  });
+});
+
+describe('days and resets as the window shows them', () => {
+  it('groups by the local date and counts only confirmed resets', async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-hist-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const reports = path.join(dir, '.claude', 'codex-subagents', 'reports');
+    await fs.mkdir(reports, { recursive: true });
+    const started = new Date(2026, 11, 13, 0, 10).toISOString();
+    await fs.writeFile(path.join(reports, 'midnight.md'), [
+      '# Codex subagent midnight', '- Status: completed', `- Started: ${started}`, `- Updated: ${started}`,
+      '- Harness: codex', '- Model: gpt-6.1-terra', '- Executor: codex-main',
+      '- Usage resets: Second (unknown), Third (alreadyRedeemed), Fourth (reset)',
+    ].join('\n'));
+
+    const stats = await history({ days: null }, { home: dir, env: { USERPROFILE: dir } });
+    assert.deepEqual(stats.byDay.map((d) => [d.date, d.resets]), [['2026-12-13', 1]]);
+    assert.deepEqual(stats.resets.byAccount, { Fourth: 1 });
+    assert.deepEqual(stats.resets.events.map((e) => e.detail), ['Fourth (reset)']);
   });
 });
 

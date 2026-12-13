@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { PassThrough } from 'node:stream';
+import { PassThrough, Writable } from 'node:stream';
 import { describe, it } from 'node:test';
 import {
   exhaustionLifted,
@@ -289,6 +289,9 @@ describe('status probes, mapping, and running agents', () => {
       assert.equal(st.sources['openai-second'].windows[0].name, 'week');
       assert.equal(st.sources['openai-second'].windows[0].usedPercent, 99);
       assert.equal(st.sources['openai-second'].exhaustedUntil, new Date(now + 3_600_000).toISOString());
+      // The token carries no account id, so the login is unknown and auto reset stays locked in the window.
+      assert.equal(st.sources['openai-second'].accountUnknown, true);
+      assert.equal(st.sources.google.accountUnknown, undefined);
 
       assert.equal(st.sources.google.ok, true);
       assert.equal(st.sources.google.windows[0].usedPercent, 5);
@@ -461,5 +464,44 @@ describe('exhaustion marks after an early reset', () => {
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('codex limits probe', () => {
+  it('reports a closed app-server pipe as a source error', async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-status-epipe-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const home = path.join(dir, 'second');
+    await fs.mkdir(home, { recursive: true });
+    const spawn = () => {
+      const proc = new EventEmitter();
+      proc.stdin = new Writable({
+        write(_chunk, _enc, done) {
+          done(Object.assign(new Error('write EPIPE'), { code: 'EPIPE' }));
+        },
+      });
+      proc.stdout = new PassThrough();
+      proc.stderr = new PassThrough();
+      proc.kill = () => {};
+      return proc;
+    };
+    const st = await status({
+      home: dir,
+      platform: 'win32',
+      env: { USERPROFILE: dir },
+      userEnv: {},
+      now: () => Date.parse('2026-12-11T12:00:00.000Z'),
+      spawn,
+      runCommand: async (cmd, args) =>
+        cmd === 'where.exe' && args[0] === 'codex'
+          ? { stdout: 'C:\\tools\\codex.exe\n', stderr: '', exitCode: 0 }
+          : { stdout: '', stderr: '', exitCode: 1 },
+      fetch: async () => {
+        throw new Error('ECONNREFUSED');
+      },
+      scheme: { version: 2, sources: [{ id: 'openai-second', kind: 'subscription', vendor: 'openai', name: 'Second', home }] },
+    });
+    assert.equal(st.sources['openai-second'].ok, false);
+    assert.match(st.sources['openai-second'].error, /EPIPE/);
   });
 });
