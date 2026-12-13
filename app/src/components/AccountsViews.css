@@ -44,11 +44,6 @@
   min-width: 0;
 }
 
-.accounts-tools .accounts-add {
-  min-width: 40px;
-  padding-inline: 8px;
-}
-
 .accounts-search {
   position: relative;
   display: block;
@@ -237,14 +232,12 @@ button.accounts-identity {
 .accounts-view .accounts-reserve + p { margin-top: 5px; }
 .accounts-view .accounts-lock { align-items: flex-start; }
 .accounts-lock svg { margin-top: 3px; color: var(--text-3); }
-.accounts-related {
+.accounts-models {
   display: flex;
-  flex-wrap: wrap;
-  gap: 5px 13px;
+  flex-direction: column;
+  gap: 2px;
   margin-top: 12px;
 }
-.accounts-control { margin-top: 12px; }
-.accounts-models { flex-direction: column; flex-wrap: nowrap; gap: 2px; }
 
 .accounts-model-link {
   display: flex;
@@ -259,10 +252,11 @@ button.accounts-identity {
   color: var(--text);
   border-radius: 7px;
 }
-.accounts-model-link > span:not(.agent-glyph) { flex: 1; }
+.accounts-model-link > span:not(.agent-glyph) { flex: 1; min-width: 0; }
 .accounts-model-link > svg { color: var(--text-3); margin-left: auto; }
 .accounts-model-link:hover { color: var(--accent); background: var(--lane); }
-.accounts-model-link small { font-size: 12px; margin-top: 1px; }
+.accounts-model-link small { font-size: 12.5px; margin-top: 1px; }
+.accounts-view .accounts-add-card { margin-top: 14px; }
 .accounts-detail-list {
   display: flex;
   justify-content: space-between;
@@ -284,6 +278,50 @@ button.accounts-identity {
   font-size: 12px;
 }
 .accounts-update:hover { background: var(--inset-hover); }
+.accounts-update-note { color: var(--text-3); font-size: 12.5px; }
+
+.accounts-take {
+  gap: 9px;
+  color: var(--text-2);
+  font-size: 14px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.accounts-take:hover { color: var(--text); }
+.accounts-take:hover .switch:not([aria-checked="true"]) { background: var(--edge-strong); }
+
+.accounts-heading-note > span { font-size: 14px; }
+.accounts-shared { flex-wrap: wrap; gap: 0 4px; margin-top: 14px; color: var(--text-2); }
+.accounts-shared .ap-link { padding: 4px 6px; }
+.accounts-view .accounts-detail { margin-top: 10px; font-size: 13px; overflow-wrap: anywhere; }
+.accounts-command {
+  display: block;
+  margin-top: 6px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--inset);
+  color: var(--text);
+  font: 12.5px/1.5 var(--mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.accounts-view .source-fields { display: grid; gap: 14px; margin-top: 14px; }
+.accounts-view .field > span { font-size: 13.5px; }
+.accounts-view .field input {
+  height: 38px;
+  border-color: var(--line-strong);
+  background: var(--bg);
+  font-size: 14px;
+}
+.accounts-view .field input:hover:not(:focus) { border-color: var(--edge-strong); }
+.accounts-view .field input:focus,
+.source-dialog .field :is(input, select):focus { border-color: var(--accent); }
+.accounts-view .field small { color: var(--text-3); font-size: 12.5px; }
+.accounts-view .field small[data-tone="danger"],
+.source-dialog .field small[data-tone="danger"] { color: var(--danger); }
+.accounts-delete { margin: 18px 0 0 -12px; }
 .accounts-spin { animation: accounts-spin 800ms linear infinite; }
 @keyframes accounts-spin { to { rotate: 360deg; } }
 

@@ -1,19 +1,28 @@
 import React, { useId, useRef, useState } from 'react';
-import { Activity, ChevronRight, Clock3, LockKeyhole, Settings2, SlidersHorizontal } from 'lucide-react';
-import { SOURCE_KINDS, agentLabel, getMainLockState, inferModelVendor, modelLabel } from '../domain/catalog.js';
+import { Activity, ChevronRight, Clock3, LockKeyhole, Plus, SlidersHorizontal } from 'lucide-react';
+import { SOURCE_KINDS, agentLabel, defaultModelFor, getMainLockState, modelLabel } from '../domain/catalog.js';
 import {
-  accountStatus, accountReserve, formatShortDate, formatShortDateTime, formatTimeHM, getSourceUsage, quotaPercent,
+  accountStatus, accountReserve, formatShortDate, formatShortDateTime, formatTimeHM, getSourceUsage, pluralRu,
 } from '../domain/format.js';
-import { quotaView } from '../domain/limits.js';
+import { leftTone, quotaView } from '../domain/limits.js';
+import { queueOrder } from '../domain/queue.js';
+import { RUNNERS, addBinding, availableBindings } from '../domain/selection.js';
 import { LimitBars } from './LimitBars.jsx';
-import { SourceGlyph, VendorGlyph } from './nodes/AgentGlyph.jsx';
+import { DeleteSourceButton, SourceFields } from './SourceInspector.jsx';
+import { AgentGlyph, ModelGlyph, SourceGlyph } from './nodes/AgentGlyph.jsx';
 
 const PROVIDERS = { openai: 'OpenAI', anthropic: 'Anthropic', google: 'Google', github: 'GitHub', openrouter: 'OpenRouter' };
 const SOURCE_GROUPS = [
   { kind: 'subscription', label: 'Аккаунт' },
   { kind: 'api', label: 'Ключ API' },
   { kind: 'local', label: 'Сервер' },
+  { kind: 'other', label: 'Другие' },
 ];
+// The core still routes to a source without a kind, so such a source stays visible.
+const groupOf = (source) => (SOURCE_GROUPS.some((group) => group.kind === source.kind) ? source.kind : 'other');
+// Problems that do not stop the account from taking tasks.
+const QUIET_PROBLEMS = new Set(['usage-not-reported', 'no-usage-yet']);
+const RESET_HINT = 'Когда лимит кончится у всех аккаунтов Codex в очереди, Claude Code потратит кредит сброса этого аккаунта. Из Codex кредиты не тратятся.';
 
 function sourceName(source) {
   return source.name || source.id;
@@ -31,11 +40,6 @@ function resetLabel(value, now) {
   const today = new Date(now);
   const day = new Date(ms);
   return today.toDateString() === day.toDateString() ? formatTimeHM(ms) : formatShortDate(ms);
-}
-
-// Tone of a quota by the share already used; every label and bar shows what is left.
-function usedTone(used) {
-  return used >= 100 ? 'danger' : used >= 80 ? 'warn' : 'ok';
 }
 
 function quotaReading(source, reading, usage, reserve, quotaGroups) {
@@ -56,14 +60,14 @@ function quotaReading(source, reading, usage, reserve, quotaGroups) {
   if (reserve?.reason === 'unknown') return { label: 'Нет свежих данных', tone: 'warn' };
   if (usage.percent !== null) {
     const remaining = 100 - usage.percent;
-    return { label: remaining + '%', remaining, tone: usedTone(usage.percent) };
+    return { label: remaining + '%', remaining, tone: leftTone(remaining) };
   }
   if (usage.windows.some((window) => window.unlimited)) return { label: 'Без лимита', tone: 'ok' };
   return { label: 'Нет данных', tone: 'muted' };
 }
 
 // One word on whether subagents can use the account now; the bars show how much is left.
-function accountState(source, balance, reset) {
+function accountState(source, balance, reset, reading) {
   if (source.off === true) return { tone: 'muted', label: 'Выключен' };
   if (source.kind === 'local') return { tone: balance.tone, label: balance.label };
   if (balance.partial) return { tone: 'warn', label: 'Не все группы доступны' };
@@ -71,20 +75,82 @@ function accountState(source, balance, reset) {
   if (balance.label === 'В резерве') return { tone: 'warn', label: 'В резерве', title: 'Остаток оставлен для личной работы' };
   if (balance.label === 'Нет свежих данных') return { tone: 'warn', label: 'Нет свежих данных' };
   if (balance.remaining !== undefined || balance.label === 'Без лимита') return { tone: 'ok', label: 'Доступен' };
-  return { tone: 'muted', label: 'Нет данных' };
+  return { tone: 'muted', label: 'Нет данных', title: reading?.error || undefined };
 }
 
-function ReserveControl({ source, reserve, onSave }) {
+// A failed reading the core explained: the label is the one the cards show.
+function problemState(source, reading, quota) {
+  if (source.off || source.kind === 'local' || !reading?.problem || quota.rows?.length || quota.kind === 'exhausted') return null;
+  return {
+    tone: quota.tone || (QUIET_PROBLEMS.has(reading.problem) ? 'muted' : 'danger'),
+    label: quota.label,
+    title: reading.error || undefined,
+  };
+}
+
+const isCodexAccount = (source) => source.kind === 'subscription' && source.vendor === 'openai';
+
+// What to run when a Codex account has no folder or no login yet, one command per line.
+function loginCommand(source, problem) {
+  if (!isCodexAccount(source) || (problem !== 'home-missing' && problem !== 'not-logged-in')) return '';
+  const home = source.home?.trim();
+  if (!home) return 'codex login';
+  const windows = (window.api?.platform || 'win32') === 'win32';
+  const lines = windows ? [`$env:CODEX_HOME="${home}"`, 'codex login'] : [`CODEX_HOME="${home}" codex login`];
+  if (problem === 'home-missing') lines.unshift(windows ? `mkdir "${home}"` : `mkdir -p "${home}"`);
+  return lines.join('\n');
+}
+
+// A source may run with a larger reserve than its own: another login of the same account,
+// or a Codex login the core cannot tell apart from this one.
+function reserveOrigin({ source, reading }, rows) {
+  const percent = reading?.reserve?.percent || 0;
+  if (percent <= (source.reservePercent || 0)) return null;
+  const shared = new Set(reading.reserve.accountSources || []);
+  const setBy = rows.filter((row) => row.source.id !== source.id && (row.source.reservePercent || 0) === percent);
+  const aliases = setBy.filter((row) => shared.has(row.source.id));
+  const list = aliases.length ? aliases : setBy.filter((row) => isCodexAccount(row.source));
+  if (!list.length) return null;
+  return { percent, names: list.map((row) => sourceName(row.source)).join(', '), shared: aliases.length > 0 };
+}
+
+function lockText(lock, reading) {
+  if (lock.isMainName) return 'Main — ваш личный аккаунт, его лимит не сбрасывается автоматически.';
+  if (reading?.mainAccount === true) return 'Это тот же аккаунт, что Main: его лимит не сбрасывается автоматически.';
+  return 'Не удалось узнать аккаунт этой папки, поэтому автосброс недоступен.';
+}
+
+// The card an empty account most likely needs: the default model of the first agent that runs on it.
+function suggestedCard(source, scheme, catalog) {
+  if (source.off || source.kind === 'api') return null;
+  for (const agent of RUNNERS) {
+    const model = defaultModelFor(agent, source, catalog);
+    if (availableBindings(model, scheme, catalog).some((pair) => pair.agent === agent && pair.source.id === source.id)) {
+      return { agent, model };
+    }
+  }
+  return null;
+}
+
+function ReserveControl({ source, reserve, origin, onSave }) {
   const stored = source.reservePercent || 0;
   const [preview, setPreview] = useState(null);
-  const dragging = useRef(false);
+  const pending = useRef(null);
   const heading = useId();
   const description = useId();
   const value = preview ?? stored;
+  const applied = Math.max(value, origin?.percent || 0);
 
   function commit(next) {
+    pending.current = null;
     setPreview(null);
     if (next !== stored) onSave(next);
+  }
+
+  // A drag or a run of arrow keys previews the value and saves it once, when it ends.
+  function hold(next) {
+    pending.current = next;
+    setPreview(next);
   }
 
   return (
@@ -102,31 +168,35 @@ function ReserveControl({ source, reserve, onSave }) {
         value={value}
         aria-labelledby={heading}
         aria-describedby={description}
+        aria-valuetext={value + '%'}
         data-testid="source-reserve"
         style={{ '--reserve-fill': value + '%' }}
-        onPointerDown={(event) => {
-          dragging.current = true;
-          event.currentTarget.setPointerCapture(event.pointerId);
-        }}
-        onPointerUp={(event) => {
-          dragging.current = false;
-          commit(event.currentTarget.valueAsNumber);
-        }}
+        onPointerDown={(event) => event.currentTarget.setPointerCapture(event.pointerId)}
+        onPointerUp={(event) => commit(event.currentTarget.valueAsNumber)}
         onPointerCancel={() => {
-          dragging.current = false;
+          pending.current = null;
           setPreview(null);
         }}
-        onChange={(event) => {
-          const next = event.target.valueAsNumber;
-          if (dragging.current) setPreview(next);
-          else commit(next);
+        onKeyUp={() => {
+          if (pending.current !== null) commit(pending.current);
         }}
+        onBlur={() => {
+          if (pending.current !== null) commit(pending.current);
+        }}
+        onChange={(event) => hold(event.target.valueAsNumber)}
       />
       <p id={description}>
-        {value
-          ? 'При остатке до порога или без свежих данных субагенты пропускают этот аккаунт.'
-          : 'Резерв для этого аккаунта отключён.'}
+        {applied
+          ? `Если в любом окне осталось не больше ${applied}% или данных о лимите нет дольше 2 минут, субагенты пропускают этот аккаунт.`
+          : 'Субагенты могут тратить весь лимит.'}
       </p>
+      {origin && origin.percent > value && (
+        <p className="accounts-message" data-tone={origin.shared ? undefined : 'warn'}>
+          {origin.shared
+            ? `Действует ${origin.percent}%, как у ${origin.names}: у них общий лимит.`
+            : `Действует ${origin.percent}%, как у ${origin.names}: не удалось проверить, что это разные аккаунты.`}
+        </p>
+      )}
       {(reserve?.reason === 'threshold' || reserve?.reason === 'unknown') && (
         <p className="accounts-message" data-tone="warn">
           {reserve.reason === 'threshold' ? 'Достигнут личный резерв' : 'Нет свежих данных о лимите'}
@@ -136,12 +206,16 @@ function ReserveControl({ source, reserve, onSave }) {
   );
 }
 
-function QuotaDetails({ source, reading, usage, balance, now, catalog, reserve, quotaGroups, quota }) {
+function QuotaDetails({ source, reading, usage, balance, now, catalog, reserve, quotaGroups, quota, aliases, onNavigate }) {
+  const login = source.off ? '' : loginCommand(source, reading?.problem);
+  const detail = !login && !source.off && reading?.ok === false && reading.error
+    && reading.error.replace(/\.$/, '').toLowerCase() !== String(quota.label).toLowerCase() ? reading.error : '';
   if (source.kind === 'local') {
     return (
       <section className="ap-section">
         <h3>Локальный сервер</h3>
         <p className="accounts-message" data-tone={balance.tone}>{balance.label}</p>
+        {detail && <p className="accounts-muted accounts-detail">{detail}</p>}
         {reading?.model && (
           <dl className="accounts-detail-list">
             <dt>Загруженная модель</dt>
@@ -151,7 +225,6 @@ function QuotaDetails({ source, reading, usage, balance, now, catalog, reserve, 
       </section>
     );
   }
-  const windows = usage.windows.filter((window) => window.unlimited || quotaPercent(window) !== null);
   const until = usage.exhaustedUntil ?? (reserve?.reason === 'exhausted' && !quotaGroups.length ? reserve.resetsAt : null);
   return (
     <section className="ap-section">
@@ -169,9 +242,14 @@ function QuotaDetails({ source, reading, usage, balance, now, catalog, reserve, 
           {key === 'gemini' ? 'Gemini' : 'Claude и GPT'} · лимит исчерпан до {formatShortDateTime(exhaustedUntil)}
         </p>
       ))}
-      {windows.length && quota?.rows?.length ? (
-        <LimitBars quota={quota} size="regular" className="accounts-limits" />
-      ) : !until && <p className="accounts-muted">{source.off ? 'Аккаунт выключен.' : reserve?.reason === 'exhausted' ? 'Лимит исчерпан.' : 'Нет данных о лимитах.'}</p>}
+      {(quota.rows?.length > 0 || !until) && <LimitBars quota={quota} size="regular" className="accounts-limits" />}
+      {detail && <p className="accounts-muted accounts-detail">{detail}</p>}
+      {login && (
+        <>
+          <p className="accounts-detail">Войдите в аккаунт в терминале:</p>
+          <code className="accounts-command" data-testid="source-login">{login}</code>
+        </>
+      )}
       {Object.entries(reading?.models || {})
         .filter(([, state]) => state?.exhaustedUntil && new Date(state.exhaustedUntil).getTime() > now)
         .map(([model, state]) => (
@@ -180,18 +258,32 @@ function QuotaDetails({ source, reading, usage, balance, now, catalog, reserve, 
             <span data-tone="warn">До {formatShortDateTime(state.exhaustedUntil)}</span>
           </div>
         ))}
+      {aliases.length > 0 && (
+        <div className="ap-row accounts-shared">
+          <span>Общий лимит с</span>
+          {aliases.map((entry) => (
+            <button key={entry.id} type="button" className="ap-link" onClick={() => onNavigate('sources', entry.id)}>
+              {sourceName(entry)} <ChevronRight size={14} aria-hidden="true" />
+            </button>
+          ))}
+        </div>
+      )}
     </section>
   );
 }
 
-export function AccountDetails({ row, rows, catalog, now, onMutate, onNavigate, onEdit }) {
-  const { source, reading, usage, balance, models, leads, reserve, quotaGroups, quota } = row;
+export function AccountDetails({ row, rows, scheme, catalog, now, onMutate, onNavigate, onEdit }) {
+  const { source, reading, usage, balance, cards, leads, reserve, quotaGroups, quota } = row;
   const lock = getMainLockState(source, reading);
+  const resetHeading = useId();
+  const resetHint = useId();
   const showsReset = source.kind === 'subscription' && (source.vendor === 'openai' || Boolean(source.resets) || reading?.resetCredits != null);
+  const credits = !lock.locked && Number.isInteger(reading?.resetCredits) ? reading.resetCredits : null;
   const aliases = (reading?.reserve?.accountSources || [])
     .filter((id) => id !== source.id)
     .map((id) => rows.find((item) => item.source.id === id)?.source)
     .filter(Boolean);
+  const suggestion = cards.length || leads.length ? null : suggestedCard(source, scheme, catalog);
   const updateSource = (message, update) => onMutate(message, (draft) => {
     const entry = draft.sources.find((item) => item.id === source.id);
     if (entry) update(entry);
@@ -203,95 +295,125 @@ export function AccountDetails({ row, rows, catalog, now, onMutate, onNavigate, 
         <SourceGlyph source={source} size={29} />
         <h2 className="accounts-truncate" title={sourceName(source)}>{sourceName(source)}</h2>
         <span className="ap-grow" />
-        <button className="icon-btn" type="button" aria-label="Параметры подключения" title="Параметры подключения" onClick={() => onEdit('source', source.id)}>
-          <Settings2 size={18} />
-        </button>
-        <button
-          className="switch"
-          type="button"
-          role="switch"
-          aria-checked={!source.off}
-          aria-label="Использовать аккаунт"
-          data-testid="source-enabled"
-          onClick={() => updateSource(source.off ? 'Аккаунт включён' : 'Аккаунт выключен', (entry) => {
-            if (entry.off) delete entry.off;
-            else entry.off = true;
-          })}
-        />
+        <label className="ap-row accounts-take">
+          <span>Брать задачи</span>
+          <button
+            className="switch"
+            type="button"
+            role="switch"
+            aria-checked={!source.off}
+            aria-label="Брать задачи с этого аккаунта"
+            data-testid="source-enabled"
+            onClick={() => updateSource(source.off ? 'Аккаунт включён' : 'Аккаунт выключен', (entry) => {
+              if (entry.off) delete entry.off;
+              else entry.off = true;
+            })}
+          />
+        </label>
       </div>
       <div className="ap-side-body">
-        <QuotaDetails {...{ source, reading, usage, balance, now, catalog, reserve, quotaGroups, quota }} />
+        <QuotaDetails {...{ source, reading, usage, balance, now, catalog, reserve, quotaGroups, quota, aliases, onNavigate }} />
         {source.kind === 'subscription' && (
-          <ReserveControl source={source} reserve={balance.partial ? null : reserve} onSave={(value) => updateSource('Резерв изменён', (entry) => {
-            if (value) entry.reservePercent = value;
-            else delete entry.reservePercent;
-          })} />
+          <ReserveControl
+            source={source}
+            reserve={balance.partial ? null : reserve}
+            origin={reserveOrigin(row, rows)}
+            onSave={(value) => updateSource('Резерв изменён', (entry) => {
+              if (value) entry.reservePercent = value;
+              else delete entry.reservePercent;
+            })}
+          />
         )}
-        {(aliases.length > 0 || showsReset) && (
+        {showsReset && (
           <section className="ap-section">
-            {aliases.length > 0 && <h3>Общий лимит</h3>}
-            {aliases.length > 0 && (
-              <>
-                <ul className="accounts-related">
-                  {aliases.map((entry) => (
-                    <li key={entry.id}>
-                      <button type="button" className="ap-link" onClick={() => onNavigate('sources', entry.id)}>
-                        {sourceName(entry)} <ChevronRight size={14} />
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-                {reading?.reserve?.percent > (source.reservePercent || 0) && (
-                  <p>Для общего лимита действует резерв {reading.reserve.percent}%.</p>
+            <div className="ap-row accounts-between">
+              <div className="ap-row accounts-heading-note">
+                <h3 id={resetHeading}>Автосброс</h3>
+                {credits !== null && (
+                  <span className="accounts-muted">{credits} {pluralRu(credits, 'кредит', 'кредита', 'кредитов')}</span>
                 )}
-              </>
-            )}
-            {lock.locked && <p className="ap-row accounts-lock"><LockKeyhole size={15} />{lock.hint}</p>}
-            {reading?.resetCredits != null && !lock.locked && <p>Кредитов сброса {reading.resetCredits}</p>}
-            {showsReset && (
-              <div className="ap-row accounts-between accounts-control">
-                <span>Автосброс</span>
-                <button
-                  className="switch"
-                  type="button"
-                  role="switch"
-                  aria-checked={!lock.locked && Boolean(source.resets)}
-                  disabled={lock.locked}
-                  aria-label="Автосброс"
-                  data-testid="source-autoreset"
-                  onClick={() => updateSource('Автосброс изменён', (entry) => {
-                    if (entry.resets) delete entry.resets;
-                    else entry.resets = true;
-                  })}
-                />
               </div>
+              <button
+                className="switch"
+                type="button"
+                role="switch"
+                aria-checked={Boolean(source.resets)}
+                disabled={lock.locked && !source.resets}
+                aria-labelledby={resetHeading}
+                aria-describedby={resetHint}
+                data-testid="source-autoreset"
+                onClick={() => updateSource(source.resets ? 'Автосброс выключен' : 'Автосброс включён', (entry) => {
+                  if (entry.resets) delete entry.resets;
+                  else entry.resets = true;
+                })}
+              />
+            </div>
+            {lock.locked
+              ? <p id={resetHint} className="ap-row accounts-lock"><LockKeyhole size={15} aria-hidden="true" />{lockText(lock, reading)}</p>
+              : <p id={resetHint}>{RESET_HINT}</p>}
+            {lock.locked && source.resets && !source.off && (
+              <p className="accounts-message" data-tone="danger">Выключите автосброс: пока он включён, настройки не сохраняются.</p>
             )}
           </section>
         )}
         <section className="ap-section">
           <h3>Карточки</h3>
-          {models.length || leads.length ? (
-            <ul className="accounts-related accounts-models">
-              {models.map((model) => (
-                <li key={model}>
-                  <button type="button" className="accounts-model-link" onClick={() => onNavigate('models', model)}>
-                    <VendorGlyph vendor={inferModelVendor(model, catalog)} size={19} />
-                    <span>{modelLabel(model, catalog)}</span>
-                    <ChevronRight size={15} />
+          {cards.length || leads.length ? (
+            <ul className="accounts-models">
+              {cards.map(({ executor, position }) => (
+                <li key={executor.id}>
+                  <button type="button" className="accounts-model-link" onClick={() => onNavigate('executor', executor.id)}>
+                    <ModelGlyph modelId={executor.model} agentId={executor.agent} size={19} catalog={catalog} />
+                    <span>
+                      {modelLabel(executor.model, catalog)}
+                      <small>{agentLabel(executor.agent, catalog)} · {executor.off ? 'выключена' : `${position}-я в очереди`}</small>
+                    </span>
+                    <ChevronRight size={15} aria-hidden="true" />
                   </button>
                 </li>
               ))}
               {leads.map((lead) => (
                 <li key={lead.id}>
                   <button type="button" className="accounts-model-link" onClick={() => onEdit('orchestrator', lead.id)}>
-                    <span>{agentLabel(lead.agent, catalog)}</span>
-                    <small>Ведущий</small>
-                    <ChevronRight size={15} />
+                    <AgentGlyph agentId={lead.agent} size={19} />
+                    <span>
+                      {agentLabel(lead.agent, catalog)}
+                      <small>{lead.off ? 'Ведущий · выключен' : 'Ведущий'}</small>
+                    </span>
+                    <ChevronRight size={15} aria-hidden="true" />
                   </button>
                 </li>
               ))}
             </ul>
-          ) : <p className="accounts-muted">Аккаунту пока не назначены модели.</p>}
+          ) : (
+            <p className="accounts-muted">
+              {source.kind === 'api' ? 'Карточки на ключе пока не запускаются.' : 'Карточек на этом аккаунте пока нет.'}
+            </p>
+          )}
+          {suggestion && (
+            <button
+              type="button"
+              className="ap-button accounts-add-card"
+              onClick={() => onMutate(`Карточка ${modelLabel(suggestion.model, catalog)} добавлена`, (draft) => {
+                addBinding(draft, suggestion.model, suggestion.agent, source.id, 'all');
+              })}
+            >
+              <Plus size={16} aria-hidden="true" />
+              Карточка {modelLabel(suggestion.model, catalog)} · {agentLabel(suggestion.agent, catalog)}
+            </button>
+          )}
+        </section>
+        <section className="ap-section">
+          <h3>Подключение</h3>
+          <SourceFields source={source} onMutate={onMutate} />
+          <div className="accounts-delete">
+            <DeleteSourceButton
+              used={cards.length + leads.length}
+              onDelete={() => onMutate(`Аккаунт «${sourceName(source)}» удалён`, (draft) => {
+                draft.sources = draft.sources.filter((item) => item.id !== source.id);
+              })}
+            />
+          </div>
         </section>
       </div>
     </aside>
@@ -325,7 +447,7 @@ function SourceTable({ entries, kind, label, activeId, onNavigate }) {
         </tr>
       </thead>
       <tbody>
-        {entries.map(({ source, reading, balance, agents, quota, state }) => (
+        {entries.map(({ source, reading, balance, agents, quota, state, problem }) => (
           <tr
             key={source.id}
             data-selected={source.id === activeId}
@@ -352,13 +474,13 @@ function SourceTable({ entries, kind, label, activeId, onNavigate }) {
             </td>
             <td className="accounts-secondary">{agents.length ? agents.join(' · ') : '—'}</td>
             <td className="accounts-limits-cell">
-              {local || quota.kind === 'off'
+              {local || quota.kind === 'off' || problem
                 ? <span className="accounts-secondary">{(local && reading?.model) || '—'}</span>
                 : <LimitBars quota={quota} />}
             </td>
             <td>
               <span className="accounts-state" data-tone={state.tone} title={state.title}>
-                {balance.Icon && state.tone !== 'ok' && <balance.Icon size={14} aria-hidden="true" />}
+                {balance.Icon && !problem && state.tone !== 'ok' && <balance.Icon size={14} aria-hidden="true" />}
                 {state.label}
               </span>
             </td>
@@ -370,9 +492,16 @@ function SourceTable({ entries, kind, label, activeId, onNavigate }) {
   );
 }
 
+/** The account tables in the order they are shown, empty groups left out. */
+export function accountGroups(rows) {
+  return SOURCE_GROUPS
+    .map((group) => ({ ...group, entries: rows.filter((row) => groupOf(row.source) === group.kind) }))
+    .filter((group) => group.entries.length > 0);
+}
+
 export function AccountTables({ rows, activeId, onNavigate }) {
-  return SOURCE_GROUPS.map(({ kind, label }) => (
-    <SourceTable key={kind} {...{ kind, label, activeId, onNavigate }} entries={rows.filter((row) => row.source.kind === kind)} />
+  return accountGroups(rows).map(({ kind, label, entries }) => (
+    <SourceTable key={kind} {...{ kind, label, entries, activeId, onNavigate }} />
   ));
 }
 
@@ -382,7 +511,7 @@ export function matchesAccount({ source, reading, agents }, needle) {
 }
 
 export function accountRows(scheme, catalog, status, nowMs) {
-  const executors = (scheme?.subagents?.levels || []).flatMap((level) => level.executors || []);
+  const order = queueOrder(scheme);
   return (scheme?.sources || []).map((source) => {
     const reading = accountStatus(source, status?.sources);
     const usage = getSourceUsage(source, reading, nowMs);
@@ -395,18 +524,18 @@ export function accountRows(scheme, catalog, status, nowMs) {
       const available = !blocked && (observed.percent !== null || observed.windows.some((window) => window.unlimited));
       return { key, exhausted, blocked, available, exhaustedUntil: observed.exhaustedUntil };
     });
-    const assigned = executors.filter((ex) => ex.source === source.id);
+    const cards = order.flatMap((executor, index) => (executor.source === source.id ? [{ executor, position: index + 1 }] : []));
     const leads = (scheme?.orchestrators || []).filter((lead) => lead.source === source.id);
-    const agents = [...new Set([...assigned, ...leads].map((item) => agentLabel(item.agent, catalog)))];
-    const models = [...new Set(assigned.map((ex) => ex.model).filter(Boolean))];
+    const agents = [...new Set([...cards.map((card) => card.executor), ...leads].map((item) => agentLabel(item.agent, catalog)))];
     const resetAt = source.off ? null : usage.exhaustedUntil ?? (reserve?.blocked ? reserve.resetsAt : usage.tightest?.resetsAt);
     const balance = quotaReading(source, reading, usage, reserve, quotaGroups);
     const reset = resetLabel(resetAt, nowMs);
+    const quota = quotaView(null, source, status?.sources, nowMs);
+    const problem = problemState(source, reading, quota);
     return {
-      source, reading, usage, agents, models, leads, reserve, quotaGroups, balance, reset,
+      source, reading, usage, agents, cards, leads, reserve, quotaGroups, balance, reset, quota, problem,
       resetTitle: formatShortDateTime(resetAt) || undefined,
-      quota: quotaView(null, source, status?.sources, nowMs),
-      state: accountState(source, balance, reset),
+      state: problem || accountState(source, balance, reset, reading),
     };
   });
 }

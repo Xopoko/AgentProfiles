@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Plus, Search } from 'lucide-react';
-import { AccountDetails, AccountDetailsEmpty, AccountTables, accountRows, matchesAccount } from './SourcesView.jsx';
+import { AccountDetails, AccountDetailsEmpty, AccountTables, accountGroups, accountRows, matchesAccount } from './SourcesView.jsx';
 import { ProgramsSection, ServicesSection, StatusLine } from './AccountsSections.jsx';
 import './AccountsViews.css';
 
@@ -10,7 +10,7 @@ export function AccountsView({
 }) {
   const [query, setQuery] = useState('');
   const rows = accountRows(scheme, catalog, status, nowMs);
-  const selected = rows.find((row) => row.source.id === sourceId) || rows[0];
+  const selected = rows.find((row) => row.source.id === sourceId) || accountGroups(rows)[0]?.entries[0];
   const needle = query.trim().toLocaleLowerCase('ru');
   const filtered = rows.filter((row) => matchesAccount(row, needle));
 
@@ -33,8 +33,8 @@ export function AccountsView({
                 onChange={(event) => setQuery(event.target.value)}
               />
             </label>
-            <button type="button" className="ap-button accounts-add" aria-label="Добавить аккаунт" title="Добавить аккаунт" onClick={onAddSource}>
-              <Plus size={18} />
+            <button type="button" className="ap-button" aria-label="Добавить аккаунт" onClick={onAddSource}>
+              <Plus size={17} aria-hidden="true" /> Аккаунт
             </button>
           </div>
         </header>
@@ -44,7 +44,7 @@ export function AccountsView({
         <ProgramsSection {...{ scheme, catalog, agentUpdates, updatingAgents, onUpdateAgent, onMutate, onEdit }} />
       </div>
       {selected
-        ? <AccountDetails key={selected.source.id} row={selected} rows={rows} now={nowMs} {...{ catalog, onMutate, onNavigate, onEdit }} />
+        ? <AccountDetails key={selected.source.id} row={selected} rows={rows} now={nowMs} {...{ scheme, catalog, onMutate, onNavigate, onEdit }} />
         : <AccountDetailsEmpty />}
     </div>
   );

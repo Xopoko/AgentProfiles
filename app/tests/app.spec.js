@@ -361,12 +361,12 @@ test('accounts show what is left and lock auto resets for the Main account', asy
   const details = page.getByRole('complementary', { name: 'Настройки аккаунта' });
   const resets = page.getByTestId('source-autoreset');
   await page.getByTestId('source-row-openai-main').click();
-  await expect(details).toContainText('Источник Main никогда не сбрасывается автоматически');
+  await expect(details).toContainText('Main — ваш личный аккаунт, его лимит не сбрасывается автоматически');
   await expect(resets).toBeDisabled();
   await expect(resets).toHaveAttribute('aria-checked', 'false');
 
   await page.getByTestId('source-row-openai-own').click();
-  await expect(details).toContainText('тот же аккаунт, что Main — ресеты нельзя');
+  await expect(details).toContainText('Это тот же аккаунт, что Main');
   await expect(resets).toBeDisabled();
 
   await page.getByTestId('source-row-openai-second').click();

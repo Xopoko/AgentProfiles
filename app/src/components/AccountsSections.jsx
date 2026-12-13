@@ -93,7 +93,17 @@ export function ServicesSection({ status, sources }) {
 }
 
 function AgentUpdate({ id, name, agent, update, busy, onUpdateAgent }) {
-  if (!agent?.installed || (!update?.available && !busy) || !onUpdateAgent) return null;
+  if (!agent?.installed) return null;
+  // A failed check is not "up to date": the version may be behind.
+  if (update?.error && !update.available && !busy) {
+    return (
+      <span className="accounts-update-note" title={update.error} data-testid={'agent-check-' + id}>
+        Не удалось проверить обновления
+        <span className="accounts-sr">: {update.error}</span>
+      </span>
+    );
+  }
+  if ((!update?.available && !busy) || !onUpdateAgent) return null;
   const target = shortVersion(update?.latest);
   const label = busy ? 'Обновляю ' + name : 'Обновить ' + name + (target ? ' до ' + target : '');
   return (
@@ -102,7 +112,7 @@ function AgentUpdate({ id, name, agent, update, busy, onUpdateAgent }) {
       className="accounts-update"
       disabled={busy}
       onClick={() => onUpdateAgent(id, name)}
-      title={label}
+      title={update?.note && !busy ? `${label}. ${update.note}` : label}
       aria-label={label}
       data-testid={'agent-update-' + id}
     >
@@ -122,7 +132,8 @@ function LeadCell({ id, name, records, onMutate, onEdit }) {
         type="button"
         className="switch"
         role="switch"
-        aria-label={'Запуск субагентов из ' + name}
+        aria-label={'Запускать субагентов из ' + name}
+        title={enabled ? `Если выключить, ${name} будет выполнять поручения сам` : `Выключено — ${name} выполняет поручения сам`}
         aria-checked={enabled}
         data-testid={'lead-switch-' + id}
         onClick={() => onMutate(name + (enabled ? ' больше не запускает субагентов' : ' снова запускает субагентов'), (draft) => {

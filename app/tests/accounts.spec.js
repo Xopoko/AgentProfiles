@@ -1,0 +1,134 @@
+import { test, expect } from '@playwright/test';
+import { quotaView } from '../src/domain/limits.js';
+import { fixture, installFakeApi, open, lastSaved } from './support.js';
+
+async function openAccounts(page, data = fixture) {
+  await installFakeApi(page, data);
+  await open(page);
+  await page.getByRole('tab', { name: 'Аккаунты' }).click();
+}
+
+const details = (page) => page.getByRole('complementary', { name: 'Настройки аккаунта' });
+const savedSource = (page, id) => lastSaved(page).then((scheme) => scheme?.sources.find((source) => source.id === id) ?? null);
+const saveCount = (page) => page.evaluate(() => window.__savedCalls.length);
+
+test('auto reset left on for a locked account stays visible and can only be turned off', async ({ page }) => {
+  const data = structuredClone(fixture);
+  data.scheme.sources.find((source) => source.id === 'openai-own').resets = true;
+  await openAccounts(page, data);
+  await page.getByTestId('source-row-openai-own').click();
+  const resets = page.getByTestId('source-autoreset');
+  await expect(resets).toHaveAttribute('aria-checked', 'true');
+  await expect(details(page)).toContainText('пока он включён, настройки не сохраняются');
+  await resets.click();
+  await expect.poll(() => savedSource(page, 'openai-own')).toEqual(fixture.scheme.sources.find((source) => source.id === 'openai-own'));
+  await expect(resets).toHaveAttribute('aria-checked', 'false');
+  await expect(resets).toBeDisabled();
+});
+
+test('a folder is saved once, on leaving the field, and only as a full path', async ({ page }) => {
+  await openAccounts(page);
+  await page.getByTestId('source-row-openai-second').click();
+  const folder = details(page).getByRole('textbox', { name: 'Папка CODEX_HOME' });
+  const stored = fixture.scheme.sources[0].home;
+  await folder.fill('');
+  await folder.press('Enter');
+  await expect(folder).toHaveValue(stored);
+  await folder.fill('codex-homes\\second');
+  await folder.press('Enter');
+  await expect(folder).toHaveAccessibleDescription('Нужен полный путь к папке');
+  await folder.fill('D:\\codex\\second');
+  await page.waitForTimeout(600);
+  expect(await saveCount(page)).toBe(0);
+  await folder.blur();
+  await expect.poll(() => savedSource(page, 'openai-second')).toMatchObject({ home: 'D:\\codex\\second' });
+  expect(await saveCount(page)).toBe(1);
+  await expect(page.getByTestId('toast')).toContainText('Папка аккаунта изменена');
+});
+
+test('a card listed on an account opens that very card', async ({ page }) => {
+  await openAccounts(page);
+  await page.getByTestId('source-row-openai-main').click();
+  await details(page).getByRole('button', { name: /Sol 6\.2.*2-я в очереди/ }).click();
+  await expect(page.getByTestId('inspector').getByRole('combobox', { name: 'Аккаунт' })).toHaveValue('openai-main');
+});
+
+test('an account the core could not read shows the card wording, a login command and a card to add', async ({ page }) => {
+  const data = structuredClone(fixture);
+  const work = { id: 'work', kind: 'subscription', vendor: 'openai', name: 'Work', home: 'C:\\Users\\me\\.codex-work' };
+  data.scheme.sources.push(work, { id: 'hand', vendor: 'openai', name: 'Вручную', home: 'C:\\Users\\me\\.codex-hand' });
+  data.status.sources.work = { ok: false, error: 'Папка аккаунта не найдена.', problem: 'home-missing' };
+  await openAccounts(page, data);
+  const row = page.getByTestId('source-row-work');
+  await expect(row.locator('.accounts-state')).toHaveText(quotaView(null, work, data.status.sources, Date.parse(fixture.status.at)).label);
+  await expect(page.getByRole('table', { name: 'Другие' }).getByTestId('source-row-hand')).toBeVisible();
+
+  await row.click();
+  const login = page.getByTestId('source-login');
+  await expect(login).toContainText('mkdir "C:\\Users\\me\\.codex-work"');
+  await expect(login).toContainText('$env:CODEX_HOME="C:\\Users\\me\\.codex-work"');
+  await details(page).getByRole('button', { name: /^Карточка Sol 6\.2/ }).click();
+  await expect.poll(() => lastSaved(page).then((scheme) => scheme?.subagents.levels.flatMap((level) => level.executors)
+    .filter((executor) => executor.source === 'work').map((executor) => executor.model))).toEqual(['gpt-6.2-sol']);
+  await expect(page.getByTestId('source-row-work').locator('td').nth(1)).toHaveText('Codex');
+});
+
+test('a reserve set on another login of the account explains the larger one in effect', async ({ page }) => {
+  const data = structuredClone(fixture);
+  data.scheme.sources.find((source) => source.id === 'openai-own').reservePercent = 20;
+  data.status.sources['openai-main'].reserve = { percent: 20, remaining: 66, blocked: false, accountSources: ['openai-main', 'openai-own'] };
+  await openAccounts(page, data);
+  await page.getByTestId('source-row-openai-main').click();
+  await expect(details(page)).toContainText('Действует 20%, как у Codex: у них общий лимит.');
+  await expect(details(page)).toContainText('Если в любом окне осталось не больше 20%');
+
+  const slider = page.getByTestId('source-reserve');
+  await slider.focus();
+  for (let step = 0; step < 3; step += 1) await page.keyboard.down('ArrowRight');
+  await page.keyboard.up('ArrowRight');
+  await expect.poll(() => savedSource(page, 'openai-main')).toMatchObject({ reservePercent: 3 });
+  // A held key is one edit: a single undo brings the reserve back.
+  await page.getByTestId('toast').getByRole('button', { name: 'Отменить' }).click();
+  await expect.poll(() => savedSource(page, 'openai-main')).toEqual(fixture.scheme.sources[1]);
+});
+
+test('a failed update check says so and keeps the reason in the tooltip', async ({ page }) => {
+  await openAccounts(page, {
+    ...fixture,
+    updates: { codex: { installed: true, via: 'npm', current: '0.174.0', available: false, error: 'npm view: ETIMEDOUT' } },
+  });
+  const note = page.getByTestId('agent-check-codex');
+  await expect(note).toContainText('Не удалось проверить обновления');
+  await expect(note).toHaveAttribute('title', 'npm view: ETIMEDOUT');
+  await expect(page.getByTestId('agent-update-codex')).toHaveCount(0);
+});
+
+test('the add dialog starts in the folder field, refuses a relative path and gives focus back', async ({ page }) => {
+  await openAccounts(page);
+  const add = page.getByRole('button', { name: 'Добавить аккаунт' });
+  await add.click();
+  const dialog = page.getByRole('dialog', { name: 'Добавить аккаунт' });
+  const folder = dialog.getByRole('textbox', { name: 'Папка CODEX_HOME' });
+  await expect(folder).toBeFocused();
+  await expect(dialog.getByRole('radio', { name: /Ключ API/ })).toHaveAccessibleName(/Карточки на ключе пока не запускаются/);
+  await folder.fill('.codex-work');
+  await dialog.getByRole('button', { name: 'Добавить' }).click();
+  await expect(folder).toHaveAccessibleDescription('Нужен полный путь к папке');
+  await expect(folder).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(add).toBeFocused();
+  expect(await saveCount(page)).toBe(0);
+});
+
+test('an account no card uses is deleted from its page', async ({ page }) => {
+  await openAccounts(page);
+  const remove = details(page).getByRole('button', { name: 'Удалить аккаунт' });
+  await expect(remove).toBeDisabled();
+  await page.getByTestId('source-row-openrouter').click();
+  await remove.click();
+  await expect.poll(() => lastSaved(page).then((scheme) => scheme?.sources.map((source) => source.id)))
+    .toEqual(fixture.scheme.sources.map((source) => source.id).filter((id) => id !== 'openrouter'));
+  await expect(page.getByTestId('source-row-openrouter')).toHaveCount(0);
+  await expect(page.getByTestId('toast')).toContainText('Аккаунт «OpenRouter» удалён');
+});

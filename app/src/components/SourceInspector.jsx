@@ -1,40 +1,167 @@
-import React from 'react';
-import { Lock, Trash2, X } from 'lucide-react';
-import { SOURCE_KINDS, getMainLockState, isMainSource } from '../domain/catalog.js';
-import { formatCountdown, getSourceUsage, quotaPercent, windowLabel } from '../domain/format.js';
+import React, { useEffect, useId, useRef, useState } from 'react';
+import { Trash2, X } from 'lucide-react';
+import { SOURCE_KINDS } from '../domain/catalog.js';
+import { quotaView } from '../domain/limits.js';
+import { LimitBars } from './LimitBars.jsx';
 
-const sourcePercent = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
-
-function formatWindowUsage(window) {
-  if (window.unlimited) return 'Без лимита';
-  const percent = quotaPercent(window);
-  if (percent === null) return 'Нет данных';
-  const display = percent === 100 || window.usedPercent >= 100 ? percent : Math.min(window.usedPercent, 99.99);
-  return `${sourcePercent.format(display)}%`;
+// The core rejects a home with ';' and probes a relative path against its own working folder.
+export function folderProblem(value) {
+  if (!/^(?:[A-Za-z]:[\\/]|\\\\|\/)/.test(value)) return 'Нужен полный путь к папке';
+  return value.includes(';') ? 'В пути не может быть «;»' : '';
 }
 
+export const urlProblem = (value) => (/^https?:\/\/\S+$/i.test(value) ? '' : 'Адрес начинается с http:// или https://');
+export const envProblem = (value) => (/^[A-Za-z_][A-Za-z0-9_]*$/.test(value) ? '' : 'Только латинские буквы, цифры и _');
+
+export const hasFolder = (source) => source.home !== undefined || (source.kind === 'subscription' && source.vendor === 'openai');
+
+// A draft saved once, on Enter, on leaving the field or before the window closes:
+// one undo step per edit, and a half-typed folder never reaches the scheme.
+function DraftField({ label, value = '', placeholder, hint, required = false, check, onSave }) {
+  const [draft, setDraft] = useState(value);
+  const [error, setError] = useState('');
+  const changed = useRef(false);
+  const noteId = useId();
+  useEffect(() => {
+    if (!changed.current) setDraft(value);
+  }, [value]);
+
+  function revert() {
+    changed.current = false;
+    setDraft(value);
+    setError('');
+  }
+
+  function commit() {
+    if (!changed.current) return;
+    const next = draft.trim();
+    if (!next && required) {
+      revert();
+      return;
+    }
+    const problem = next && check ? check(next) : '';
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    changed.current = false;
+    setDraft(next);
+    if (next !== value) onSave(next);
+  }
+
+  // Closing an inactive native window does not always dispatch a blur event.
+  useEffect(() => {
+    if (!changed.current) return undefined;
+    window.addEventListener('orch:commit-fields', commit);
+    return () => window.removeEventListener('orch:commit-fields', commit);
+  });
+
+  const note = error || hint;
+  return (
+    <label className="field">
+      <span>{label}</span>
+      <input
+        type="text"
+        value={draft}
+        placeholder={placeholder}
+        spellCheck={false}
+        autoComplete="off"
+        aria-invalid={error ? true : undefined}
+        aria-describedby={note ? noteId : undefined}
+        onChange={(event) => {
+          changed.current = true;
+          setDraft(event.target.value);
+          setError('');
+        }}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') {
+            event.preventDefault();
+            commit();
+          } else if (event.key === 'Escape' && changed.current) {
+            event.preventDefault();
+            revert();
+          }
+        }}
+      />
+      {note && <small id={noteId} data-tone={error ? 'danger' : undefined}>{note}</small>}
+    </label>
+  );
+}
+
+/** Name and connection of an account: the folder of a Codex login, a server address or a key variable. */
+export function SourceFields({ source, onMutate }) {
+  const update = (message, patch) => onMutate(message, (draft) => {
+    const entry = draft.sources.find((item) => item.id === source.id);
+    if (entry) patch(entry);
+  });
+
+  return (
+    <div className="source-fields">
+      <DraftField
+        label="Название"
+        value={source.name || ''}
+        placeholder={source.id}
+        onSave={(name) => update('Название аккаунта изменено', (entry) => {
+          if (name) entry.name = name;
+          else delete entry.name;
+        })}
+      />
+      {hasFolder(source) && (
+        <DraftField
+          label="Папка CODEX_HOME"
+          value={source.home || ''}
+          placeholder="C:\Users\…\.codex"
+          required
+          check={folderProblem}
+          onSave={(home) => update('Папка аккаунта изменена', (entry) => { entry.home = home; })}
+        />
+      )}
+      {(source.kind === 'local' || source.url !== undefined) && (
+        <DraftField
+          label="Адрес сервера"
+          value={source.url || ''}
+          placeholder="http://127.0.0.1:8081"
+          required
+          check={urlProblem}
+          onSave={(url) => update('Адрес сервера изменён', (entry) => { entry.url = url; })}
+        />
+      )}
+      {(source.kind === 'api' || source.keyEnv !== undefined) && (
+        <DraftField
+          label="Переменная окружения с ключом"
+          value={source.keyEnv || ''}
+          placeholder="OPENROUTER_API_KEY"
+          hint="Сам ключ в настройках не хранится."
+          required
+          check={envProblem}
+          onSave={(keyEnv) => update('Переменная ключа изменена', (entry) => { entry.keyEnv = keyEnv; })}
+        />
+      )}
+    </div>
+  );
+}
+
+export function DeleteSourceButton({ used, onDelete }) {
+  return (
+    <button
+      type="button"
+      className="btn btn-danger-ghost"
+      disabled={used > 0}
+      title={used > 0 ? 'Аккаунт используют карточки или ведущий — сначала переключите их на другой' : undefined}
+      onClick={onDelete}
+    >
+      <Trash2 size={14} aria-hidden="true" />
+      Удалить аккаунт
+    </button>
+  );
+}
+
+// The account page lives in «Аккаунты»; this panel keeps the same fields wherever it still opens.
 export function SourceInspector({ source, sourceStatus, scheme, onClose, onMutate, onDelete, nowMs }) {
-  const mainLock = getMainLockState(source, sourceStatus);
-  const isOff = Boolean(source.off);
-  const usage = getSourceUsage(source, sourceStatus, nowMs);
-
-  const usedCount =
-    (scheme.orchestrators || []).filter((o) => o.source === source.id).length +
-    (scheme.subagents?.levels || []).reduce(
-      (n, l) => n + (l.executors || []).filter((e) => e.source === source.id).length,
-      0
-    );
-
-  const updateSource = (label, patchFn) => {
-    onMutate(label, (draft) => {
-      const idx = draft.sources.findIndex((s) => s.id === source.id);
-      if (idx < 0) return;
-      const next = { ...draft.sources[idx] };
-      patchFn(next);
-      if (isMainSource(next) || mainLock.locked) delete next.resets;
-      draft.sources[idx] = next;
-    });
-  };
+  const used = (scheme.orchestrators || []).filter((lead) => lead.source === source.id).length
+    + (scheme.subagents?.levels || []).reduce((count, level) => count + (level.executors || []).filter((ex) => ex.source === source.id).length, 0);
+  const quota = quotaView(null, source, { [source.id]: sourceStatus }, nowMs);
 
   return (
     <div className="insp-body">
@@ -45,192 +172,16 @@ export function SourceInspector({ source, sourceStatus, scheme, onClose, onMutat
           <X size={15} />
         </button>
       </div>
-
       <div className="insp-scroll">
         <div className="insp-section">
-          <div className="switch-row">
-            <div>
-              <div className="row-label">Аккаунт включён</div>
-              <div className="row-hint">
-                {isOff ? 'Карточки этого аккаунта пропускаются' : 'Карточки этого аккаунта берут задачи'}
-              </div>
-            </div>
-            <button
-              type="button"
-              className="switch"
-              role="switch"
-              aria-checked={!isOff}
-              aria-label="Аккаунт включён"
-              onClick={() =>
-                updateSource(isOff ? `${source.name} включён` : `${source.name} выключен`, (s) => {
-                  if (isOff) delete s.off;
-                  else s.off = true;
-                })
-              }
-            />
-          </div>
+          <LimitBars quota={quota} size="regular" />
         </div>
-
-        <div className="insp-section insp-fields">
-          <label className="field">
-            <span>Название</span>
-            <input
-              type="text"
-              value={source.name || ''}
-              onChange={(e) =>
-                updateSource('Название аккаунта изменено', (s) => {
-                  s.name = e.target.value;
-                })
-              }
-            />
-          </label>
-
-          {source.kind === 'subscription' && (source.vendor === 'openai' || source.home !== undefined) && (
-            <label className="field">
-              <span>Папка CODEX_HOME</span>
-              <input
-                type="text"
-                value={source.home || ''}
-                placeholder="C:\Users\…\.codex"
-                onChange={(e) =>
-                  updateSource('Папка аккаунта изменена', (s) => {
-                    if (e.target.value) s.home = e.target.value;
-                    else delete s.home;
-                  })
-                }
-              />
-            </label>
-          )}
-
-          {source.kind === 'local' && (
-            <label className="field">
-              <span>URL сервера</span>
-              <input
-                type="text"
-                value={source.url || ''}
-                placeholder="http://127.0.0.1:8081"
-                onChange={(e) =>
-                  updateSource('Адрес сервера изменён', (s) => {
-                    s.url = e.target.value;
-                  })
-                }
-              />
-            </label>
-          )}
-
-          {source.kind === 'api' && (
-            <label className="field">
-              <span>Переменная окружения с ключом</span>
-              <input
-                type="text"
-                value={source.keyEnv || ''}
-                placeholder="OPENROUTER_API_KEY"
-                onChange={(e) =>
-                  updateSource('Переменная ключа изменена', (s) => {
-                    s.keyEnv = e.target.value;
-                  })
-                }
-              />
-              <small className="row-hint">Сам ключ в настройках не хранится — указывается только имя переменной.</small>
-            </label>
-          )}
-
-          {source.kind === 'subscription' && (
-            <div className={`switch-row compact ${mainLock.locked ? 'is-locked-row' : ''}`}>
-              <div>
-                <div className="row-label">
-                  {mainLock.locked && <Lock size={12} className="inline-lock" aria-hidden="true" />}
-                  Автосброс лимита
-                </div>
-                <div className="row-hint" data-testid="source-resets-hint">
-                  {mainLock.locked
-                    ? mainLock.hint
-                    : 'Тратить кредит сброса, когда у карточек этого аккаунта кончился лимит'}
-                </div>
-              </div>
-              <button
-                type="button"
-                className="switch sm"
-                role="switch"
-                data-testid="source-resets-switch"
-                disabled={mainLock.locked && !source.resets}
-                aria-disabled={mainLock.locked && !source.resets}
-                aria-checked={Boolean(source.resets)}
-                aria-label="Автосброс лимита"
-                onClick={() => {
-                  if (mainLock.locked && !source.resets) return;
-                  updateSource(
-                    source.resets ? `${source.name}: автосброс выключен` : `${source.name}: автосброс включён`,
-                    (s) => {
-                      if (s.resets) delete s.resets;
-                      else s.resets = true;
-                    }
-                  );
-                }}
-              />
-            </div>
-          )}
-        </div>
-
         <div className="insp-section">
-          <div className="sec-label">Текущее состояние</div>
-          {sourceStatus && sourceStatus.ok !== false ? (
-            <div className="insp-status-box">
-              {sourceStatus.plan && (
-                <div className="insp-stat-line">
-                  <span>Тариф</span>
-                  <strong>{sourceStatus.plan}</strong>
-                </div>
-              )}
-              {sourceStatus.model && (
-                <div className="insp-stat-line">
-                  <span>Загруженная модель</span>
-                  <strong>{sourceStatus.model}</strong>
-                </div>
-              )}
-              {usage.windows.map((w, i) => (
-                <div className="insp-stat-line" key={`${w.name}-${w.group || ''}-${i}`}>
-                  <span>Окно {windowLabel(w.name, w.group)}</span>
-                  <strong>
-                    {formatWindowUsage(w)}
-                    {w.resetsAt && !w.unlimited ? ` · ${formatCountdown(w.resetsAt, nowMs)}` : ''}
-                  </strong>
-                </div>
-              ))}
-              {sourceStatus.resetCredits != null && (
-                <div className="insp-stat-line">
-                  <span>Кредиты сброса</span>
-                  <strong>{sourceStatus.resetCredits}</strong>
-                </div>
-              )}
-              {usage.exhausted && (
-                <div className="insp-stat-line is-danger">
-                  <span>Исчерпан</span>
-                  <strong>{formatCountdown(usage.exhaustedUntil, nowMs)}</strong>
-                </div>
-              )}
-            </div>
-          ) : (
-            <div className="row-hint">{sourceStatus?.error || 'Нет данных о состоянии'}</div>
-          )}
+          <SourceFields source={source} onMutate={onMutate} />
         </div>
       </div>
-
       <div className="insp-foot">
-        <button
-          type="button"
-          className="btn btn-sm btn-danger-ghost"
-          disabled={usedCount > 0}
-          title={
-            usedCount > 0
-              ? `Аккаунт используют карточки (${usedCount}) — сначала переключите их`
-              : 'Удалить аккаунт'
-          }
-          onClick={onDelete}
-        >
-          <Trash2 size={13} />
-          Удалить аккаунт
-        </button>
+        <DeleteSourceButton used={used} onDelete={onDelete} />
       </div>
     </div>
   );
