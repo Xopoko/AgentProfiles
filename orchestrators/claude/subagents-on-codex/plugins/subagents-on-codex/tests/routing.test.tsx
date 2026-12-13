@@ -46,6 +46,7 @@ function fixture($: Engine, on: On) {
   let closed = 0
   let fallthrough = 0
   const engineSteps: { model: string; effort?: unknown }[] = []
+  const toolModels = new Set<string>()
   // Models whose engine step the API refuses, and those whose probe says the usage is spent.
   const refusedModels = new Set<string>()
   const spentModels = new Set<string>()
@@ -177,6 +178,9 @@ function fixture($: Engine, on: On) {
     fallthrough++
     engineSteps.push({ model: e.model, effort: e.effort })
     // The engine's own error chunk cannot be made up here: a refused step ends empty.
+    if (toolModels.has(e.model)) {
+      return { turnId: e.turnId, index: e.index, answer: '', toolUses: [{ name: 'Read', input: {} }], stopReason: 'tool_use', usage: null }
+    }
     if (refusedModels.has(e.model)) {
       return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: null, usage: null }
     }
@@ -362,7 +366,7 @@ function fixture($: Engine, on: On) {
   const input = (chunks: TurnStepChunk[]) => JSON.parse(chunks.filter(c => c.kind === 'input').map(c => c.json).join('')) as Record<string, unknown>
   return {
     root, files, dirs, versions, fileMtimes, calls, spawns, toasts, messages, agents, readErrors, clock, put, start, spawn, step, outcome, input,
-    featureCalls, rpcCalls, supportCalls, modelStep, refusedModels, spentModels, probes,
+    featureCalls, rpcCalls, supportCalls, modelStep, toolModels, refusedModels, spentModels, probes,
     get appServerOpen() { return rpcChild !== undefined },
     set featureList(v: string | null) { featureList = v },
     set codexFailure(v: typeof codexFailure) { codexFailure = v },
@@ -2833,7 +2837,7 @@ check('rules section in prompt.compose includes syntax, guide and only models of
     sources: [
       { id: 'openai-main', vendor: 'openai', name: 'Main', home: main },
       { id: 'google', vendor: 'google', name: 'Google AI', off: true },
-      { id: 'anthropic', vendor: 'anthropic', name: 'Claude' },
+      { id: 'anthropic', kind: 'subscription', vendor: 'anthropic', name: 'Claude' },
     ],
     subagents: {
       levels: [
@@ -3259,7 +3263,7 @@ check('reports record Executor, Source, Level, Orchestrator and Started, and pre
     version: 2,
     sources: [
       { id: 'openai-main', vendor: 'openai', name: 'Main', home: main },
-      { id: 'anthropic', vendor: 'anthropic', name: 'Claude' },
+      { id: 'anthropic', kind: 'subscription', vendor: 'anthropic', name: 'Claude' },
     ],
     subagents: {
       levels: [
@@ -3312,7 +3316,9 @@ check('session.measure writes claude-usage.json atomically when rate-limit windo
     { name: 'week', usedPercent: 42, resetsAt: resetsWeek },
   ])
 
-  // Identical rateLimits do not rewrite the file.
+  // The next heartbeat publishes the repeated measurement, then preserves its time.
+  await f.clock.advance(10_000)
+  const measured = new Date().toISOString()
   await $.session.measure({
     context: { window: 200_000 },
     rateLimits: [
@@ -3322,6 +3328,16 @@ check('session.measure writes claude-usage.json atomically when rate-limit windo
     changed: ['rateLimits'],
   })
   expect(f.versions.get(path)).toBe(1)
+  await f.clock.advance(50_000)
+  const refreshed = JSON.parse(f.files.get(path)!)
+  expect(refreshed.observedAt >= measured).toBe(true)
+  await f.clock.advance(60_000)
+  expect(JSON.parse(f.files.get(path)!).observedAt).toBe(refreshed.observedAt)
+  const newerMeasurement = new Date(Date.now() + 300_000).toISOString()
+  f.put(path, JSON.stringify({ ...refreshed, observedAt: newerMeasurement }))
+  await f.clock.advance(60_000)
+  expect(JSON.parse(f.files.get(path)!).observedAt).toBe(newerMeasurement)
+  const beforeChange = f.versions.get(path)!
 
   // Changed utilisation rewrites the file.
   await $.session.measure({
@@ -3332,10 +3348,10 @@ check('session.measure writes claude-usage.json atomically when rate-limit windo
     ],
     changed: ['rateLimits'],
   })
-  expect(f.versions.get(path)).toBe(2)
+  expect(f.versions.get(path)).toBe(beforeChange + 1)
   expect(JSON.parse(f.files.get(path)!).windows[0].usedPercent).toBe(14)
   await f.clock.advance(60_000)
-  expect(f.versions.get(path)).toBe(3)
+  expect(f.versions.get(path)).toBe(beforeChange + 2)
   const newer = JSON.stringify({ windows: [{ name: '5h', usedPercent: 70 }] })
   f.put(path, newer)
   await f.clock.advance(60_000)
@@ -3349,6 +3365,85 @@ function levelsScheme(f: Fixture, levels: object[]) {
 }
 const opusCard = { id: 'claude-opus', agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-5' }
 const astraCard = { id: 'codex-main', agent: 'codex', source: 'openai-main', model: 'gpt-6.3-astra' }
+
+for (const withRouting of [false, true]) {
+  check(`restored native runs finish or switch after a 429 (Routing: ${withRouting})`, async (_, f) => {
+    const cards = withRouting ? [{ ...opusCard, id: 'wrong', source: 'openai-main' }, opusCard, astraCard] : [opusCard, astraCard]
+    f.put(schemePath(f), JSON.stringify(levelsScheme(f, [{ id: 'l1', executors: cards }])))
+    await f.start()
+    await f.spawn({ prompt: 'inspect the project', permissionMode: 'plan' })
+    expect(f.report().includes('- Routing:')).toBe(withRouting)
+    for (const id of ['finish', 'limited']) {
+      f.put(`${f.root}/.claude/codex-subagents/reports/${id}.md`, f.report().replace('agent-1', id))
+    }
+    await f.step(0, 'finish')
+    expect(f.report('finish')).toContain('- Status: completed')
+    expect(f.report('finish')).toContain('inspect the project')
+    expect(f.report('finish')).toContain('## Report\n\nCLAUDE')
+    f.refusedModels.add(opusCard.model)
+    f.spentModels.add(opusCard.model)
+    await f.step(1, 'limited')
+    expect(f.calls[0]?.argv).toContain(astraCard.model)
+    expect(f.calls[0]?.argv).toContain('read-only')
+    expect(routingFrom(f.report('limited')).events).toContainEqual(expect.objectContaining({ reason: 'model-exhausted' }))
+  })
+}
+
+check('a subscription named anthropic with another vendor cannot use the lead login', async (_, f) => {
+  const scheme = levelsScheme(f, [{ id: 'l1', executors: [opusCard, astraCard] }])
+  scheme.sources.find(src => src.id === 'anthropic')!.vendor = 'openai'
+  f.put(schemePath(f), JSON.stringify(scheme))
+  await f.start()
+  await f.spawn()
+  await f.step()
+  expect(f.engineSteps).toEqual([])
+  expect(f.calls[0]?.argv).toContain(astraCard.model)
+  expect(routingFrom(f.report()).events).toContainEqual(expect.objectContaining({ executor: opusCard.id, reason: 'unsupported-source' }))
+})
+
+check('writing a Sonnet limit keeps live bare marks and falls back to variants after expiry', async (_, f) => {
+  const sonnet = { ...opusCard, id: 'sonnet', model: 'claude-sonnet-5-5' }
+  f.put(schemePath(f), JSON.stringify(levelsScheme(f, [{ id: 'l1', executors: [sonnet, astraCard] }])))
+  const exact = { exhaustedUntil: Date.now() + 10_000 }
+  const estimate = { exhaustedUntil: exact.exhaustedUntil + 3_600_000, estimated: true }
+  f.put(usagePath(f), JSON.stringify({ sources: {}, models: {
+    [opusCard.model]: exact, [opusCard.model + '[1m]']: estimate,
+    'claude-fable-5-2[1m]': estimate, 'claude-fable-5-2': exact,
+    'claude-haiku-4-5': 1, 'claude-haiku-4-5[1m]': estimate,
+  } }))
+  await f.start()
+  await f.spawn()
+  f.refusedModels.add(sonnet.model)
+  f.spentModels.add(sonnet.model)
+  await f.step()
+  const models = JSON.parse(f.files.get(usagePath(f))!).models
+  expect(models[opusCard.model]).toEqual(exact)
+  expect(models['claude-fable-5-2']).toEqual(exact)
+  expect(models['claude-haiku-4-5']).toEqual(estimate)
+})
+
+check('long native tool calls keep one report timer until completion', async (_, f) => {
+  f.put(schemePath(f), JSON.stringify(levelsScheme(f, [{ id: 'l1', executors: [opusCard] }])))
+  await f.start()
+  await f.spawn()
+  f.toolModels.add(opusCard.model)
+  await f.step()
+  await f.step(1)
+  const path = `${f.root}/.claude/codex-subagents/reports/agent-1.md`
+  f.put(path, f.report().replace(/^- Updated: .+$/m, '- Updated: old'))
+  const version = f.versions.get(path)!
+  await f.clock.advance(200_000)
+  expect(f.report()).not.toContain('- Updated: old')
+  expect(f.versions.get(path)).toBe(version + 4)
+  f.toolModels.clear()
+  await f.step(2)
+  const completed = f.report()
+  expect(completed).toContain('- Status: completed')
+  f.put(path, completed.replace('- Status: completed', '- Status: running'))
+  const finalVersion = f.versions.get(path)
+  await f.clock.advance(100_000)
+  expect(f.versions.get(path)).toBe(finalVersion)
+})
 
 check('a missing CLI and an incompatible Claude card move to the enabled leader account', async (_, f) => {
   const scheme = levelsScheme(f, [{ id: 'l1', executors: [

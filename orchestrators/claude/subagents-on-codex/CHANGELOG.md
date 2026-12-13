@@ -2,6 +2,8 @@
 
 ## 0.22.0 — 2026-12-13
 
+- Resume native routing after reloads, keep reports current during tool calls and reject incompatible Claude subscriptions.
+- Preserve exact Claude reset times and publish the latest measurement even when usage stays the same.
 - Keep the scheme's sandbox and routing switch when a card is broken. Skip bad entries, use the first enabled Claude leader and stop routing on unreadable or unsupported schemes.
 - Move on after a missing CLI or a confirmed Claude limit, including a refusal after work has started. Reports explain skipped Claude accounts, unavailable gateways and read-only restrictions.
 - Refresh running reports and Claude usage. Keep the longer account limit, flag estimated resets and recognize compound delays and clock times. Share marks by current login and read older Claude model keys.

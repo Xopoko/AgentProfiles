@@ -189,6 +189,7 @@ type NativeRoute = {
   routedAgent?: Routed
   routing?: RoutingRecord
   startedExecution?: boolean
+  heartbeat?: { signal: AbortSignal; stop(): void }
 }
 // Agents the Claude Code loop runs, with the model each of their steps goes to.
 const native = new Map<string, NativeRoute>()
@@ -200,7 +201,7 @@ let reservePath: string | undefined
 let legacyAccountsPath: string | undefined
 let legacyClaudeLimitsPath: string | undefined
 let claudeUsagePath: string | undefined
-let lastClaudeUsage: string | undefined
+let lastClaudeUsage: { key: string; observedAt: string } | undefined
 let usageHeartbeat: { cancel(): void } | undefined
 let modelExhaustion = new Map<string, number>()
 let claudeLimitsReadAt = 0
@@ -348,9 +349,9 @@ async function profileFromDirectory($: EngineInterface, cwd: string) {
 const isStrataSource = (src?: SchemeSource) =>
   !!src && (src.vendor === 'strata' || src.id === 'strata' || src.kind === 'local')
 const isAnthropicSource = (src?: SchemeSource) =>
-  !!src && (src.vendor === 'anthropic' || src.id === 'anthropic')
+  src?.kind === 'subscription' && src.vendor === 'anthropic'
 const isGatewayLocalExecutor = (exec: SchemeExecutor, src?: SchemeSource) =>
-  exec.agent === 'claude-code' && (exec.model.toLowerCase() === GATEWAY_LOCAL_MODEL || isStrataSource(src))
+  exec.agent === 'claude-code' && (exec.model.toLowerCase() === GATEWAY_LOCAL_MODEL || src?.kind === 'local')
 const harnessOf = (exec: SchemeExecutor): Harness =>
   exec.agent === 'codex' ? 'codex'
     : exec.agent === 'antigravity' ? 'antigravity'
@@ -359,13 +360,13 @@ const harnessOf = (exec: SchemeExecutor): Harness =>
 // Codex signs in with a CODEX_HOME account; an api key or a local server is not one.
 const isUnsupportedSource = (exec: SchemeExecutor, src: SchemeSource) =>
   exec.agent === 'codex' && src.kind !== undefined && src.kind !== 'subscription' ||
-  exec.agent === 'claude-code' && (src.kind === 'api' || !isAnthropicSource(src) && !isStrataSource(src))
+  exec.agent === 'claude-code' && src.kind !== 'local' && !isAnthropicSource(src)
 
 function nativeSkip(exec: SchemeExecutor, src: SchemeSource, settings: RoutingSettings) {
   if (isUnsupportedSource(exec, src)) return 'unsupported-source'
   if (exec.agent !== 'claude-code') return
-  if (isGatewayLocalExecutor(exec, src)) return gatewayUrl ? undefined : 'gateway-unavailable'
-  if (settings.claudeSource && exec.source !== settings.claudeSource) return 'unsupported-source'
+  if (src.kind !== 'local' && settings.claudeSource && exec.source !== settings.claudeSource) return 'unsupported-source'
+  if (isGatewayLocalExecutor(exec, src) && !gatewayUrl) return 'gateway-unavailable'
 }
 
 // A native Claude agent stays read-only only where the engine itself restricts its tools.
@@ -524,7 +525,7 @@ const matchExecutorModel = (
   const claudeAlias = resolveClaudeAlias(reqLower)
   // Without a scheme file `local` stands for Strata's qwen4 when the gateway is down.
   const envLocal = !settings.fromScheme && reqLower === GATEWAY_LOCAL_MODEL && !gatewayUrl
-  const local = isStrataSource(src)
+  const local = exec.agent === 'claude-code' ? src?.kind === 'local' : isStrataSource(src)
   if (exec.models !== undefined) {
     for (const candidate of exec.models) {
       const candLower = candidate.toLowerCase()
@@ -1168,6 +1169,44 @@ async function* claudeStep($: EngineInterface, e: StepInput, next: StepNext): As
 async function* plannedNativeStep(
   $: EngineInterface, id: string, route: NativeRoute, e: StepInput, next: StepNext,
 ): AsyncGenerator<TurnStepChunk, TurnStepResult | undefined> {
+  if (route.heartbeat && route.heartbeat.signal !== next.signal) {
+    const heartbeat = route.heartbeat
+    heartbeat.signal.removeEventListener('abort', heartbeat.stop)
+    heartbeat.signal = next.signal
+    heartbeat.signal.addEventListener('abort', heartbeat.stop, { once: true })
+  }
+  if (reportDir && !route.heartbeat && !next.signal.aborted) {
+    const path = `${reportDir}/${id}.md`
+    let timer: { cancel(): void }
+    const stop = () => {
+      timer.cancel()
+      route.heartbeat?.signal.removeEventListener('abort', stop)
+      route.heartbeat = undefined
+    }
+    const beat = () => {
+      timer = $.clock.after(50_000, () => {
+        if (native.get(id) !== route) return stop()
+        beat()
+        return writeReport($, path)
+      })
+    }
+    beat()
+    route.heartbeat = { signal: next.signal, stop }
+    next.signal.addEventListener('abort', stop, { once: true })
+  }
+  let waitingForTool = false
+  try {
+    const result = yield* runNativeStep($, id, route, e, next)
+    waitingForTool = !!result?.toolUses.length && !next.signal.aborted
+    return result
+  } finally {
+    if (!waitingForTool) route.heartbeat?.stop()
+  }
+}
+
+async function* runNativeStep(
+  $: EngineInterface, id: string, route: NativeRoute, e: StepInput, next: StepNext,
+): AsyncGenerator<TurnStepChunk, TurnStepResult | undefined> {
   const routedAgent = route.routedAgent
   const stream = next(nativeStep(e, route))
   const held: TurnStepChunk[] = []
@@ -1247,10 +1286,20 @@ const saveNativeReport = (
   if (route.sourceId) lines.push(`- Source: ${line(route.sourceId)}`)
   if (route.level !== undefined) lines.push(`- Level: ${route.level}`)
   if (route.isReadOnly !== undefined) lines.push(`- Read only: ${route.isReadOnly}`)
+  const agent = route.routedAgent
+  if (agent?.nativeReadOnly) lines.push('- Native read only: true')
+  if (agent?.isWorkflow) lines.push('- Workflow: true')
+  if (agent?.isolation) lines.push(`- Isolation: ${line(agent.isolation)}`)
+  if (agent?.requestedModel) lines.push(`- Requested model: ${line(agent.requestedModel)}`)
+  if (agent?.effort) lines.push(`- Requested effort: ${line(agent.effort)}`)
+  if (agent?.excludedExecutors?.size) lines.push(`- Excluded executors: ${JSON.stringify([...agent.excludedExecutors])}`)
+  if (agent?.lastAnswer) lines.push(`- Task length: ${prompt.length}`)
+  if (route.startedExecution) lines.push('- Execution started: true')
   if (route.routing) lines.push(routingHeader(route.routing))
   if (reason) lines.push(`- Fallback: ${line(reason)}`)
   lines.push('', 'The Claude Code loop runs this agent; the session that spawned it tracks its progress and result.',
     '', '## Task', '', prompt)
+  if (agent?.lastAnswer) lines.push('', '## Report', '', agent.lastAnswer)
   return writeReport($, `${reportDir}/${id}.md`, lines)
 }
 
@@ -1261,21 +1310,43 @@ async function restoreNative($: EngineInterface, id: string) {
   if (!/^- Harness: native$/m.test(head)) return false
   const model = /^- Model: (\S+)$/m.exec(head)?.[1]
   if (!model) return false
-  const effort = /^- Effort: (\S+)$/m.exec(head)?.[1]
-  const executorId = /^- Executor: (\S+)$/m.exec(head)?.[1]
-  const sourceId = /^- Source: (\S+)$/m.exec(head)?.[1]
-  const levelRaw = /^- Level: (\d+)$/m.exec(head)?.[1]
-  const startedAt = /^- Started: (\S+)$/m.exec(head)?.[1] ?? new Date().toISOString()
-  const savedRouting = parseJson(/^- Routing: (.*)$/m.exec(head)?.[1] ?? '') as RoutingRecord | undefined
+  const fields = new Map<string, string>()
+  for (const match of head.matchAll(/^- ([^:]+): (.*)$/gm)) fields.set(match[1]!, match[2]!)
+  const field = (name: string) => fields.get(name)
+  const executorId = field('Executor')
+  const sourceId = field('Source')
+  const level = Number(field('Level')) || undefined
+  const startedAt = field('Started') || new Date().toISOString()
+  const saved = parseJson(field('Routing') ?? '') as RoutingRecord | undefined
+  const routing = saved && isSettingsObject(saved.selection) && Array.isArray(saved.events) ? saved : undefined
+  const settings = routingSettings
+  const agentType = field('Agent type') ?? 'general-purpose'
+  const planned = settings.fromScheme && executorId && field('Status') !== 'native'
+  const restriction = planned && await definitionReadOnly($, agentType)
+  const nativeReadOnly = field('Native read only') === 'true' || READ_ONLY_TYPES.has(agentType) || restriction === 'enforced'
+  const isReadOnly = nativeReadOnly || field('Read only') === 'true' || settings.writeMode === 'read-only' || !!restriction
+  const excluded = parseJson(field('Excluded executors') ?? '')
+  const body = text.slice(head.length).replace(/^\r?\n## Task\r?\n(?:\r?\n)?/, '')
+  const length = Number(field('Task length'))
+  const hasAnswer = Number.isSafeInteger(length) && length >= 0 && body.startsWith('\n\n## Report\n\n', length)
   native.set(id, {
-    model,
-    ...(effort ? { effort } : {}),
-    ...(executorId ? { executorId } : {}),
-    ...(sourceId ? { sourceId } : {}),
-    ...(levelRaw ? { level: Number(levelRaw) } : {}),
-    startedAt,
-    isReadOnly: /^- Read only: true$/m.test(head),
-    routing: savedRouting && isSettingsObject(savedRouting.selection) && Array.isArray(savedRouting.events) ? savedRouting : undefined,
+    model, effort: field('Effort'), executorId, sourceId, level, startedAt, isReadOnly, routing,
+    startedExecution: field('Execution started') === 'true',
+    routedAgent: planned ? {
+      id, settings, startedAt, isReadOnly, nativeReadOnly, agentType, executorId, sourceId, level,
+      description: field('Task') ?? '', cwd: field('Working directory') || await $.session.cwd(),
+      isWorkflow: agentType === 'workflow-agent' || field('Workflow') === 'true',
+      isolation: field('Isolation') === 'worktree' ? 'worktree' : undefined,
+      harness: 'codex', requestedModel: field('Requested model') ?? routing?.selection.requestedModel,
+      effort: field('Requested effort'),
+      routing: settings.rules?.selection ? routing : undefined,
+      levelEvents: settings.rules?.selection ? undefined : routing,
+      excludedExecutors: Array.isArray(excluded) ? new Set(excluded.filter(id => typeof id === 'string')) : undefined,
+      fallbackReason: field('Fallback'),
+      prompt: hasAnswer ? body.slice(0, length) : body.trimEnd(),
+      lastAnswer: hasAnswer ? body.slice(length + '\n\n## Report\n\n'.length).trimEnd() : '',
+      corrections: 0, noTool: new Set(),
+    } : undefined,
   })
   return true
 }
@@ -1734,13 +1805,15 @@ async function readUsageFile($: EngineInterface, path: string): Promise<{ data: 
       }
     }
     if (isSettingsObject(raw.models)) {
+      const now = Date.now()
+      const exact = new Set<string>()
       for (const [model, value] of Object.entries(raw.models)) {
         const until = isSettingsObject(value) ? value.exhaustedUntil : value
         if (typeof until === 'number' && Number.isFinite(until) && Math.abs(until) <= 8.64e15) {
           const key = isClaudeModel(model) ? canonicalModel(claudeBase(model)).toLowerCase() : model
-          if (!Object.hasOwn(models, key) || models[key]!.exhaustedUntil < until) {
-            models[key] = { exhaustedUntil: until, ...(isSettingsObject(value) && value.estimated === true ? { estimated: true } : {}) }
-          }
+          if (model === key && until > now) exact.add(key)
+          else if (exact.has(key) || Object.hasOwn(models, key) && models[key]!.exhaustedUntil >= until) continue
+          models[key] = { exhaustedUntil: until, ...(isSettingsObject(value) && value.estimated === true ? { estimated: true } : {}) }
         }
       }
     }
@@ -1911,13 +1984,17 @@ async function writeClaudeUsage($: EngineInterface, rateLimits: readonly Session
   const key = JSON.stringify(windows)
   const path = claudeUsagePath
   const observedAt = new Date().toISOString()
-  if (key === lastClaudeUsage) return
-  lastClaudeUsage = key
+  if (lastClaudeUsage?.key === key) {
+    lastClaudeUsage.observedAt = observedAt
+    return
+  }
+  const measurement = { key, observedAt }
+  lastClaudeUsage = measurement
   usageHeartbeat?.cancel()
   const persist = async (heartbeat: boolean) => {
     try {
       await withUsageLock($, path, async () => {
-        let timestamp = observedAt
+        let timestamp = measurement.observedAt
         if (heartbeat) {
           const saved = parseJson(await $.fs.read(path))
           if (!isSettingsObject(saved) || JSON.stringify(saved.windows) !== key) return
@@ -4580,7 +4657,6 @@ export const register: Register = on => {
         if (routed.has(e.agentId!) || native.has(e.agentId!)) return writeReport($, path)
       })
     }
-    beat()
     try {
       const id = e.agentId
       if (!id && e.effort !== undefined) sessionEffort = String(e.effort)
@@ -4593,6 +4669,7 @@ export const register: Register = on => {
         const step = yield* plannedNativeStep($, id, nativeRoute, e, next)
         if (step) return step
       }
+      beat()
       if (!routed.has(id) && !notCodex.has(id)) {
         // An agent whose state this copy of the mod lost (a reload) has its
         // report, written at spawn. A loop with none was never routed here: the
@@ -4893,8 +4970,10 @@ export const register: Register = on => {
             debug($, { ev: 'native.fallback', id, executor: error.exec.id, model: route.model, why: clip(error.reason) })
             $.ui.invalidate('ui.render')
             if (!route.routedAgent) return yield* claudeStep($, nativeStep(e, route), next)
+            timer?.cancel()
             const step = yield* plannedNativeStep($, id, route, e, next)
             if (step) return step
+            beat()
             continue
           }
           const why = error instanceof Error ? error.message : String(error)
@@ -5007,6 +5086,7 @@ export const register: Register = on => {
   })
 
   on('turn.complete', ($, e, next) => {
+    if (e.agentId) native.get(e.agentId)?.heartbeat?.stop()
     if (e.agentId && routed.has(e.agentId)) {
       debug($, { ev: 'turn.complete', agentId: e.agentId, reason: e.reason, answer: clip(e.answer, 300) })
       turnText.delete(e.turnId)
