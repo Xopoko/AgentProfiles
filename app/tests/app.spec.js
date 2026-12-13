@@ -256,7 +256,7 @@ test('a conflicting save shows the newer settings and keeps the local edit one u
   await open(page);
   const toggle = card(page, 'codex-second').getByRole('switch');
   await toggle.click();
-  await expect(page.getByTestId('toast')).toContainText('Ваши правки вернёт отмена');
+  await expect(page.getByTestId('conflict-banner')).toContainText('ваши правки не записаны');
   await expect(card(page, 'qwen')).toHaveCount(0);
   await expect(toggle).toHaveAttribute('aria-checked', 'true');
 
@@ -270,10 +270,10 @@ test('a conflicting save shows the newer settings and keeps the local edit one u
 });
 
 test('a read-only file refuses saves until it is replaced on purpose', async ({ page }) => {
-  await installFakeApi(page, fixture, { load: { readOnlyReason: 'newer-version' } });
+  await installFakeApi(page, fixture, { load: { readOnlyReason: 'unreadable' } });
   await open(page);
   const banner = page.getByTestId('read-only-banner');
-  await expect(banner).toContainText('более новой версией');
+  await expect(banner).toContainText('не читается');
   await card(page, 'codex-second').getByRole('switch').click();
   await expect(page.getByTestId('toast')).toContainText('ничего не сохраняет');
   expect(await page.evaluate(() => window.__savedCalls.length)).toBe(0);

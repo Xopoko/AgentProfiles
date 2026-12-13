@@ -1,0 +1,35 @@
+// Pure pieces of the main process, kept apart from Electron so tests can load them.
+
+const ZOOM_STEPS = [0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
+
+function clampInt(value, min, max, fallback) {
+  if (value === null || value === undefined || value === '') return fallback;
+  const number = Number(value);
+  return Number.isFinite(number) ? Math.max(min, Math.min(max, Math.round(number))) : fallback;
+}
+
+// The window asks for history by days alone or by a page of runs.
+function historyQuery(request) {
+  const raw = request !== null && typeof request === 'object' ? request : { days: request };
+  return {
+    days: clampInt(raw.days, 1, 365, 7),
+    offset: clampInt(raw.offset, 0, Number.MAX_SAFE_INTEGER, 0),
+    limit: clampInt(raw.limit, 1, 500, 100),
+  };
+}
+
+// The next zoom step from the current factor; null at either end.
+function zoomStep(current, direction) {
+  const factor = Number(current) || 1;
+  const next = direction > 0
+    ? ZOOM_STEPS.find((step) => step > factor + 0.001)
+    : ZOOM_STEPS.findLast((step) => step < factor - 0.001);
+  return next ?? null;
+}
+
+function savedZoom(value) {
+  const factor = Number(value);
+  return ZOOM_STEPS.includes(factor) ? factor : 1;
+}
+
+module.exports = { historyQuery, zoomStep, savedZoom, ZOOM_STEPS };

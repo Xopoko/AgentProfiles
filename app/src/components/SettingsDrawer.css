@@ -16,6 +16,9 @@
   border-left: 0;
 }
 
+/* A heading takes focus only so a screen reader starts there; it is not a control. */
+.settings-drawer h2[tabindex="-1"]:focus { outline: none; }
+
 @keyframes settings-drawer-in {
   from { opacity: 0; transform: translateX(18px); }
 }

@@ -1,0 +1,256 @@
+import { test, expect } from '@playwright/test';
+import helpers from '../electron/helpers.cjs';
+import { appendRuns, carryPushedOff } from '../src/hooks/useHistoryPages.js';
+import { fixture, installFakeApi, open, card, lastSaved } from './support.js';
+
+const FILE = 'C:\\Users\\user\\.orchestration\\scheme.json';
+const savedCalls = (page) => page.evaluate(() => window.__savedCalls);
+
+test('Ctrl+Z undoes a change while the checkbox that made it keeps focus', async ({ page }) => {
+  await installFakeApi(page);
+  await open(page);
+  await page.getByRole('radio', { name: 'По тегам' }).click();
+  const notes = page.getByRole('checkbox', { name: 'Учитывать заметки о моделях' });
+  await notes.click();
+  await expect(notes).not.toBeChecked();
+  await expect(notes).toBeFocused();
+  await page.keyboard.press('Control+z');
+  await expect(notes).toBeChecked();
+  await expect(page.getByTestId('toast')).toHaveText(/Отменено/);
+});
+
+test('a background status read leaves the focused refresh button enabled', async ({ page }) => {
+  await installFakeApi(page);
+  await open(page);
+  await page.getByRole('tab', { name: 'Аккаунты' }).click();
+  const refresh = page.getByTestId('status-refresh');
+  await expect(refresh).toBeEnabled();
+  await page.evaluate(() => {
+    const status = window.api.status;
+    window.api.status = (...args) => new Promise((resolve) => { window.releaseStatus = () => resolve(status(...args)); });
+  });
+  await refresh.focus();
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.waitForFunction(() => Boolean(window.releaseStatus));
+  await expect(refresh).toBeEnabled();
+  await expect(refresh).toBeFocused();
+  await page.evaluate(() => window.releaseStatus());
+});
+
+test('open settings make the section inert, keep focus in the panel and close on a click outside', async ({ page }) => {
+  await installFakeApi(page);
+  await open(page);
+  await page.getByTestId('open-settings').click();
+  const drawer = page.getByTestId('settings-drawer');
+  const main = page.locator('main');
+  await expect(main).toHaveAttribute('inert', '');
+
+  await drawer.getByTestId('rules-card').click();
+  await expect(drawer.getByRole('heading', { name: 'Указания ведущему' })).toBeFocused();
+  await drawer.getByRole('button', { name: 'Закрыть инспектор' }).click();
+  await expect(drawer.getByTestId('rules-card')).toBeFocused();
+
+  await page.mouse.click(200, 600);
+  await expect(drawer).toHaveCount(0);
+  await expect(main).not.toHaveAttribute('inert');
+});
+
+test('a failed save is announced and retried from the top bar, and so is a lead that missed the settings', async ({ page }) => {
+  await installFakeApi(page, fixture, {
+    saveReplies: [
+      { status: 400, problems: ['Поле model пустое'] },
+      { status: 200, etag: 'etag-2', source: 'file', applyError: 'Схема сохранена, но настройки агентов не применены: Claude Code не отвечает' },
+    ],
+  });
+  await open(page);
+  await card(page, 'agy').getByRole('switch').click();
+  const state = page.getByTestId('save-state');
+  await expect(state).toHaveText('Не сохранено');
+  await expect(page.getByTestId('announcer').getByRole('alert')).toHaveText('Не сохранено: Поле model пустое');
+
+  await state.click();
+  await expect(state).toHaveText('Не применено');
+  await expect(page.getByTestId('toast')).toContainText('Сохранено, но ведущий агент не получил настройки: Claude Code не отвечает');
+  await expect(page.getByTestId('toast')).not.toContainText('Схема сохранена');
+
+  await state.click();
+  await expect(state).toHaveText('Сохранено');
+  expect(await savedCalls(page)).toHaveLength(3);
+  expect((await lastSaved(page)).subagents.levels.flatMap((level) => level.executors).find((ex) => ex.id === 'agy').off).toBe(true);
+});
+
+test('settings that are not on disk yet say so until they are written', async ({ page }) => {
+  await installFakeApi(page, fixture, { load: { source: 'seed', etag: 'none' } });
+  await open(page);
+  const banner = page.getByTestId('seed-banner');
+  await expect(page.getByTestId('save-state')).toHaveText('Не записано');
+  await banner.getByRole('button', { name: 'Записать и применить' }).click();
+  await expect(banner).toHaveCount(0);
+  await expect(page.getByTestId('save-state')).toHaveText('Сохранено');
+  const [call] = await savedCalls(page);
+  expect(call.etag).toBe('none');
+  expect(call.scheme.subagents.levels).toHaveLength(fixture.scheme.subagents.levels.length);
+});
+
+test('a file of a newer version is only viewed', async ({ page }) => {
+  await installFakeApi(page, fixture, { load: { source: 'seed', readOnlyReason: 'newer-version', path: FILE } });
+  await open(page);
+  const banner = page.getByTestId('read-only-banner');
+  await expect(banner).toContainText('более новой версией');
+  await expect(banner).toContainText(FILE);
+  await expect(banner.getByRole('button', { name: 'Перечитать' })).toBeVisible();
+  await expect(banner.getByRole('button', { name: 'Заменить файл' })).toHaveCount(0);
+  await expect(page.getByTestId('save-state')).toHaveText('Только просмотр');
+});
+
+test('an unreadable file names its line and folder, and replacing it names the copy of the old one', async ({ page }) => {
+  await installFakeApi(page, fixture, {
+    load: { source: 'seed', readOnlyReason: 'unreadable', problems: [{ message: 'Ожидалась запятая', line: 12 }], path: FILE },
+    saveReplies: [{ status: 200, etag: 'etag-2', source: 'file', backup: 'C:\\Users\\user\\.orchestration\\scheme.broken-20261213-1432.json' }],
+  });
+  await page.addInitScript(() => {
+    window.api.scheme.reveal = async () => { window.revealed = (window.revealed || 0) + 1; return true; };
+  });
+  await open(page);
+  const banner = page.getByTestId('read-only-banner');
+  await expect(banner).toContainText(`Ожидалась запятая (строка 12) · ${FILE}`);
+  await banner.getByRole('button', { name: 'Открыть папку' }).click();
+  await expect.poll(() => page.evaluate(() => window.revealed)).toBe(1);
+
+  page.once('dialog', (dialog) => dialog.accept());
+  await banner.getByRole('button', { name: 'Заменить файл' }).click();
+  await expect(page.getByTestId('toast')).toContainText('Старый сохранён рядом: scheme.broken-20261213-1432.json');
+  await expect(banner).toHaveCount(0);
+  expect((await savedCalls(page))[0].options).toEqual({ force: true });
+});
+
+test('a file that breaks while the window is open keeps the working settings and can be replaced with them', async ({ page }) => {
+  await installFakeApi(page);
+  await page.addInitScript(() => {
+    window.api.onSchemeChanged = (callback) => { window.schemeChanged = callback; return () => {}; };
+  });
+  await open(page);
+  await card(page, 'agy').getByRole('switch').click();
+  await expect.poll(() => savedCalls(page).then((calls) => calls.length)).toBe(1);
+
+  await page.evaluate(() => {
+    window.api.scheme.load = async () => ({ scheme: { version: 2 }, source: 'seed', problems: ['Файл схемы не читается как JSON.'], etag: 'etag-broken', readOnlyReason: 'unreadable' });
+    return window.schemeChanged();
+  });
+  const banner = page.getByTestId('read-only-banner');
+  await expect(banner).toContainText('последние рабочие настройки');
+  await expect(card(page, 'qwen')).toBeVisible();
+  await expect(page.getByRole('banner').getByRole('button', { name: 'Отменить' })).toBeEnabled();
+
+  page.once('dialog', (dialog) => dialog.accept());
+  await banner.getByRole('button', { name: 'Заменить файл' }).click();
+  await expect.poll(() => savedCalls(page).then((calls) => calls.length)).toBe(2);
+  const call = (await savedCalls(page))[1];
+  expect(call).toMatchObject({ etag: 'etag-broken', options: { force: true } });
+  expect(call.scheme.subagents.levels.flatMap((level) => level.executors).find((ex) => ex.id === 'agy').off).toBe(true);
+});
+
+test('closing after a conflict asks first, until the newer settings are kept on purpose', async ({ page }) => {
+  await installFakeApi(page, fixture, { saveReplies: [{ status: 409, scheme: structuredClone(fixture.scheme), etag: 'etag-9' }] });
+  await open(page);
+  await card(page, 'agy').getByRole('switch').click();
+  const banner = page.getByTestId('conflict-banner');
+  await expect(banner).toBeVisible();
+  const asked = [];
+  page.on('dialog', (dialog) => { asked.push(dialog.message()); dialog.dismiss(); });
+  const close = () => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+  expect(await close()).toBe(true);
+  await expect.poll(() => asked).toEqual([expect.stringContaining('ваши правки не записались')]);
+  await banner.getByRole('button', { name: 'Оставить новые' }).click();
+  expect(await close()).toBe(false);
+});
+
+test('a section that fails to render shows why and opens again after a re-read', async ({ page }) => {
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  const data = structuredClone(fixture);
+  // A hand-edited file may hold one object where a list belongs.
+  data.scheme.orchestrators[0].models = { model: 'claude-opus-5-5' };
+  await installFakeApi(page, data);
+  await page.addInitScript(() => {
+    const load = window.api.scheme.load;
+    let calls = 0;
+    window.api.scheme.load = async () => {
+      const loaded = await load();
+      calls += 1;
+      if (calls === 1) {
+        Object.defineProperty(loaded.scheme.subagents.levels[2].executors[0], 'model', { get() { throw new Error('model не читается'); } });
+      }
+      return loaded;
+    };
+  });
+  await page.goto('/');
+  const fallback = page.getByTestId('view-error');
+  await expect(fallback).toContainText('Раздел не открылся');
+  await expect(fallback).toContainText('model не читается');
+  await expect(page.getByTestId('open-settings')).toBeEnabled();
+
+  await fallback.getByRole('button', { name: 'Перечитать файл' }).click();
+  await expect(page.getByTestId('queue')).toBeVisible();
+  await expect(fallback).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test('a new account brings its models without waiting for the next catalog read', async ({ page }) => {
+  await installFakeApi(page);
+  await page.addInitScript(() => {
+    window.calls = [];
+    const { catalog, scheme } = window.api;
+    window.api.catalog = (...args) => { window.calls.push('catalog'); return catalog(...args); };
+    const save = scheme.save;
+    scheme.save = async (...args) => {
+      const reply = await save(...args);
+      window.calls.push('save');
+      return reply;
+    };
+  });
+  await open(page);
+  await page.getByRole('tab', { name: 'Аккаунты' }).click();
+  await page.getByRole('button', { name: 'Добавить аккаунт' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Добавить аккаунт' });
+  await dialog.getByRole('textbox', { name: 'Папка CODEX_HOME' }).fill('C:\\Users\\user\\.codex-work');
+  await dialog.getByRole('textbox', { name: 'Название' }).fill('Work');
+  await dialog.getByRole('button', { name: 'Добавить' }).click();
+  await expect.poll(() => page.evaluate(() => window.calls.slice(window.calls.indexOf('save')))).toEqual(['save', 'catalog']);
+});
+
+test('a toast waits while the pointer is on it', async ({ page }) => {
+  await installFakeApi(page);
+  await open(page);
+  await card(page, 'agy').getByRole('switch').click();
+  const toast = page.getByTestId('toast');
+  await toast.hover();
+  await page.waitForTimeout(4600);
+  await expect(toast).toBeVisible();
+  await page.mouse.move(10, 600);
+  await expect(toast).toHaveCount(0, { timeout: 7000 });
+});
+
+test('the main process clamps history requests and steps the zoom through fixed sizes', () => {
+  const { historyQuery, zoomStep, savedZoom } = helpers;
+  expect(historyQuery(30)).toEqual({ days: 30, offset: 0, limit: 100 });
+  expect(historyQuery({ days: 900, offset: -5, limit: 0 })).toEqual({ days: 365, offset: 0, limit: 1 });
+  expect(historyQuery({ days: 'x', offset: 200.4, limit: 9999 })).toEqual({ days: 7, offset: 200, limit: 500 });
+  expect(historyQuery(null)).toEqual({ days: 7, offset: 0, limit: 100 });
+  expect([zoomStep(1, 1), zoomStep(1, -1), zoomStep(1.3, -1), zoomStep(2, 1)]).toEqual([1.1, 0.9, 1.25, null]);
+  expect([savedZoom(1.25), savedZoom(3), savedZoom('junk')]).toEqual([1.25, 1, 1]);
+});
+
+test('later history pages join the first one without gaps or repeats', () => {
+  const run = (id) => ({ id });
+  const ids = (list) => list.map((item) => item.id);
+  expect(ids(appendRuns([run('a'), run('b')], [run('b'), run('c'), null, run('c')]))).toEqual(['a', 'b', 'c']);
+
+  // Two new runs push «y» and «z» off the first page; they stay ahead of the second page.
+  const more = { days: 7, runs: [run('p'), run('q')] };
+  const before = { days: 7, recentRuns: [run('x'), run('y'), run('z')] };
+  const after = { days: 7, recentRuns: [run('n1'), run('n2'), run('x')] };
+  expect(ids(carryPushedOff(more, before, after).runs)).toEqual(['y', 'z', 'p', 'q']);
+  expect(carryPushedOff(more, before, { ...after, days: 30 })).toBe(more);
+  expect(carryPushedOff({ days: 7, runs: [] }, before, after).runs).toEqual([]);
+});

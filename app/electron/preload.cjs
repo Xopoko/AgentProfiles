@@ -7,12 +7,17 @@ contextBridge.exposeInMainWorld(
     scheme: Object.freeze({
       load: () => ipcRenderer.invoke('orch:scheme:load'),
       save: (scheme, etag, opts) => ipcRenderer.invoke('orch:scheme:save', scheme, etag, { force: opts?.force === true }),
+      reveal: () => ipcRenderer.invoke('orch:scheme:reveal'),
     }),
     catalog: (opts) => ipcRenderer.invoke('orch:catalog', opts),
     updates: (opts) => ipcRenderer.invoke('orch:updates', opts),
     updateAgent: (agentId) => ipcRenderer.invoke('orch:agent:update', agentId),
     status: (opts) => ipcRenderer.invoke('orch:status', opts),
-    history: (days) => ipcRenderer.invoke('orch:history', days),
+    // Days alone, or a page of runs: { days, offset, limit }.
+    history: (opts) => ipcRenderer.invoke(
+      'orch:history',
+      opts !== null && typeof opts === 'object' ? { days: opts.days, offset: opts.offset, limit: opts.limit } : opts
+    ),
     routePreview: (scheme) => ipcRenderer.invoke('orch:route:preview', scheme),
     onSchemeChanged: (callback) => {
       if (typeof callback !== 'function') return () => {};

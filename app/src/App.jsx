@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, RefreshCw, TriangleAlert } from 'lucide-react';
+import { AlertCircle, FolderOpen, Info, RefreshCw, TriangleAlert } from 'lucide-react';
 import './components/Profiles.css';
 import './components/Dialog.css';
 import { SubagentsView } from './components/SubagentsView.jsx';
@@ -8,23 +8,33 @@ import { HistoryView } from './components/HistoryView.jsx';
 import { SettingsDrawer } from './components/SettingsDrawer.jsx';
 import { ModelDialog } from './components/ModelDialog.jsx';
 import { SourceDialog } from './components/SourceDialog.jsx';
+import { ErrorBoundary } from './components/ErrorBoundary.jsx';
+import { Announcer } from './components/Announcer.jsx';
 import { addBinding, mergeRuns, updateModelProfile, updateSelection } from './domain/selection.js';
 import { makeUniqueId, sameModel } from './domain/catalog.js';
+import { formatTimeHM } from './domain/format.js';
 import { applyQueueOrder, deleteCard, duplicateCard, queueExecutors, queueOrder } from './domain/queue.js';
 import { TopBar } from './components/TopBar.jsx';
 import { Toast } from './components/Toast.jsx';
 import { normalizeCatalog, normalizeHistory, normalizeStatus } from './domain/normalize.js';
+import { usePageVisible } from './hooks/usePageVisible.js';
+import { useHistoryPages } from './hooks/useHistoryPages.js';
 
 const SAVE_DEBOUNCE_MS = 400;
 const STATUS_POLL_MS = 15000;
 const HISTORY_POLL_MS = 30000;
 const CATALOG_POLL_MS = 5 * 60_000;
 const UNDO_LIMIT = 50;
+// Limits on screen count as old once the last good status is this old and the latest poll failed.
+const STATUS_STALE_MS = 2 * 60_000;
 
 // The last line of a CLI's output says why an update failed.
 const lastLine = (text) => String(text || '').trim().split(/\r?\n/).filter(Boolean).pop()?.slice(0, 160) || 'неизвестная ошибка';
 const clone = (obj) => structuredClone(obj);
 const isObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+const baseName = (file) => String(file || '').split(/[\\/]/).pop();
+// The core starts its message with the same words the toast already says.
+const applyReason = (text) => String(text || '').replace(/^Схема сохранена, но настройки агентов не применены:\s*/, '');
 
 // Older views still ask for their own sections; all of them now live in three.
 const VIEW_OF = {
@@ -33,10 +43,67 @@ const VIEW_OF = {
   runs: 'history', stats: 'history', monitoring: 'history', history: 'history',
 };
 
-const READ_ONLY_TEXT = {
-  unreadable: 'Файл настроек не читается. Окно показывает начальные настройки и ничего не сохраняет, пока вы не замените файл.',
-  'newer-version': 'Файл настроек записан более новой версией приложения. Окно ничего не сохраняет, пока вы не замените файл.',
+// A file the window must not overwrite. A newer version's file is never replaced from here.
+const READ_ONLY = {
+  unreadable: { text: 'Файл настроек не читается.', showProblem: true },
+  'unknown-version': { text: 'Файл настроек записан в незнакомом формате.', showProblem: true },
+  'newer-version': { text: 'Файл настроек записан более новой версией приложения.', keep: true },
 };
+
+function problemText(problem) {
+  if (typeof problem === 'string') return problem;
+  if (!isObject(problem) || !problem.message) return '';
+  return problem.line ? `${problem.message} (строка ${problem.line})` : String(problem.message);
+}
+
+function readOnlyText({ reason, kept }) {
+  const known = READ_ONLY[reason];
+  if (!known) return 'Файл настроек нельзя перезаписать.';
+  const shown = kept ? 'последние рабочие настройки' : 'начальные настройки';
+  return known.keep
+    ? `${known.text} Окно показывает ${shown} и ничего не сохраняет: обновите приложение.`
+    : `${known.text} Окно показывает ${shown} и ничего не сохраняет, пока вы не замените файл.`;
+}
+
+function blockedText(reason) {
+  return READ_ONLY[reason]?.keep ? 'Окно ничего не сохраняет: файл записан более новой версией.' : 'Окно ничего не сохраняет, пока вы не замените файл.';
+}
+
+function loadedState(loaded) {
+  if (loaded.readOnlyReason) return 'readonly';
+  if (loaded.source === 'seed') return 'unwritten';
+  return loaded.problems?.length ? 'fixed' : 'saved';
+}
+
+// Text fields undo their own typing; switches, sliders, radios and lists have no undo of their own.
+const TEXT_INPUTS = new Set(['text', 'search', 'url', 'email', 'number', 'password', 'tel']);
+function editsText(target) {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable || target.tagName === 'TEXTAREA') return true;
+  return target.tagName === 'INPUT' && TEXT_INPUTS.has(target.type);
+}
+
+// A hand-edited file may hold one object, or something else, where a list belongs.
+const objectList = (value) => (isObject(value) && typeof value.model === 'string' ? [value] : []);
+const stringList = (value) => (typeof value === 'string' ? [value] : []);
+const fixList = (owner, key, fix) => (owner[key] === undefined || Array.isArray(owner[key]) ? owner : { ...owner, [key]: fix(owner[key]) });
+
+function sanitizeSelection(selection) {
+  if (!isObject(selection)) return selection;
+  const fixed = fixList(selection, 'models', objectList);
+  if (!Array.isArray(fixed.models)) return fixed;
+  return { ...fixed, models: fixed.models.map((profile) => (isObject(profile) ? fixList(profile, 'tags', stringList) : profile)) };
+}
+
+function sanitizeRules(rules) {
+  if (!isObject(rules)) return rules;
+  const next = fixList(rules, 'models', objectList);
+  return {
+    ...next,
+    ...(next.selection !== undefined && { selection: sanitizeSelection(next.selection) }),
+    ...(next.savedSelection !== undefined && { savedSelection: sanitizeSelection(next.savedSelection) }),
+  };
+}
 
 function sanitize(data) {
   const levels = (Array.isArray(data.subagents?.levels) ? data.subagents.levels : [])
@@ -45,13 +112,15 @@ function sanitize(data) {
   return {
     ...data,
     sources: (Array.isArray(data.sources) ? data.sources : []).filter(isObject),
-    orchestrators: (Array.isArray(data.orchestrators) ? data.orchestrators : []).filter(isObject),
+    orchestrators: (Array.isArray(data.orchestrators) ? data.orchestrators : []).filter(isObject).map((lead) => fixList(lead, 'models', objectList)),
     subagents: { ...(isObject(data.subagents) ? data.subagents : {}), levels },
+    ...(data.rules !== undefined && { rules: sanitizeRules(data.rules) }),
   };
 }
 
 export default function App() {
   const api = window.api;
+  const visible = usePageVisible();
 
   const [view, setView] = useState('subagents');
   const [selected, setSelected] = useState(null);
@@ -65,6 +134,9 @@ export default function App() {
   const [scheme, setScheme] = useState(null);
   const [problems, setProblems] = useState([]);
   const [readOnly, setReadOnly] = useState(null);
+  const [schemePath, setSchemePath] = useState(null);
+  const [unwritten, setUnwritten] = useState(false);
+  const [conflictAt, setConflictAt] = useState(null);
 
   const [catalog, setCatalog] = useState(() => normalizeCatalog(null));
   const [agentUpdates, setAgentUpdates] = useState({});
@@ -86,6 +158,7 @@ export default function App() {
   const [saveState, setSaveState] = useState('idle');
   const [saveError, setSaveError] = useState(null);
   const [toast, setToast] = useState(null);
+  const [announcement, setAnnouncement] = useState(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const schemeRef = useRef(null);
@@ -94,14 +167,25 @@ export default function App() {
   const savingRef = useRef(null);
   const dirtyRef = useRef(false);
   const readOnlyRef = useRef(null);
+  const savedSourcesRef = useRef('');
   const historyRequest = useRef(0);
-  const toastTimerRef = useRef(null);
+  const toastIdRef = useRef(0);
+  const conflictRef = useRef(false);
   const lastStatusPushRef = useRef(0);
 
-  const showToast = useCallback((message, { tone = 'default', canUndo = false } = {}) => {
-    clearTimeout(toastTimerRef.current);
-    setToast({ message, tone, canUndo });
-    toastTimerRef.current = setTimeout(() => setToast(null), 4200);
+  const announce = useCallback((text, tone = 'polite') => setAnnouncement({ text, tone }), []);
+
+  const showToast = useCallback((message, { tone = 'default', canUndo = false, spoken } = {}) => {
+    toastIdRef.current += 1;
+    setToast({ id: toastIdRef.current, message, tone, canUndo });
+    announce(spoken || message, tone === 'error' ? 'alert' : 'polite');
+  }, [announce]);
+  const dismissToast = useCallback(() => setToast(null), []);
+
+  // Edits a conflict pushed aside are lost when the window closes: closing asks first.
+  const setConflict = useCallback((at) => {
+    conflictRef.current = at !== null;
+    setConflictAt(at);
   }, []);
 
   const setStacks = useCallback((undo, redo) => {
@@ -116,20 +200,42 @@ export default function App() {
     dirtyRef.current = false;
     etagRef.current = loaded.etag || 'none';
     schemeRef.current = next;
-    readOnlyRef.current = loaded.readOnlyReason || null;
-    setReadOnly(loaded.readOnlyReason || null);
+    savedSourcesRef.current = JSON.stringify(next.sources);
+    readOnlyRef.current = loaded.readOnlyReason ? { reason: loaded.readOnlyReason, kept: false } : null;
+    setReadOnly(readOnlyRef.current);
+    if (loaded.path) setSchemePath(loaded.path);
+    setUnwritten(loaded.source === 'seed' && !loaded.readOnlyReason);
     setScheme(next);
     setProblems(loaded.problems || []);
-    setSaveState(loaded.problems?.length ? 'error' : 'saved');
-    setSaveError(loaded.problems?.[0] || null);
+    setSaveState(loadedState(loaded));
+    setSaveError(problemText(loaded.problems?.[0]) || null);
+    setConflict(null);
     // Edits a newer file replaced stay one Ctrl+Z away instead of disappearing.
     setStacks(recoverable ? [recoverable] : [], []);
-  }, [setStacks]);
+  }, [setConflict, setStacks]);
 
+  // A file that stopped being readable keeps the last working scheme on screen, read-only:
+  // replacing the file restores it, and undo keeps its steps.
+  const keepWorkingScheme = useCallback((loaded) => {
+    if (!loaded.readOnlyReason || !schemeRef.current || (readOnlyRef.current && !readOnlyRef.current.kept)) return false;
+    clearTimeout(saveTimerRef.current);
+    etagRef.current = loaded.etag || 'none';
+    readOnlyRef.current = { reason: loaded.readOnlyReason, kept: true };
+    setReadOnly(readOnlyRef.current);
+    if (loaded.path) setSchemePath(loaded.path);
+    setProblems(loaded.problems || []);
+    setSaveState('readonly');
+    setSaveError(problemText(loaded.problems?.[0]) || null);
+    setConflict(null);
+    return true;
+  }, [setConflict]);
+
+  // Background reads (timers, the window coming back) leave the loading flags alone:
+  // a refresh button that turns disabled under the keyboard drops its focus.
   const refreshStatus = useCallback(
-    async (force = false) => {
+    async (force = false, { background = false } = {}) => {
       if (!api?.status) return;
-      setStatusLoading(true);
+      if (!background) setStatusLoading(true);
       try {
         const raw = await api.status(force ? { force: true } : undefined);
         setStatus(normalizeStatus(raw));
@@ -139,17 +245,17 @@ export default function App() {
       } catch (err) {
         setStatusError(err?.message || 'Ошибка чтения состояния');
       } finally {
-        setStatusLoading(false);
+        if (!background) setStatusLoading(false);
       }
     },
     [api]
   );
 
   const loadHistory = useCallback(
-    async (daysToLoad, { updateEvents = false } = {}) => {
+    async (daysToLoad, { updateEvents = false, background = false } = {}) => {
       if (!api?.history) return;
       const request = updateEvents ? null : ++historyRequest.current;
-      if (!updateEvents) setStatsLoading(true);
+      if (!updateEvents && !background) setStatsLoading(true);
       try {
         const raw = await api.history(daysToLoad);
         if (!updateEvents && request !== historyRequest.current) return;
@@ -184,6 +290,7 @@ export default function App() {
     async (agentId, name) => {
       if (!api?.updateAgent) return;
       setUpdatingAgents((prev) => new Set(prev).add(agentId));
+      announce(`Обновляю ${name}…`);
       try {
         const res = await api.updateAgent(agentId);
         if (res?.ok) showToast(`${name} обновлён`);
@@ -199,7 +306,7 @@ export default function App() {
         });
       }
     },
-    [api, refreshCatalog, showToast]
+    [api, announce, refreshCatalog, showToast]
   );
 
   const bootstrap = useCallback(async () => {
@@ -215,30 +322,29 @@ export default function App() {
       acceptScheme(loaded);
       setLoading(false);
 
+      // History is read by the section effect below as soon as loading ends.
       refreshCatalog(false);
-      refreshStatus(false);
-      loadHistory(7);
-      loadHistory(1, { updateEvents: true });
+      refreshStatus(false, { background: true });
     } catch (err) {
       setBootError(err?.message || 'Не удалось загрузить настройки.');
       setLoading(false);
     }
-  }, [api, acceptScheme, refreshCatalog, refreshStatus, loadHistory]);
+  }, [api, acceptScheme, refreshCatalog, refreshStatus]);
 
   // Re-read agents, models and limits every few minutes and whenever the window comes back.
   useEffect(() => {
     if (loading || bootError) return undefined;
-    const timer = setInterval(() => refreshCatalog(false), CATALOG_POLL_MS);
+    const timer = visible ? setInterval(() => refreshCatalog(false), CATALOG_POLL_MS) : null;
     const onFocus = () => {
       refreshCatalog(false);
-      refreshStatus(false);
+      refreshStatus(false, { background: true });
     };
     window.addEventListener('focus', onFocus);
     return () => {
       clearInterval(timer);
       window.removeEventListener('focus', onFocus);
     };
-  }, [loading, bootError, refreshCatalog, refreshStatus]);
+  }, [loading, bootError, visible, refreshCatalog, refreshStatus]);
 
   useEffect(() => {
     bootstrap();
@@ -246,25 +352,39 @@ export default function App() {
 
   // The open section re-reads its history on entry and periodically: a short run
   // can start and finish between two status polls without changing the live list.
-  const reloadHistory = useCallback(() => {
-    if (view === 'history') loadHistory(statsDays);
+  const reloadHistory = useCallback((options) => {
+    if (view === 'history') loadHistory(statsDays, options);
     else {
       loadHistory(1, { updateEvents: true });
-      loadHistory(7);
+      loadHistory(7, options);
     }
   }, [view, statsDays, loadHistory]);
 
   useEffect(() => {
-    if (loading || bootError) return undefined;
+    if (loading || bootError) return;
     reloadHistory();
-    const timer = setInterval(reloadHistory, HISTORY_POLL_MS);
-    return () => clearInterval(timer);
   }, [loading, bootError, reloadHistory]);
+
+  // A minimized or hidden window waits; coming back reads what changed meanwhile.
+  useEffect(() => {
+    if (loading || bootError || !visible) return undefined;
+    const timer = setInterval(() => reloadHistory({ background: true }), HISTORY_POLL_MS);
+    return () => clearInterval(timer);
+  }, [loading, bootError, visible, reloadHistory]);
+
+  const wasVisible = useRef(visible);
+  useEffect(() => {
+    if (visible && !wasVisible.current && !loading && !bootError) {
+      reloadHistory({ background: true });
+      refreshStatus(false, { background: true });
+    }
+    wasVisible.current = visible;
+  }, [visible, loading, bootError, reloadHistory, refreshStatus]);
 
   const liveIds = status.running.map((run) => run.id).join(',');
   const previousLive = useRef('');
   useEffect(() => {
-    if (previousLive.current && liveIds !== previousLive.current) reloadHistory();
+    if (previousLive.current && liveIds !== previousLive.current) reloadHistory({ background: true });
     previousLive.current = liveIds;
   }, [liveIds, reloadHistory]);
 
@@ -279,6 +399,7 @@ export default function App() {
         const previous = etagRef.current;
         const loaded = await api.scheme.load();
         if (dirtyRef.current || etagRef.current !== previous || loaded.etag === previous) return;
+        if (keepWorkingScheme(loaded)) return;
         acceptScheme(loaded);
         showToast('Настройки изменили снаружи — показаны новые');
       } catch {
@@ -297,80 +418,93 @@ export default function App() {
       unsubScheme?.();
       unsubStatus?.();
     };
-  }, [api, acceptScheme, showToast]);
+  }, [api, acceptScheme, keepWorkingScheme, showToast]);
 
   // Fallback status polling (e.g. browser/Playwright where main isn't pushing)
   useEffect(() => {
-    if (loading || bootError) return undefined;
+    if (loading || bootError || !visible) return undefined;
     const timer = setInterval(() => {
       if (Date.now() - lastStatusPushRef.current >= STATUS_POLL_MS - 1500) {
-        refreshStatus(false);
+        refreshStatus(false, { background: true });
       }
     }, STATUS_POLL_MS);
     return () => clearInterval(timer);
-  }, [loading, bootError, refreshStatus]);
+  }, [loading, bootError, visible, refreshStatus]);
 
   // Re-evaluate expired limits and elapsed times even if a status update is delayed.
   useEffect(() => {
+    if (!visible) return undefined;
     setNowMs(Date.now());
     const timer = setInterval(() => setNowMs(Date.now()), view === 'history' ? STATUS_POLL_MS : 1000);
     return () => clearInterval(timer);
-  }, [view]);
+  }, [view, visible]);
 
   // Keep the entire sequence in one promise, including edits made while IPC
   // is writing. React may not render the first response before the next write.
+  // Resolves true when saved, 'conflict' when the file changed outside, false on an error.
   const flushSave = useCallback((options) => {
     clearTimeout(saveTimerRef.current);
     if (savingRef.current) return savingRef.current;
+    let force = options?.force === true;
     const write = async () => {
       while (dirtyRef.current) {
-        if (readOnlyRef.current && !options?.force) {
-          throw new Error(READ_ONLY_TEXT[readOnlyRef.current] || 'Файл настроек нельзя перезаписать.');
-        }
+        if (readOnlyRef.current && !force) throw new Error(blockedText(readOnlyRef.current.reason));
         const sent = schemeRef.current;
-        const res = await api.scheme.save(sent, etagRef.current, options?.force ? { force: true } : undefined);
+        const res = await api.scheme.save(sent, etagRef.current, force ? { force: true } : undefined);
         if (res?.status === 409) {
-          const local = schemeRef.current;
-          acceptScheme(res, { recoverable: local });
-          showToast('Настройки изменили снаружи — показаны новые. Ваши правки вернёт отмена.', { tone: 'error', canUndo: true });
-          return false;
+          acceptScheme(res, { recoverable: schemeRef.current });
+          setConflict(Date.now());
+          return 'conflict';
         }
         if (res?.status === 423) {
-          readOnlyRef.current = res.readOnlyReason || 'unreadable';
+          readOnlyRef.current = { reason: res.readOnlyReason || 'unreadable', kept: true };
           setReadOnly(readOnlyRef.current);
-          throw new Error(res.error || READ_ONLY_TEXT[readOnlyRef.current]);
+          throw new Error(res.error || blockedText(readOnlyRef.current.reason));
         }
+        let applyError = null;
         if (res?.status === 200) {
           etagRef.current = res.etag || etagRef.current;
-          if (options?.force) {
+          setUnwritten(false);
+          // A new or changed account brings its models into the catalog.
+          const sources = JSON.stringify(sent.sources);
+          if (sources !== savedSourcesRef.current) {
+            savedSourcesRef.current = sources;
+            refreshCatalog(false);
+          }
+          if (force) {
+            // The core keeps a copy of the replaced file; a second forced write would copy the good one.
+            force = false;
             readOnlyRef.current = null;
             setReadOnly(null);
+            showToast(res.backup ? `Файл настроек заменён. Старый сохранён рядом: ${baseName(res.backup)}` : 'Файл настроек заменён');
           }
-          if (res.applyError) showToast(`Сохранено, но ведущий агент не получил настройки: ${res.applyError}`, { tone: 'error' });
+          if (res.applyError) {
+            applyError = applyReason(res.applyError);
+            showToast(`Сохранено, но ведущий агент не получил настройки: ${applyError}`, { tone: 'error' });
+          }
         }
         if (sent !== schemeRef.current) continue;
         if (res?.status !== 200) {
           const list = res?.problems || [];
           setProblems(list);
-          const first = list[0];
-          throw new Error((typeof first === 'string' ? first : first?.message) || res?.error || 'Не удалось сохранить настройки');
+          throw new Error(problemText(list[0]) || res?.error || 'Не удалось сохранить настройки');
         }
         dirtyRef.current = false;
         setProblems([]);
-        setSaveError(null);
-        setSaveState('saved');
+        setSaveError(applyError);
+        setSaveState(applyError ? 'unapplied' : 'saved');
       }
       return true;
     };
     savingRef.current = write().catch((err) => {
       const msg = err?.message || 'Не удалось сохранить настройки';
       setSaveError(msg);
-      setSaveState('error');
-      showToast(msg, { tone: 'error' });
+      setSaveState(readOnlyRef.current ? 'readonly' : 'error');
+      showToast(msg, { tone: 'error', spoken: `Не сохранено: ${msg}` });
       return false;
     }).finally(() => { savingRef.current = null; });
     return savingRef.current;
-  }, [acceptScheme, api, showToast]);
+  }, [acceptScheme, api, refreshCatalog, setConflict, showToast]);
 
   const scheduleSave = useCallback(() => {
     clearTimeout(saveTimerRef.current);
@@ -379,19 +513,31 @@ export default function App() {
     saveTimerRef.current = setTimeout(flushSave, SAVE_DEBOUNCE_MS);
   }, [flushSave]);
 
+  // Writes the scheme on screen again: after an error, or so the lead agents get settings they missed.
+  const retrySave = useCallback(() => {
+    dirtyRef.current = true;
+    setSaveState('saving');
+    flushSave();
+  }, [flushSave]);
+
   useEffect(() => {
     let closing = false;
     const beforeUnload = (event) => {
       window.dispatchEvent(new Event('orch:commit-fields'));
-      if (!dirtyRef.current) return;
+      if (!dirtyRef.current && !conflictRef.current) return;
       event.preventDefault();
       event.returnValue = false;
       if (closing) return;
       closing = true;
       flushSave().then((saved) => {
         closing = false;
-        if (saved && !dirtyRef.current) window.close();
-        else if (!saved && dirtyRef.current && window.confirm('Не удалось сохранить настройки. Закрыть окно без сохранения?')) {
+        if (saved === 'conflict' || (saved === true && conflictRef.current)) {
+          if (!window.confirm('Файл настроек изменили снаружи, и ваши правки не записались. Закрыть окно без них?')) return;
+          conflictRef.current = false;
+          window.close();
+        } else if (saved === true) {
+          if (!dirtyRef.current) window.close();
+        } else if (dirtyRef.current && window.confirm('Не удалось сохранить настройки. Закрыть окно без сохранения?')) {
           dirtyRef.current = false;
           window.close();
         }
@@ -419,14 +565,15 @@ export default function App() {
       setStacks([...undoRef.current.slice(-(UNDO_LIMIT - 1)), prev], []);
       schemeRef.current = next;
       setScheme(next);
+      setConflict(null);
       const msg = typeof messageOrFn === 'function' ? messageOrFn() : messageOrFn;
       if (msg) showToast(msg, { canUndo: true });
       scheduleSave();
     },
-    [scheduleSave, setStacks, showToast]
+    [scheduleSave, setConflict, setStacks, showToast]
   );
 
-  const handleUndo = useCallback(() => {
+  const handleUndo = useCallback((message = 'Отменено') => {
     const stack = undoRef.current;
     if (!stack.length) return;
     const previous = stack[stack.length - 1];
@@ -434,9 +581,10 @@ export default function App() {
     setStacks(stack.slice(0, -1), current ? [...redoRef.current, current] : redoRef.current);
     schemeRef.current = previous;
     setScheme(previous);
-    showToast('Отменено');
+    setConflict(null);
+    showToast(message);
     scheduleSave();
-  }, [scheduleSave, setStacks, showToast]);
+  }, [scheduleSave, setConflict, setStacks, showToast]);
 
   const handleRedo = useCallback(() => {
     const stack = redoRef.current;
@@ -446,9 +594,10 @@ export default function App() {
     setStacks(current ? [...undoRef.current, current] : undoRef.current, stack.slice(0, -1));
     schemeRef.current = restored;
     setScheme(restored);
+    setConflict(null);
     showToast('Повторено');
     scheduleSave();
-  }, [scheduleSave, setStacks, showToast]);
+  }, [scheduleSave, setConflict, setStacks, showToast]);
 
   // The core answers where the next task goes for the scheme on screen, saved or not.
   // It waits for the first status: without it the gateway would read as down.
@@ -467,7 +616,8 @@ export default function App() {
     };
   }, [api, scheme, status, statusUpdatedAt]);
 
-  const runs = useMemo(() => mergeRuns(status, statsHistory.recentRuns, scheme), [status, statsHistory.recentRuns, scheme]);
+  const historyPages = useHistoryPages(api, statsDays, statsHistory);
+  const runs = useMemo(() => mergeRuns(status, historyPages.runs, scheme), [status, historyPages.runs, scheme]);
   const executors = useMemo(() => queueExecutors(scheme), [scheme]);
 
   // A selected card, lead or account that no longer exists closes its panel.
@@ -477,6 +627,31 @@ export default function App() {
     if (selected.type === 'orchestrator') return scheme.orchestrators.some((lead) => lead.id === selected.id) ? selected : null;
     return null;
   }, [scheme, selected, executors]);
+
+  const rereadScheme = useCallback(async () => {
+    if (!api?.scheme?.load) return;
+    try {
+      const recoverable = dirtyRef.current || readOnlyRef.current?.kept ? schemeRef.current : null;
+      const loaded = await api.scheme.load();
+      if (!keepWorkingScheme(loaded)) acceptScheme(loaded, { recoverable });
+    } catch (err) {
+      showToast(`Не удалось прочитать файл настроек: ${err?.message || err}`, { tone: 'error' });
+    }
+  }, [api, acceptScheme, keepWorkingScheme, showToast]);
+
+  const revealScheme = useCallback(async () => {
+    try {
+      if (!(await api.scheme.reveal())) showToast('Папки с настройками ещё нет', { tone: 'error' });
+    } catch (err) {
+      showToast(`Не удалось открыть папку: ${err?.message || err}`, { tone: 'error' });
+    }
+  }, [api, showToast]);
+
+  const replaceFile = () => {
+    if (!window.confirm('Заменить файл настроек тем, что показано в окне? Копия старого файла останется рядом.')) return;
+    dirtyRef.current = true;
+    flushSave({ force: true });
+  };
 
   const navigate = (target, id) => {
     const next = VIEW_OF[target] || 'subagents';
@@ -536,9 +711,10 @@ export default function App() {
   useEffect(() => {
     if (dialog) return undefined;
     const keyDown = (event) => {
-      if (!(event.ctrlKey || event.metaKey) || event.target.closest('input,textarea,select,[contenteditable=true]')) return;
+      if (!(event.ctrlKey || event.metaKey) || editsText(event.target)) return;
       if (event.code !== 'KeyZ' && event.code !== 'KeyY') return;
       event.preventDefault();
+      window.dispatchEvent(new Event('orch:commit-fields'));
       if (event.code === 'KeyY' || event.shiftKey) handleRedo();
       else handleUndo();
     };
@@ -548,6 +724,37 @@ export default function App() {
 
   const platform = api?.platform || 'win32';
   const shownNow = Math.max(nowMs, statusUpdatedAt || 0);
+  const statusStale = statusUpdatedAt !== null && statusError && nowMs - statusUpdatedAt > STATUS_STALE_MS
+    ? { at: statusUpdatedAt, error: statusError }
+    : null;
+  const shownProblem = readOnly && READ_ONLY[readOnly.reason]?.showProblem ? problemText(problems[0]) : '';
+
+  const viewError = ({ error, reset }) => (
+    <div className="state-center">
+      <div className="error-box" role="alert" data-testid="view-error">
+        <AlertCircle size={22} aria-hidden="true" />
+        <h1>Раздел не открылся</h1>
+        <p>Ошибка: {error?.message || String(error)}</p>
+        {problems.length > 0 && (
+          <ul className="error-box-list">
+            {problems.slice(0, 4).map((problem, index) => <li key={index}>{problemText(problem)}</li>)}
+          </ul>
+        )}
+        <div className="error-box-actions">
+          <button type="button" className="btn btn-primary" onClick={() => rereadScheme().then(reset)}>
+            <RefreshCw size={14} aria-hidden="true" />
+            Перечитать файл
+          </button>
+          {api?.scheme?.reveal && (
+            <button type="button" className="btn" onClick={revealScheme}>
+              <FolderOpen size={14} aria-hidden="true" />
+              Открыть папку
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
 
   return (
     <div className="app-shell" data-platform={platform}>
@@ -559,13 +766,16 @@ export default function App() {
         settingsOpen={Boolean(settings)}
         saveState={saveState}
         saveError={saveError}
+        savedTo={schemePath}
+        onRetrySave={retrySave}
         canUndo={undoRef.current.length > 0}
         canRedo={redoRef.current.length > 0}
-        onUndo={handleUndo}
+        onUndo={() => handleUndo()}
         onRedo={handleRedo}
       />
 
-      <main className="app-main">
+      {/* Open settings cover part of the section: nothing under them stays reachable. */}
+      <main className="app-main" inert={settings && scheme ? true : undefined}>
         {loading ? (
           <div className="state-center">
             <div className="skeleton-board" aria-label="Загрузка настроек">
@@ -591,80 +801,100 @@ export default function App() {
             {readOnly && (
               <div className="app-banner" role="alert" data-testid="read-only-banner">
                 <TriangleAlert size={17} aria-hidden="true" />
-                <span>{READ_ONLY_TEXT[readOnly] || 'Файл настроек нельзя перезаписать.'}</span>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  onClick={() => {
-                    if (window.confirm('Заменить файл настроек тем, что показано в окне? Старый файл будет перезаписан.')) {
-                      dirtyRef.current = true;
-                      flushSave({ force: true });
-                    }
-                  }}
-                >
-                  Заменить файл
-                </button>
+                <div className="app-banner-text">
+                  <span>{readOnlyText(readOnly)}</span>
+                  {(shownProblem || schemePath) && <small>{[shownProblem, schemePath].filter(Boolean).join(' · ')}</small>}
+                </div>
+                {api?.scheme?.reveal && (
+                  <button type="button" className="btn btn-sm" onClick={revealScheme}>
+                    <FolderOpen size={14} aria-hidden="true" />
+                    Открыть папку
+                  </button>
+                )}
+                <button type="button" className="btn btn-sm" onClick={rereadScheme}>Перечитать</button>
+                {!READ_ONLY[readOnly.reason]?.keep && (
+                  <button type="button" className="btn btn-sm" onClick={replaceFile}>Заменить файл</button>
+                )}
               </div>
             )}
-            {view === 'subagents' ? (
-              <SubagentsView
-                scheme={scheme}
-                catalog={catalog}
-                status={status}
-                statusPending={statusUpdatedAt === null && !statusError}
-                statusError={statusUpdatedAt === null ? statusError || '' : ''}
-                routePreview={api?.routePreview ? routePreview : undefined}
-                nowMs={shownNow}
-                runs={runs}
-                events={recentEvents}
-                problems={problems}
-                selected={panel}
-                onSelect={setSelected}
-                onMutate={mutateScheme}
-                onAddCard={() => setDialog({ kind: 'model', model: '' })}
-                onOpenRun={(id) => navigate('history', id)}
-                onOpenAccount={(id) => navigate('accounts', id)}
-                onDuplicateExecutor={duplicateExecutor}
-                onDeleteExecutor={deleteExecutor}
-                onDeleteSource={deleteSource}
-              />
-            ) : view === 'accounts' ? (
-              <AccountsView
-                scheme={scheme}
-                catalog={catalog}
-                status={status}
-                nowMs={shownNow}
-                statusUpdatedAt={statusUpdatedAt}
-                statusLoading={statusLoading}
-                statusError={statusError}
-                onRefreshStatus={() => refreshStatus(true)}
-                sourceId={sourceId}
-                onNavigate={navigate}
-                onEdit={edit}
-                onMutate={mutateScheme}
-                onAddSource={() => setDialog({ kind: 'source' })}
-                agentUpdates={agentUpdates}
-                updatingAgents={updatingAgents}
-                onUpdateAgent={updateAgent}
-              />
-            ) : (
-              <HistoryView
-                scheme={scheme}
-                catalog={catalog}
-                status={status}
-                nowMs={shownNow}
-                runs={runs}
-                runId={runId}
-                onPick={setRunId}
-                onNavigate={navigate}
-                days={statsDays}
-                onChangeDays={setStatsDays}
-                history={statsHistory}
-                loading={statsLoading}
-                error={statsError}
-                onRefresh={() => loadHistory(statsDays)}
-              />
+            {conflictAt && (
+              <div className="app-banner" role="alert" data-testid="conflict-banner">
+                <TriangleAlert size={17} aria-hidden="true" />
+                <span>Файл настроек изменили снаружи в {formatTimeHM(conflictAt)}: показаны новые настройки, ваши правки не записаны.</span>
+                <button type="button" className="btn btn-sm" onClick={() => handleUndo('Ваши правки возвращены')}>Вернуть мои правки</button>
+                <button type="button" className="btn btn-sm" onClick={() => setConflict(null)}>Оставить новые</button>
+              </div>
             )}
+            {unwritten && !readOnly && (
+              <div className="app-banner" data-tone="info" data-testid="seed-banner">
+                <Info size={17} aria-hidden="true" />
+                <span>Эти настройки ещё не записаны. Пока Claude Code и Codex работают по прежним переменным окружения.</span>
+                <button type="button" className="btn btn-sm" onClick={retrySave}>Записать и применить</button>
+              </div>
+            )}
+            <ErrorBoundary resetKeys={[view, scheme]} fallback={viewError}>
+              {view === 'subagents' ? (
+                <SubagentsView
+                  scheme={scheme}
+                  catalog={catalog}
+                  status={status}
+                  statusPending={statusUpdatedAt === null && !statusError}
+                  statusError={statusUpdatedAt === null ? statusError || '' : ''}
+                  statusStale={statusStale}
+                  routePreview={api?.routePreview ? routePreview : undefined}
+                  nowMs={shownNow}
+                  runs={runs}
+                  events={recentEvents}
+                  problems={problems}
+                  selected={panel}
+                  onSelect={setSelected}
+                  onMutate={mutateScheme}
+                  onAddCard={() => setDialog({ kind: 'model', model: '' })}
+                  onOpenRun={(id) => navigate('history', id)}
+                  onOpenAccount={(id) => navigate('accounts', id)}
+                  onDuplicateExecutor={duplicateExecutor}
+                  onDeleteExecutor={deleteExecutor}
+                  onDeleteSource={deleteSource}
+                />
+              ) : view === 'accounts' ? (
+                <AccountsView
+                  scheme={scheme}
+                  catalog={catalog}
+                  status={status}
+                  nowMs={shownNow}
+                  statusUpdatedAt={statusUpdatedAt}
+                  statusLoading={statusLoading}
+                  statusError={statusError}
+                  onRefreshStatus={() => refreshStatus(true)}
+                  sourceId={sourceId}
+                  onNavigate={navigate}
+                  onEdit={edit}
+                  onMutate={mutateScheme}
+                  onAddSource={() => setDialog({ kind: 'source' })}
+                  agentUpdates={agentUpdates}
+                  updatingAgents={updatingAgents}
+                  onUpdateAgent={updateAgent}
+                />
+              ) : (
+                <HistoryView
+                  scheme={scheme}
+                  catalog={catalog}
+                  status={status}
+                  nowMs={shownNow}
+                  runs={runs}
+                  runId={runId}
+                  onPick={setRunId}
+                  onNavigate={navigate}
+                  days={statsDays}
+                  onChangeDays={setStatsDays}
+                  history={historyPages.history}
+                  loading={statsLoading}
+                  error={statsError}
+                  onRefresh={() => loadHistory(statsDays)}
+                  onLoadMore={historyPages.loadMore}
+                />
+              )}
+            </ErrorBoundary>
           </div>
         )}
       </main>
@@ -705,8 +935,9 @@ export default function App() {
           setToast(null);
           handleUndo();
         }}
-        onDismiss={() => setToast(null)}
+        onDismiss={dismissToast}
       />
+      <Announcer message={announcement} />
     </div>
   );
 }

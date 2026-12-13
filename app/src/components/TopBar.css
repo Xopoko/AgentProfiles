@@ -84,7 +84,7 @@
   font-size: 14px;
   white-space: nowrap;
 }
-.topbar-save.is-saved svg { color: var(--ok); }
+.topbar-save > svg { color: var(--text-3); }
 .topbar-save > i {
   display: block;
   height: 7px;
@@ -94,8 +94,24 @@
   background: var(--text-3);
 }
 .topbar-save.is-saving > i { background: var(--accent); }
+.topbar-save:is(.is-unapplied, .is-fixed, .is-readonly) { color: var(--warn); }
+.topbar-save:is(.is-unapplied, .is-fixed, .is-readonly) > i { background: var(--warn); }
 .topbar-save.is-error { color: var(--danger); }
 .topbar-save.is-error > i { background: var(--danger); }
+button.topbar-save {
+  gap: 8px;
+  height: 34px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  font-weight: 550;
+  transition: background-color 150ms var(--ease);
+}
+button.topbar-save > svg { color: inherit; }
+button.topbar-save:hover { background: var(--lane); }
+button.topbar-save:hover:is(.is-error) { background: var(--danger-soft); }
+button.topbar-save:hover:is(.is-unapplied) { background: var(--warn-soft); }
 
 .topbar-tabs small { display: flex; align-items: center; gap: 6px; font-size: 13px; }
 @media (max-width: 1640px) {
@@ -104,8 +120,9 @@
   .topbar-controls .icon-btn { width: 32px; }
   .topbar-history { padding-inline-start: 7px; }
 }
+/* Narrow windows keep the words only for states that need a look. */
 @media (max-width: 1340px) {
-  .topbar-save > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .topbar-save:is(.is-saved, .is-saving, .is-unwritten) > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 @media (max-width: 1200px) {
   .topbar-tabs { gap: 4px; }
@@ -117,7 +134,6 @@
 
 @media (max-width: 1140px) {
   .topbar-brand { flex-basis: auto; margin-inline-end: 16px; font-size: 17px; gap: 8px; }
-  .topbar-save:not(.is-error) > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 }
 
 @media (max-width: 800px) {

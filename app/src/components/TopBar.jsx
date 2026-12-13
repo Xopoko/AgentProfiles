@@ -1,5 +1,5 @@
 import React, { useRef } from 'react';
-import { CloudCheck, History, ListOrdered, Redo2, Settings2, Undo2, UsersRound } from 'lucide-react';
+import { Check, History, ListOrdered, Redo2, RotateCw, Settings2, Undo2, UsersRound } from 'lucide-react';
 import './TopBar.css';
 
 const VIEWS = [
@@ -7,6 +7,42 @@ const VIEWS = [
   { id: 'accounts', label: 'Аккаунты', Icon: UsersRound },
   { id: 'history', label: 'История', Icon: History },
 ];
+
+// What the window did with the settings file. Errors are announced where they
+// happen; this line is not a live region.
+const SAVE_STATES = {
+  saving: { label: 'Сохраняю…' },
+  saved: { label: 'Сохранено' },
+  unwritten: { label: 'Не записано', hint: 'Настройки ещё не записаны в файл' },
+  fixed: { label: 'Файл с ошибками', hint: 'Файл прочитан с исправлениями' },
+  readonly: { label: 'Только просмотр', hint: 'Файл настроек нельзя перезаписать' },
+  error: { label: 'Не сохранено', retry: true },
+  unapplied: { label: 'Не применено', retry: true },
+};
+
+function SaveState({ saveState, saveError, savedTo, onRetrySave }) {
+  const state = SAVE_STATES[saveState];
+  if (!state) return null;
+  const className = `topbar-save is-${saveState}`;
+  if (state.retry && onRetrySave) {
+    const reason = saveError || state.label;
+    return (
+      <button type="button" className={className} title={`${reason}\nНажмите, чтобы повторить`}
+        aria-label={`${state.label}: ${reason}. Повторить`} onClick={onRetrySave} data-testid="save-state">
+        <i aria-hidden="true" />
+        <span>{state.label}</span>
+        <RotateCw size={15} aria-hidden="true" />
+      </button>
+    );
+  }
+  const hint = saveState === 'saved' ? (savedTo ? `Записано в ${savedTo}` : state.label) : saveError || state.hint || state.label;
+  return (
+    <div className={className} title={hint} data-testid="save-state">
+      {saveState === 'saved' ? <Check size={18} strokeWidth={2} aria-hidden="true" /> : <i aria-hidden="true" />}
+      <span>{state.label}</span>
+    </div>
+  );
+}
 
 export function TopBar({
   view,
@@ -16,6 +52,8 @@ export function TopBar({
   runningCount,
   saveState,
   saveError,
+  savedTo,
+  onRetrySave,
   canUndo,
   canRedo,
   onUndo,
@@ -23,15 +61,6 @@ export function TopBar({
 }) {
   const active = view;
   const tabsRef = useRef(null);
-
-  const saveLabel =
-    saveState === 'saving'
-      ? 'Сохраняю…'
-      : saveState === 'error'
-        ? 'Не сохранено'
-        : saveState === 'saved'
-          ? 'Сохранено'
-          : 'Готово';
 
   const handleTabKey = (event, index) => {
     let next;
@@ -80,15 +109,7 @@ export function TopBar({
       </nav>
 
       <div className="topbar-controls">
-        <div
-          className={`topbar-save is-${saveState}`}
-          title={saveError || saveLabel}
-          role="status"
-          aria-live="polite"
-        >
-          {saveState === 'saved' ? <CloudCheck size={21} strokeWidth={1.8} aria-hidden="true" /> : <i aria-hidden="true" />}
-          <span>{saveLabel}</span>
-        </div>
+        <SaveState saveState={saveState} saveError={saveError} savedTo={savedTo} onRetrySave={onRetrySave} />
 
         <div className="topbar-history">
           <button

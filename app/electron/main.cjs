@@ -1,10 +1,11 @@
-const { app, BrowserWindow, dialog, ipcMain, Menu, session, nativeTheme } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Menu, session, nativeTheme, shell } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const freshBuild = require('./fresh-build.cjs');
+const { historyQuery, zoomStep, savedZoom } = require('./helpers.cjs');
 
 app.setName('Оркестрация');
 if (process.env.ORCHESTRATION_TEST_DATA) app.setPath('userData', process.env.ORCHESTRATION_TEST_DATA);
@@ -17,6 +18,9 @@ const devUrl = process.env.VITE_DEV_SERVER_URL || '';
 const uiFile = path.join(root, 'dist', 'index.html');
 const uiUrl = devUrl || pathToFileURL(uiFile).href;
 const STATUS_POLL_MS = 15000;
+// A status read that never settles would hold every later poll behind it.
+const STATUS_TIMEOUT_MS = 45_000;
+const AGENT_NAMES = { codex: 'Codex', 'claude-code': 'Claude Code', copilot: 'Copilot', antigravity: 'Antigravity' };
 
 // Keep in sync with --titlebar-bg and --titlebar-h in src/styles.css: window controls sit on the title bar.
 const CHROME = {
@@ -29,31 +33,36 @@ let core = null;
 let coreLoadError = null;
 let activeWrites = 0;
 let quitAfterWrites = false;
+let closePromptOpen = false;
+const updatingAgents = new Set();
 let statusTimer = null;
 let statusInFlight = null;
+let statusInFlightForced = false;
 let lastStatus = null;
 let lastStatusAt = 0;
 let schemeWatcher = null;
 let watchDebounce = null;
 let selfWriteUntil = 0;
 let savesInFlight = 0;
-let lastWrittenEtag = null;
+let windowEtag = null;
 
 const chrome = () => (nativeTheme.shouldUseDarkColors ? CHROME.dark : CHROME.light);
 const orchestrationHome = () => process.env.ORCHESTRATION_HOME || path.join(os.homedir(), '.orchestration');
+const schemeFilePath = () => path.join(orchestrationHome(), 'scheme.json');
+const windowStateFile = () => path.join(app.getPath('userData'), 'window.json');
 
 // Same etag as the core computes for scheme.json: sha1 of its text, 'none' when absent.
 function schemeFileEtag() {
   try {
-    const text = fs.readFileSync(path.join(orchestrationHome(), 'scheme.json'), 'utf8');
+    const text = fs.readFileSync(schemeFilePath(), 'utf8');
     return crypto.createHash('sha1').update(text, 'utf8').digest('hex');
   } catch (err) {
     return err?.code === 'ENOENT' ? 'none' : null;
   }
 }
 
-// Tell the window about a change of scheme.json unless it is our own last write.
-// While a save is running or just finished, wait and then compare the file with it,
+// Tell the window about a change of scheme.json unless the file is what the window
+// last loaded or saved. While a save is running or just finished, wait and then compare,
 // so an outside edit landing right after our write still reaches the window.
 function notifySchemeChange() {
   watchDebounce = null;
@@ -63,8 +72,55 @@ function notifySchemeChange() {
     watchDebounce = setTimeout(notifySchemeChange, wait + 50);
     return;
   }
-  if (lastWrittenEtag && schemeFileEtag() === lastWrittenEtag) return;
+  if (windowEtag && schemeFileEtag() === windowEtag) return;
   win.webContents.send('orch:scheme:changed');
+}
+
+function readWindowZoom() {
+  try {
+    return savedZoom(JSON.parse(fs.readFileSync(windowStateFile(), 'utf8')).zoom);
+  } catch {
+    return 1;
+  }
+}
+
+// Ctrl+=, Ctrl+−, Ctrl+0 and Ctrl+wheel scale the window; the size is kept between launches.
+function setZoom(factor) {
+  if (!win || win.isDestroyed() || !factor) return;
+  win.webContents.setZoomFactor(factor);
+  try {
+    fs.writeFileSync(windowStateFile(), JSON.stringify({ zoom: factor }) + '\n');
+  } catch {
+    // The size still applies until the window closes.
+  }
+}
+
+function stepZoom(direction) {
+  if (!win || win.isDestroyed()) return;
+  setZoom(zoomStep(win.webContents.getZoomFactor(), direction));
+}
+
+// The window has no visible menu, but its shortcuts still work: zoom everywhere and,
+// on macOS, the standard menus that copy, paste and undo in fields need.
+function applicationMenu() {
+  const item = (label, accelerator, click, visible = true) => ({ label, accelerator, click, visible });
+  const mac = process.platform === 'darwin';
+  return Menu.buildFromTemplate([
+    ...(mac ? [{ role: 'appMenu' }, { role: 'editMenu' }] : []),
+    {
+      label: 'Вид',
+      submenu: [
+        item('Обычный размер', 'CommandOrControl+0', () => setZoom(1)),
+        item('Обычный размер', 'CommandOrControl+num0', () => setZoom(1), false),
+        item('Крупнее', 'CommandOrControl+=', () => stepZoom(1)),
+        item('Крупнее', 'CommandOrControl+Plus', () => stepZoom(1), false),
+        item('Крупнее', 'CommandOrControl+numadd', () => stepZoom(1), false),
+        item('Мельче', 'CommandOrControl+-', () => stepZoom(-1)),
+        item('Мельче', 'CommandOrControl+numsub', () => stepZoom(-1), false),
+      ],
+    },
+    ...(mac ? [{ role: 'windowMenu' }] : []),
+  ]);
 }
 
 async function ensureCore() {
@@ -95,6 +151,10 @@ function isAllowedUrl(url) {
   return url === uiUrl || url.startsWith(uiUrl + '#') || url.startsWith(uiUrl + '?');
 }
 
+function quitIfPending() {
+  if (quitAfterWrites && activeWrites === 0 && updatingAgents.size === 0) app.quit();
+}
+
 function handle(channel, run, { isWrite = false } = {}) {
   ipcMain.handle('orch:' + channel, async (event, ...args) => {
     const frame = event.senderFrame;
@@ -105,9 +165,41 @@ function handle(channel, run, { isWrite = false } = {}) {
     try {
       return await run(...args);
     } finally {
-      if (isWrite && --activeWrites === 0 && quitAfterWrites) app.quit();
+      if (isWrite) {
+        activeWrites--;
+        quitIfPending();
+      }
     }
   });
+}
+
+// An agent update runs npm for minutes and quitting would cut it off: ask first.
+async function confirmCloseAfterUpdate() {
+  if (closePromptOpen || !win || win.isDestroyed()) return;
+  closePromptOpen = true;
+  const names = [...updatingAgents].map((id) => AGENT_NAMES[id] || id).join(', ');
+  let response = 1;
+  try {
+    ({ response } = await dialog.showMessageBox(win, {
+      type: 'question',
+      title: 'Оркестрация',
+      message: `${names} ${updatingAgents.size > 1 ? 'обновляются' : 'обновляется'}.`,
+      detail: 'Закрыть окно, когда обновление закончится?',
+      buttons: ['Закрыть после обновления', 'Не закрывать'],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true,
+    }));
+  } finally {
+    closePromptOpen = false;
+  }
+  if (response !== 0 || !win || win.isDestroyed()) {
+    quitAfterWrites = false;
+    return;
+  }
+  quitAfterWrites = true;
+  if (activeWrites === 0 && updatingAgents.size === 0) app.quit();
+  else win.minimize();
 }
 
 function attachSchemeWatcher() {
@@ -141,6 +233,14 @@ function stopSchemeWatcher() {
   }
 }
 
+function withTimeout(promise, ms, message) {
+  let timer;
+  const timeout = new Promise((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 async function fetchStatus({ bypassAppCache = false, clearCoreCache = false } = {}) {
   const mod = await ensureCore();
   if (typeof mod.status !== 'function') {
@@ -148,12 +248,17 @@ async function fetchStatus({ bypassAppCache = false, clearCoreCache = false } = 
   }
   const fresh = !bypassAppCache && lastStatus && Date.now() - lastStatusAt < STATUS_POLL_MS - 1000;
   if (fresh) return lastStatus;
-  if (statusInFlight) return statusInFlight;
+  if (statusInFlight) {
+    if (!clearCoreCache || statusInFlightForced) return statusInFlight;
+    // A forced refresh must not get probes a running poll took from the cache: wait for it, then ask again.
+    await statusInFlight.catch(() => {});
+    return fetchStatus({ bypassAppCache: true, clearCoreCache: true });
+  }
   if (clearCoreCache && typeof mod.clearStatusCache === 'function') {
     mod.clearStatusCache();
   }
-  statusInFlight = Promise.resolve()
-    .then(() => mod.status())
+  statusInFlightForced = clearCoreCache;
+  statusInFlight = withTimeout(Promise.resolve().then(() => mod.status()), STATUS_TIMEOUT_MS, 'Ядро не ответило за 45 секунд.')
     .then((result) => {
       lastStatus = result;
       lastStatusAt = Date.now();
@@ -164,6 +269,7 @@ async function fetchStatus({ bypassAppCache = false, clearCoreCache = false } = 
     })
     .finally(() => {
       statusInFlight = null;
+      statusInFlightForced = false;
     });
   return statusInFlight;
 }
@@ -171,9 +277,16 @@ async function fetchStatus({ bypassAppCache = false, clearCoreCache = false } = 
 function startStatusPolling() {
   stopStatusPolling();
   statusTimer = setInterval(() => {
-    if (!win || win.isDestroyed()) return;
+    if (!win || win.isDestroyed() || win.isMinimized() || !win.isVisible()) return;
     fetchStatus({ bypassAppCache: true, clearCoreCache: false }).catch(() => {});
   }, STATUS_POLL_MS);
+}
+
+// A minimized or hidden window polls nothing; coming back reads the state at once.
+function resumeStatusPolling() {
+  if (statusTimer || !win || win.isDestroyed()) return;
+  startStatusPolling();
+  fetchStatus({ bypassAppCache: true }).catch(() => {});
 }
 
 function stopStatusPolling() {
@@ -187,7 +300,9 @@ function registerIpc() {
   handle('scheme:load', async () => {
     const mod = await ensureCore();
     attachSchemeWatcher();
-    return await mod.loadScheme();
+    const loaded = await mod.loadScheme();
+    windowEtag = loaded?.etag || null;
+    return { ...loaded, path: schemeFilePath() };
   });
 
   handle(
@@ -202,8 +317,9 @@ function registerIpc() {
         const result = await mod.saveScheme(scheme, typeof etag === 'string' ? etag : 'none', undefined, {
           force: opts?.force === true,
         });
+        // A conflict hands the window the file's version, so it holds that etag too.
+        if (result?.etag && (result.status === 200 || result.status === 409)) windowEtag = result.etag;
         if (result && result.status === 200) {
-          lastWrittenEtag = result.etag;
           selfWriteUntil = Date.now() + 1000;
           attachSchemeWatcher();
         }
@@ -214,6 +330,17 @@ function registerIpc() {
     },
     { isWrite: true }
   );
+
+  // Shows scheme.json in the file manager, or its folder when the file is not there yet.
+  handle('scheme:reveal', async () => {
+    const file = schemeFilePath();
+    if (fs.existsSync(file)) {
+      shell.showItemInFolder(file);
+      return true;
+    }
+    const dir = orchestrationHome();
+    return fs.existsSync(dir) && (await shell.openPath(dir)) === '';
+  });
 
   handle('catalog', async (opts) => {
     const mod = await ensureCore();
@@ -229,17 +356,19 @@ function registerIpc() {
     return await mod.checkUpdates();
   });
 
-  handle(
-    'agent:update',
-    async (agentId) => {
-      const mod = await ensureCore();
-      if (typeof agentId !== 'string' || typeof mod.updateAgent !== 'function') {
-        return { ok: false, error: 'Неизвестный агент.' };
-      }
+  handle('agent:update', async (agentId) => {
+    const mod = await ensureCore();
+    if (typeof agentId !== 'string' || typeof mod.updateAgent !== 'function') {
+      return { ok: false, error: 'Неизвестный агент.' };
+    }
+    updatingAgents.add(agentId);
+    try {
       return await mod.updateAgent(agentId);
-    },
-    { isWrite: true }
-  );
+    } finally {
+      updatingAgents.delete(agentId);
+      quitIfPending();
+    }
+  });
 
   handle('status', async (opts) => {
     const force = Boolean(opts && opts.force);
@@ -253,11 +382,11 @@ function registerIpc() {
     return await mod.previewRoutes(scheme, { status: lastStatus });
   });
 
-  handle('history', async (days) => {
+  handle('history', async (request) => {
     const mod = await ensureCore();
-    const parsed = Number.isFinite(Number(days)) ? Math.max(1, Math.min(365, Math.round(Number(days)))) : 7;
-    if (typeof mod.history !== 'function') return { days: parsed, byDay: [], byModel: [], byProject: [], events: [] };
-    return await mod.history({ days: parsed });
+    const query = historyQuery(request);
+    if (typeof mod.history !== 'function') return { days: query.days, byDay: [], byModel: [], byProject: [], events: [] };
+    return await mod.history(query);
   });
 }
 
@@ -280,6 +409,7 @@ function createWindow() {
       sandbox: true,
       webSecurity: true,
       spellcheck: false,
+      zoomFactor: readWindowZoom(),
     },
   });
 
@@ -288,16 +418,30 @@ function createWindow() {
     if (!isAllowedUrl(url)) event.preventDefault();
   });
   win.webContents.on('will-attach-webview', (event) => event.preventDefault());
+  win.webContents.on('zoom-changed', (_event, direction) => stepZoom(direction === 'in' ? 1 : -1));
+  // The page kept itself open (a save to finish or a question to the user):
+  // a close that waited for writes must not fire later on its own.
+  win.webContents.on('will-prevent-unload', () => {
+    quitAfterWrites = false;
+  });
 
   win.once('ready-to-show', () => {
     if (process.env.ORCHESTRATION_HEADLESS === '1') win.showInactive();
     else win.show();
-    startStatusPolling();
+    resumeStatusPolling();
     attachSchemeWatcher();
   });
 
+  win.on('minimize', stopStatusPolling);
+  win.on('hide', stopStatusPolling);
+  win.on('restore', resumeStatusPolling);
+  win.on('show', resumeStatusPolling);
+
   win.on('close', (event) => {
-    if (activeWrites > 0) {
+    if (updatingAgents.size > 0) {
+      event.preventDefault();
+      confirmCloseAfterUpdate();
+    } else if (activeWrites > 0) {
       event.preventDefault();
       quitAfterWrites = true;
     }
@@ -354,7 +498,7 @@ app.on('second-instance', () => {
 app.whenReady().then(() => {
   if (!single) return;
   session.defaultSession.setPermissionRequestHandler((_contents, _permission, callback) => callback(false));
-  Menu.setApplicationMenu(null);
+  Menu.setApplicationMenu(applicationMenu());
   registerIpc();
   createWindow();
 });
