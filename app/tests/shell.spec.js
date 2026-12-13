@@ -271,3 +271,35 @@ test('history refresh reads capped batches and polls only through the last runni
     expect(joinHistory({ days: 30, recentRuns: cached }, poll).recentRuns).toEqual(rows);
   }
 });
+
+for (const background of [false, true]) {
+  test(`${background ? 'background' : 'manual'} refresh follows a run shifted between batches`, async () => {
+    const rows = Array.from({ length: 650 }, (_, i) => ({ id: i, status: 'completed' }));
+    const previous = rows.slice(0, 600);
+    previous[599] = { id: 599, status: 'running' };
+    rows[599].summary = 'Done';
+    let inserted = false;
+    const api = { history: async ({ offset, limit }) => {
+      if (offset && !inserted) {
+        rows.unshift({ id: 'new', status: 'running' });
+        inserted = true;
+      }
+      return { total: rows.length, recentRuns: rows.slice(offset, offset + limit) };
+    } };
+    const fresh = await readHistoryRange(api, 7, previous, background);
+    expect(fresh.recentRuns.at(-1)).toEqual(rows[600]);
+    expect(fresh.total).toBe(651);
+    expect(fresh.recentRuns).toEqual(rows.slice(0, 601));
+  });
+}
+
+test('history refresh stops retrying when pages keep overlapping at the same total', async () => {
+  const rows = Array.from({ length: 600 }, (_, id) => ({ id }));
+  let calls = 0;
+  const api = { history: async ({ offset, limit }) => {
+    if (++calls > 6) throw new Error('Too many requests');
+    const start = offset ? offset - 1 : 0;
+    return { total: rows.length, recentRuns: rows.slice(start, start + limit) };
+  } };
+  await expect(readHistoryRange(api, 7, rows, false)).rejects.toThrow('История меняется');
+});

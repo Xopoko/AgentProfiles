@@ -19,13 +19,24 @@ export async function readHistoryRange(api, days, previous, background) {
   let runs = [];
   let first;
   let limit = Math.min(500, target);
+  let offset = 0;
+  let restarts = 0;
   do {
-    const offset = runs.length;
     const raw = await api.history(!offset && limit === HISTORY_PAGE ? days : { days, offset, limit });
     if (!offset) first = normalizeHistory(raw, days);
     const page = Array.isArray(raw?.recentRuns) ? raw.recentRuns : [];
-    runs = appendRuns(runs, page);
-    if (runs.length === offset || page.length < limit || runs.length >= first.total) break;
+    const next = appendRuns(runs, page);
+    // A shifted page can miss both new arrivals and the old end of the range.
+    if (offset && (raw?.total !== first.total || next.length < runs.length + page.length)) {
+      if (++restarts > 2) throw new Error('История меняется слишком быстро. Обновите её ещё раз.');
+      offset = 0;
+      runs = [];
+      limit = Math.min(500, target);
+      continue;
+    }
+    runs = next;
+    offset += page.length;
+    if (!runs.length || page.length < limit || offset >= first.total) break;
     if (previous.length <= HISTORY_PAGE) break;
     // The overlap must reach at least the last run we need to refresh.
     const overlap = previous.findIndex((run) => run.id === runs.at(-1).id);
