@@ -16,7 +16,7 @@ import {
   runCopilot,
 } from '../runners/index.mjs';
 import { evaluateCodexLimits } from '../runners/codex.mjs';
-import { runStreamingProcess } from '../runners/common.mjs';
+import { LaunchFailed, parseResetTime, prepareSpawnCommand, runStreamingProcess } from '../runners/common.mjs';
 
 function makeFakeChild({ stdoutLines = [], stderr = '', exitCode = 0, delayMs = 5, onStdin }) {
   const child = new EventEmitter();
@@ -59,6 +59,54 @@ function makeFakeChild({ stdoutLines = [], stderr = '', exitCode = 0, delayMs = 
   setTimeout(emitAll, delayMs);
   return child;
 }
+
+it('unwraps npm launchers without passing prompts through cmd.exe', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-shims-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const bin = path.join(dir, 'cli.cmd');
+  const args = ['-p', 'one\n"two & three %PATH%'];
+  const ctx = { platform: 'win32', nodePath: process.execPath };
+  for (const name of ['cli.exe', 'cli.cjs']) {
+    const target = path.join(dir, name);
+    await fs.writeFile(target, '');
+    const native = name.endsWith('.exe');
+    await fs.writeFile(bin, (native ? '' : '"%_prog%" ') + '"%dp0%\\' + name + '"   %*');
+    assert.deepEqual(await prepareSpawnCommand(ctx, bin, args),
+      native ? { command: target, args } : { command: process.execPath, args: [target, ...args] });
+  }
+  await fs.writeFile(bin, '@echo %*');
+  await assert.rejects(prepareSpawnCommand(ctx, bin, args), LaunchFailed);
+});
+
+it('stops the Windows tree before killing the parent and closes inherited pipes', async () => {
+  const controller = new AbortController();
+  const calls = [];
+  const child = Object.assign(new EventEmitter(), {
+    pid: 123, stdout: new PassThrough(), stderr: new PassThrough(), kill: () => calls.push('kill'),
+  });
+  const result = runStreamingProcess({
+    platform: 'win32', env: {}, spawn: () => child,
+    runCommand: async (cmd, args, opts) => {
+      await new Promise(setImmediate);
+      calls.push([path.basename(cmd), args, opts.windowsHide]);
+    },
+  }, { bin: 'x.exe', args: [] }, { signal: controller.signal });
+  await new Promise(setImmediate);
+  controller.abort();
+  await result;
+  assert.deepEqual(calls, [['taskkill.exe', ['/PID', '123', '/T', '/F'], true], 'kill']);
+  assert.ok(child.stdout.destroyed && child.stderr.destroyed);
+});
+
+it('parses compound reset intervals, short retry windows and zoned clocks', () => {
+  const now = Date.parse('2026-01-03T15:00:00Z');
+  for (const [text, seconds] of [
+    ['try again in 3 days', 259200], ['resets in 2 days 4 hours', 187200],
+    ['retry after 1w 1d 2h', 698400], ['Retry-After: 20', 20],
+    ['resets 5pm (Europe/Moscow)', 82800], ['resets at 17:00 (UTC)', 7200],
+  ]) assert.equal(parseResetTime(text, now), now + seconds * 1000, text);
+  assert.equal(parseResetTime('retry in 2 unknown', now), undefined);
+});
 
 it('preserves UTF-8 characters split across CLI output chunks', async () => {
   const child = new EventEmitter();
@@ -585,6 +633,31 @@ describe('runner results and agent turns', () => {
     },
   });
 
+  it('checks error fields for limits without matching metadata, paths or stack traces', async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-errors-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const ctx = fakeCtx(dir, 'win32', { CODEX_SUBAGENTS_COPILOT_BIN: 'copilot.exe' }, [], []);
+    ctx.runCommand = async (cmd, [name]) => cmd === 'where.exe'
+      ? { stdout: name + '.exe', exitCode: 0 } : { exitCode: 1 };
+    const opts = { cwd: dir, prompt: 'Go', model: 'test', source: { vendor: 'github' } };
+    for (const [run, event] of [
+      [runClaudeCode, { type: 'result', is_error: true, result: 'failed', duration_ms: 429,
+        permission_denials: ['src/rate_limit.test.ts'] }],
+      [runCopilot, { type: 'result', exitCode: 1, usage: { codeChanges: { filesModified: ['quota.ts'] } } }],
+      [runAntigravity, { event: 'error', message: 'Max retries exhausted' }],
+    ]) {
+      ctx.spawn = () => makeFakeChild({ stdoutLines: [event], stderr: 'cli.js:429:17' });
+      const result = await run(ctx, opts);
+      assert.equal(result.exhausted, false);
+      assert.match(result.error, /cli.js:429/);
+    }
+    ctx.spawn = () => makeFakeChild({ stdoutLines: [{ type: 'error', error: { status: 429, message: 'retry after 20s' } }] });
+    const limit = await runClaudeCode(ctx, opts);
+    assert.equal(limit.exhausted, true);
+    assert.equal(limit.resetAt, ctx.now() + 20_000);
+    assert.match(limit.error, /retry after/);
+  });
+
   it('keeps a finished Claude turn after a limit error and uses the checked gateway address', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-claude-limit-'));
     try {
@@ -661,6 +734,78 @@ describe('runner results and agent turns', () => {
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it('refreshes only Updated and still migrates if usage.json is locked', async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-heartbeat-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const rename = fs.rename;
+    t.mock.method(fs, 'rename', async (from, to) => {
+      if (path.basename(to) === 'usage.json') throw Object.assign(new Error('busy usage file'), { code: 'EPERM' });
+      return rename(from, to);
+    });
+    let now = Date.parse('2026-01-03T15:00:00Z');
+    const gate = Promise.withResolvers();
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const manager = new AgentManager({
+      home: dir, env: { USERPROFILE: dir }, defaultCwd: dir, now: () => now,
+      scheme: {
+        version: 2,
+        sources: [{ id: 'anthropic', kind: 'subscription', vendor: 'anthropic', name: 'Claude' }],
+        subagents: { enabled: true, levels: [{ id: 'l1', executors: [
+          { id: 'one', agent: 'claude-code', source: 'anthropic', model: 'sonnet' },
+          { id: 'two', agent: 'claude-code', source: 'anthropic', model: 'opus' },
+        ] }] },
+      },
+      customRunner: async ({ executor }) => executor === 'one' ? gate.promise : { isComplete: true, answer: 'OK' },
+    });
+    const { id } = await manager.start({ task: 'A' });
+    const agent = manager.agents.get(id);
+    const before = await fs.readFile(agent.reportPath, 'utf8');
+    now += 60_000;
+    t.mock.timers.tick(60_000);
+    await agent.reportWrite;
+    assert.equal(await fs.readFile(agent.reportPath, 'utf8'),
+      before.replace(/^- Updated: .+$/m, '- Updated: ' + new Date(now).toISOString()));
+    gate.resolve({ exhausted: true });
+    const { agents: [done] } = await manager.wait({ ids: [id], timeout_sec: 3 });
+    assert.equal(done.status, 'completed');
+    assert.match(await fs.readFile(done.report, 'utf8'), /"markError":"busy usage file"/);
+  });
+
+  it('skips missing CLIs, retries earlier cards on follow-up and marks estimated model limits', async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-retry-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const opts = { home: dir, env: { USERPROFILE: dir }, userEnv: {}, defaultCwd: dir, now: () => 1_800_000_000_000 };
+    const calls = [];
+    const manager = new AgentManager({
+      ...opts,
+      scheme: {
+        version: 2,
+        sources: [{ id: 'anthropic', kind: 'subscription', vendor: 'anthropic', name: 'Claude' }],
+        subagents: { enabled: true, levels: [{ id: 'l1', executors: [
+          { id: 'first', agent: 'claude-code', source: 'anthropic', model: 'sonnet' },
+          { id: 'second', agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-5[1m]' },
+        ] }] },
+      },
+      customRunner: async ({ executor }) => {
+        calls.push(executor);
+        if (calls.length === 1) throw new LaunchFailed('Claude Code CLI (claude) not found.');
+        if (calls.length === 3) return { exhausted: true, error: 'rate limit exceeded' };
+        return { isComplete: true, answer: 'OK' };
+      },
+    });
+    const { id } = await manager.start({ task: 'A' });
+    const wait = async () => (await manager.wait({ ids: [id], timeout_sec: 2 })).agents[0];
+    const first = await wait();
+    assert.match(await fs.readFile(first.report, 'utf8'), /"kind":"skipped".*?"reason":"agent-missing"/);
+    await manager.message({ id, message: 'B' });
+    const second = await wait();
+    assert.equal(second.status, 'completed');
+    assert.deepEqual(calls, ['first', 'second', 'second', 'first']);
+    assert.deepEqual((await readUsage(opts)).models, {
+      'claude-opus-5-5': { estimated: true, exhaustedUntil: opts.now() + 1_800_000 },
+    });
   });
 
   it('runs messages queued before a failed turn first and reports only the latest answer', async () => {

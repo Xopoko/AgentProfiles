@@ -13,7 +13,7 @@ import {
 import { loadScheme, updateUsage } from '../core/scheme.mjs';
 import { liftStaleCodexMarks, refreshReserveSnapshot } from '../core/status.mjs';
 import { antigravityQuotaGroup, readReserveSnapshot, sourceReserve } from '../core/reserve.mjs';
-import { probeAntigravityExhaustion, runAntigravity } from './antigravity.mjs';
+import { antigravityLimit, runAntigravity } from './antigravity.mjs';
 import { runClaudeCode } from './claude-code.mjs';
 import { checkCodexPreRun, runCodex } from './codex.mjs';
 import {
@@ -91,44 +91,27 @@ function exhaustionReason(route) {
  * NEVER consumes any reset credit.
  */
 export async function markSourceExhausted(ctx, route, untilMs) {
-  const safeUntil =
-    typeof untilMs === 'number' && Number.isFinite(untilMs) && untilMs > ctx.now() && untilMs <= 8.64e15
-      ? Math.round(untilMs)
-      : ctx.now() + EXHAUSTION_FALLBACK_MS;
+  const now = ctx.now();
+  const estimated = !(Number.isFinite(untilMs) && untilMs > now && untilMs <= 8.64e15);
+  const safeUntil = estimated ? now + EXHAUSTION_FALLBACK_MS : Math.round(untilMs);
 
   await updateUsage((u) => {
+    let marks = u.sources;
+    let key = route.source;
     if (route.agent === 'antigravity' && route.sourceConfig?.vendor === 'google') {
-      const key = `antigravity:${antigravityQuotaGroup(route.model)}`;
-      const previous = u.models[key];
-      const previousUntil = typeof previous === 'number' ? previous : previous?.exhaustedUntil;
-      u.models[key] = { exhaustedUntil: Math.max(previousUntil || 0, safeUntil) };
-      return u;
+      marks = u.models;
+      key = 'antigravity:' + antigravityQuotaGroup(route.model);
+    } else if (route.agent === 'claude-code' && route.sourceConfig?.vendor === 'anthropic' && route.model) {
+      marks = u.models;
+      key = resolveModelAlias(route.model.toLowerCase().replace(/\[[^\]]*\]$/, '')).toLowerCase();
     }
-
-    if (route.agent === 'claude-code' && route.sourceConfig?.vendor === 'anthropic' && route.model) {
-      const key = resolveModelAlias(route.model).toLowerCase();
-      const prevModel = u.models[key] && typeof u.models[key] === 'object' ? u.models[key] : {};
-      const prevModelUntil =
-        typeof prevModel.exhaustedUntil === 'number'
-          ? prevModel.exhaustedUntil
-          : typeof u.models[key] === 'number'
-            ? u.models[key]
-            : 0;
-      u.models[key] = {
-        ...prevModel,
-        exhaustedUntil: Math.max(prevModelUntil, safeUntil),
-      };
-      return u;
-    }
-
-    const srcId = route.source;
-    const prev = u.sources[srcId] && typeof u.sources[srcId] === 'object' ? u.sources[srcId] : {};
-    const prevUntil = typeof prev.exhaustedUntil === 'number' ? prev.exhaustedUntil : 0;
-    u.sources[srcId] = {
-      ...prev,
-      exhaustedUntil: Math.max(prevUntil, safeUntil),
-    };
-
+    const previous = marks[key];
+    const until = typeof previous === 'number' ? previous : previous?.exhaustedUntil;
+    if (until > safeUntil || (until === safeUntil && estimated)) return u;
+    const mark = { ...previous, exhaustedUntil: safeUntil };
+    if (estimated) mark.estimated = true;
+    else delete mark.estimated;
+    marks[key] = mark;
     return u;
   }, ctx);
 
@@ -159,8 +142,8 @@ async function checkPreRunExhaustion(ctx, route, scheme, opts) {
     return await checkCodexPreRun(ctx, route.sourceConfig);
   }
   if (route.agent === 'antigravity') {
-    const until = await probeAntigravityExhaustion(ctx, undefined, route.model);
-    return until ? { exhausted: true, exhaustedUntil: until, reason: 'model-exhausted' } : { exhausted: false };
+    const limit = await antigravityLimit(ctx, undefined, route.model);
+    return limit ? { exhausted: true, exhaustedUntil: limit.estimated ? undefined : limit.until, reason: 'model-exhausted' } : { exhausted: false };
   }
   return { exhausted: false };
 }
@@ -378,7 +361,6 @@ export class AgentManager {
         : null,
       routingSelection: route.selectionPlan?.metadata,
       routingEvents: assignmentEvents(route, startedAt),
-      triedExecutors: new Set([route.executor]),
       queue: [],
       abortController: null,
       turnPromise: null,
@@ -404,9 +386,9 @@ export class AgentManager {
     };
   }
 
-  async _writeReport(agent) {
+  async _writeReport(agent, heartbeat = false) {
     agent.updatedAt = new Date(this.ctx.now()).toISOString();
-    const record = {
+    const record = heartbeat ? { ...agent.lastReport, updatedAt: agent.updatedAt } : {
       id: agent.id,
       orchestrator: this.orchestrator,
       name: agent.name,
@@ -434,6 +416,7 @@ export class AgentManager {
       error: agent.error,
       answer: agent.lastAnswer,
     };
+    agent.lastReport = record;
     // Progress and final status may be reported while an earlier write is pending.
     const write = (agent.reportWrite ?? Promise.resolve())
       .catch(() => {})
@@ -443,6 +426,10 @@ export class AgentManager {
   }
 
   async _startTurn(agent, message, followUp) {
+    const heartbeat = setInterval(() => {
+      if (agent.status === 'running') void this._writeReport(agent, true).catch(() => {});
+    }, 60_000);
+    heartbeat.unref?.();
     const ready = this._writeReport(agent);
     agent.turnPromise = ready
       .then(() => this._runLoop(agent, message, followUp))
@@ -453,6 +440,7 @@ export class AgentManager {
         return this._writeReport(agent).catch(() => {});
       })
       .finally(() => {
+        clearInterval(heartbeat);
         agent.turnPromise = null;
         this._notifyWaiters();
       });
@@ -510,6 +498,8 @@ export class AgentManager {
   }
 
   async _runTurnWithMigration(agent, message, isFollowUp) {
+    agent.onFollowUp = isFollowUp;
+    agent.triedExecutors = new Set([agent.route.executor]);
     let promptForTurn = message;
     let turnIsFollowUp = isFollowUp;
     // The earlier answer is context for a migration; the result is this turn's own answer.
@@ -613,6 +603,7 @@ export class AgentManager {
             message,
             prevAgentBeforeMove,
             exhaustionReason(agent.route),
+            result.error,
           );
           if (!migrated.ok) return migrated;
           promptForTurn = migrated.prompt;
@@ -641,6 +632,16 @@ export class AgentManager {
           return { ok: false, cutOff: true };
         }
         const msg = err instanceof Error ? err.message : String(err);
+        if (err instanceof LaunchFailed && /\bCLI(?: \([^)]+\))? not found\b/i.test(msg)) {
+          const migrated = await this._handleExhaustion(
+            agent, undefined, previousAnswer, message, previousAgent, 'agent-missing', msg,
+          );
+          if (!migrated.ok) return migrated;
+          promptForTurn = migrated.prompt;
+          turnIsFollowUp = false;
+          previousAgent = agent.route.agent;
+          continue;
+        }
         return {
           ok: false,
           cutOff: false,
@@ -654,42 +655,58 @@ export class AgentManager {
     }
   }
 
-  async _handleExhaustion(agent, resetAt, previousAnswer, message, previousAgent, reason = 'source-exhausted') {
+  async _handleExhaustion(agent, resetAt, previousAnswer, message, previousAgent, reason = 'source-exhausted', error) {
     const failedExecutor = agent.route.executor;
     const failedSource = agent.route.source;
-    const until = reason === 'source-exhausted' || reason === 'model-exhausted'
-      ? await markSourceExhausted(this.ctx, agent.route, resetAt)
-      : resetAt;
+    let until = resetAt;
+    let markError;
+    if (reason === 'source-exhausted' || reason === 'model-exhausted') {
+      try {
+        until = await markSourceExhausted(this.ctx, agent.route, resetAt);
+      } catch (err) {
+        markError = String(err.message ?? err).slice(0, 240);
+        if (!(until > this.ctx.now())) until = this.ctx.now() + EXHAUSTION_FALLBACK_MS;
+      }
+    }
     const at = new Date(this.ctx.now()).toISOString();
     const previous = agent.route;
-    const next = await routeNext(
+    const attempt = {
+      ...routeEvent('skipped', at, previous, reason, until),
+      ...(error ? { error: String(error).slice(0, 400) } : {}),
+      ...(markError ? { markError } : {}),
+      ...(until && !resetAt ? { estimated: true } : {}),
+    };
+    const findNext = (currentExecutorId) => routeNext(
       agent.routingTask,
       {
-        currentExecutorId: failedExecutor,
+        currentExecutorId,
         triedExecutorIds: agent.triedExecutors,
         substituted: agent.route.substituted,
         selectionPlan: agent.route.selectionPlan,
       },
       { ...this._routeOpts(agent.schemeSnapshot), signal: agent.abortController?.signal },
     );
+    let next = await findNext(failedExecutor);
+    // A follow-up may start on a later card after a previous migration.
+    if (!next.ok && agent.onFollowUp && !agent.stoppedByUser) next = await findNext();
 
     if (!next.ok) {
       agent.routingEvents.push(
-        routeEvent('skipped', at, previous, reason, until),
+        attempt,
         ...(next.routingSkipped ?? []).map((item) => routeEvent('skipped', at, item)),
         routeEvent('failed', at, previous, next.reason),
       );
       return {
         ok: false,
         cutOff: false,
-        error: next.error || `Source ${failedSource} exhausted and no fallback executors remain.`,
+        error: error || next.error || `Source ${failedSource} exhausted and no fallback executors remain.`,
       };
     }
 
     agent.triedExecutors.add(next.executor);
     const hadSessionOrWork = Boolean(agent.threadId || previousAnswer);
     agent.routingEvents.push(
-      routeEvent('fallback', at, previous, reason, until),
+      { ...attempt, kind: reason === 'agent-missing' ? 'skipped' : 'fallback' },
       ...assignmentEvents({ ...next, substituted: false }, new Date(this.ctx.now()).toISOString()),
     );
     agent.routingEvents = agent.routingEvents.slice(-8);
@@ -961,6 +978,18 @@ export class AgentManager {
   async stopAll() {
     const running = [...this.agents.values()].filter((a) => a.status === 'running');
     await Promise.all(running.map((a) => this.stop(a.id).catch(() => {})));
+    // Signal-driven MCP shutdown exits the process as soon as stopAll resolves.
+    if (!this.opts.customRunner) {
+      const turns = [...this.agents.values()].map((a) => a.turnPromise).filter(Boolean);
+      if (turns.length) {
+        let timer;
+        await Promise.race([
+          Promise.allSettled(turns),
+          new Promise((resolve) => { timer = setTimeout(resolve, 2500); }),
+        ]);
+        clearTimeout(timer);
+      }
+    }
   }
 
   /**

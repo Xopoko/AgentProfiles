@@ -17,6 +17,7 @@ import {
   normalizeProfile,
   parseResetTime,
   prepareSpawnCommand,
+  stopChild,
   profileFromDirectory,
   runStreamingProcess,
   wrapPrompt,
@@ -182,16 +183,14 @@ export async function probeCodexRateLimits(ctx, codexBin, source) {
     let settled = false;
     let buf = '';
 
-    const finish = (val) => {
+    const finish = async (val) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       try {
         child.stdin?.end?.();
       } catch {}
-      try {
-        child.kill?.();
-      } catch {}
+      await stopChild(ctx, child);
       resolve(val);
     };
 
@@ -278,7 +277,7 @@ export function evaluateCodexLimits(limits, now = Date.now()) {
       : !isSpent && timed.length > 0
         ? Math.min(...timed.map((w) => w.until))
         : now + EXHAUSTION_FALLBACK_MS;
-  return { isSpent, exhaustedUntil };
+  return { isSpent, exhaustedUntil, ...(!full.length && (isSpent || !timed.length) ? { estimated: true } : {}) };
 }
 
 /**
@@ -290,8 +289,8 @@ export async function checkCodexPreRun(ctx, source) {
   if (!codexBin) return { exhausted: false };
   const limits = await probeCodexRateLimits(ctx, codexBin, source);
   if (!limits) return { exhausted: false };
-  const { isSpent, exhaustedUntil } = evaluateCodexLimits(limits, ctx.now());
-  return isSpent ? { exhausted: true, exhaustedUntil } : { exhausted: false };
+  const { isSpent, exhaustedUntil, estimated } = evaluateCodexLimits(limits, ctx.now());
+  return isSpent ? { exhausted: true, exhaustedUntil: estimated ? undefined : exhaustedUntil } : { exhausted: false };
 }
 
 /**
@@ -389,10 +388,10 @@ export async function runCodex(ctx, opts) {
         if (watchController.signal.aborted) return;
         const limits = await probeCodexRateLimits(ctx, codexBin, opts.source);
         if (limits && !watchController.signal.aborted) {
-          const { isSpent, exhaustedUntil } = evaluateCodexLimits(limits, ctx.now());
+          const { isSpent, exhaustedUntil, estimated } = evaluateCodexLimits(limits, ctx.now());
           if (isSpent) {
             spentByWatch = true;
-            watchResetAt = exhaustedUntil;
+            watchResetAt = estimated ? undefined : exhaustedUntil;
             watchController.abort();
             return;
           }
@@ -477,16 +476,13 @@ export async function runCodex(ctx, opts) {
     let resetAt = watchResetAt;
     if (exhausted && !resetAt) {
       const limits = await probeCodexRateLimits(ctx, codexBin, opts.source);
-      if (limits) {
-        resetAt = evaluateCodexLimits(limits, ctx.now()).exhaustedUntil;
-      } else {
-        const text = [run.quotaError, ...run.errors, run.stderrTail].filter(Boolean).join('\n');
-        resetAt = parseResetTime(text, ctx.now()) ?? ctx.now() + EXHAUSTION_FALLBACK_MS;
-      }
+      const limit = limits && evaluateCodexLimits(limits, ctx.now());
+      const text = [run.quotaError, ...run.errors, run.stderrTail].filter(Boolean).join('\n');
+      resetAt = limit && !limit.estimated ? limit.exhaustedUntil : parseResetTime(text, ctx.now());
     }
 
     const error =
-      !run.isComplete && !exhausted && !abortedByUser
+      !run.isComplete && !abortedByUser
         ? [...run.errors, run.stderrTail.trim()].filter(Boolean).join('\n') ||
           `codex exited with code ${run.exitCode}`
         : undefined;

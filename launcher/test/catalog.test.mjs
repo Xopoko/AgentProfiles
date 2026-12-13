@@ -79,11 +79,12 @@ describe('catalog and humanModelName', () => {
           return out ? { stdout: out, stderr: '', exitCode: 0 } : { stdout: '', stderr: 'not found', exitCode: 1 };
         }
         if (args[0] === '--version') {
-          if (cmd.includes('codex')) return { stdout: 'codex-cli 0.174.0\n', stderr: '', exitCode: 0 };
-          if (cmd.includes('claude')) return { stdout: '2.1.314 (Claude Code)\n', stderr: '', exitCode: 0 };
-          if (cmd.includes('copilot')) return { stdout: 'GitHub Copilot CLI 1.0.124.\nRun update.\n', stderr: '', exitCode: 0 };
-          if (cmd.includes('opencode')) return { stdout: 'opencode v2.5.1\n', stderr: '', exitCode: 0 };
-          if (cmd.includes('agy')) return { stdout: '1.5.29\n', stderr: '', exitCode: 0 };
+          const binary = path.win32.basename(cmd);
+          if (binary.includes('codex')) return { stdout: 'codex-cli 0.174.0\n', stderr: '', exitCode: 0 };
+          if (binary.includes('claude')) return { stdout: '2.1.314 (Claude Code)\n', stderr: '', exitCode: 0 };
+          if (binary.includes('copilot')) return { stdout: 'GitHub Copilot CLI 1.0.124.\nRun update.\n', stderr: '', exitCode: 0 };
+          if (binary.includes('opencode')) return { stdout: 'opencode v2.5.1\n', stderr: '', exitCode: 0 };
+          if (binary.includes('agy')) return { stdout: '1.5.29\n', stderr: '', exitCode: 0 };
         }
         if (cmd === agyExe && args[0] === 'models') {
           return {

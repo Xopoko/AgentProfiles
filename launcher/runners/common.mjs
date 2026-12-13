@@ -55,6 +55,34 @@ export const CLAUDE_CHILD_HIDDEN_ENV = Object.freeze({
   CODEX_SUBAGENTS: 'off',
 });
 
+const limitPatterns = [
+  /\b(?:resource_exhausted|rate_limit_error|usage_limit_reached|usageLimitReached|too many requests)\b/i,
+  /\b(?:http(?:\/[\d.]+)?|status(?: code)?|api error)[:\s]+429\b/i,
+  /\b(?:hit your (?:usage )?limit|out of extra usage|out of premium requests)\b/i,
+  /\b(?:rate[ _-]?limit|usage[ _-]?limit|quota|premium requests?)(?: has been| is)?[ _-]+(?:exceeded|reached|exhausted|limit)\b/i,
+  /\b(?:exceeded|reached|exhausted|hit) (?:your |the )?(?:current )?(?:quota|usage limit|rate limit|premium requests?)\b/i,
+];
+
+export function isLimitError(text) {
+  return typeof text === 'string' && limitPatterns.some((pattern) => pattern.test(text));
+}
+
+export function recordError(run, event, fallback) {
+  const fields = [event, event.error, event.data, event.data?.error].filter(Boolean);
+  const codes = fields.flatMap((f) => [f.status, f.statusCode, f.code, f.type, f.errorType]);
+  const messages = [event.result, event.data?.message, event.data?.error?.message, event.error?.message, event.error,
+    event.message, ...(Array.isArray(event.errors) ? event.errors : [])]
+    .filter((v) => typeof v === 'string' && v.trim());
+  const message = messages.join('\n') || String(fallback);
+  run.errors.push(message);
+  if (isLimitError(message) || codes.some((v) => /^(429|rate_limit|quota_exceeded)$/i.test(v) || isLimitError(v))) {
+    const times = fields.flatMap((f) => [
+      f.resets_at ?? f.resetsAt ?? f.reset_at ?? f.resetAt, f.retry_after ?? f.retryAfter,
+    ]).filter((value) => typeof value === 'string' || typeof value === 'number').map((v) => 'reset: ' + v);
+    run.quotaError = [run.quotaError, message, ...times].filter(Boolean).join('\n');
+  }
+}
+
 export class LaunchFailed extends Error {
   constructor(message) {
     super(message);
@@ -145,6 +173,32 @@ export function continuationPrompt({ originalTask, previousAnswer, message, prev
   ].join('\n\n');
 }
 
+function nextClockTime(match, now) {
+  const [, hour, minutes, period, timeZone] = match;
+  if (+hour > 23 || (period && (+hour < 1 || +hour > 12))) return undefined;
+  const h = period ? +hour % 12 + (/pm/i.test(period) ? 12 : 0) : +hour;
+  let format;
+  try {
+    format = new Intl.DateTimeFormat('en-GB', {
+      timeZone, year: 'numeric', month: 'numeric', day: 'numeric',
+      hour: 'numeric', minute: 'numeric', second: 'numeric', hourCycle: 'h23',
+    });
+  } catch {
+    return undefined;
+  }
+  const wallTime = (ms) => {
+    const p = Object.fromEntries(format.formatToParts(ms).map(({ type, value }) => [type, +value]));
+    return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second);
+  };
+  const local = wallTime(now);
+  const day = 86_400_000;
+  let target = Math.floor(local / day) * day + (h * 60 + Number(minutes || 0)) * 60_000;
+  if (target <= local) target += day;
+  // Recheck the offset at the target in case daylight saving time changed.
+  const guess = Math.floor(now / 1000) * 1000 + target - local;
+  return guess + target - wallTime(guess);
+}
+
 /**
  * Parse reset timestamp from a quota/rate-limit error message (matches register.tsx's resetTime).
  *
@@ -166,28 +220,29 @@ export function parseResetTime(text, now = Date.now()) {
       if (Number.isFinite(parsed)) times.push(parsed);
       continue;
     }
-    const number =
-      /^(\d+)(?:\s*(ms|milliseconds?|s|seconds?|m|minutes?|h|hours?))?(?=$|[\s"',.}])/i.exec(
-        value,
-      );
-    if (!number?.[1]) continue;
-    const amount = Number(number[1]);
-    if (amount >= 1e12) {
-      times.push(amount);
-    } else if (amount >= 1e9) {
-      times.push(amount * 1000);
-    } else {
-      const unit = (number[2] || 's').toLowerCase();
-      const factor =
-        unit === 'ms' || unit.startsWith('millisecond')
-          ? 1
-          : unit.startsWith('m')
-            ? 60_000
-            : unit.startsWith('h')
-              ? 3_600_000
-              : 1000;
-      times.push(now + amount * factor);
+    const clock = /^(\d{1,2})(?::([0-5]\d)|(?=\s*[ap]m\b))\s*([ap]m)?\b(?:\s*\(([^)]+)\))?/i.exec(value);
+    if (clock) {
+      const at = nextClockTime(clock, now);
+      if (at) times.push(at);
+      continue;
     }
+    const duration = /(\d+)\s*(milliseconds?|ms|seconds?|s|minutes?|m|hours?|h|days?|d|weeks?|w)(?![a-z])(?:,?\s*)/iy;
+    let delta = 0;
+    let part;
+    while ((part = duration.exec(value))) {
+      const unit = part[2].toLowerCase();
+      const scale = unit === 'ms' || unit.startsWith('milli') ? 1 :
+        { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000, w: 604_800_000 }[unit[0]];
+      delta += +part[1] * scale;
+    }
+    if (delta) {
+      times.push(now + delta);
+      continue;
+    }
+    const number = /^(\d+)(?=[ \t]*(?:$|[\r\n"',.}]))/.exec(value);
+    if (!number) continue;
+    const amount = +number[1];
+    times.push(amount >= 1e12 ? amount : amount >= 1e9 ? amount * 1000 : now + amount * 1000);
   }
   const future = times.filter((at) => at > now && at <= 8.64e15);
   return future.length > 0 ? Math.max(...future) : undefined;
@@ -245,7 +300,7 @@ export async function prepareSpawnCommand(ctx, bin, args) {
     if (content) {
       const dir = path.dirname(bin);
       // 1. npm native exe shim: "%dp0%\node_modules\...\foo.exe" %*
-      const exeMatch = /"%(?:~)?dp0[\\/]([^"\r\n]+\.exe)"\s+%\*/i.exec(content);
+      const exeMatch = /"%(?:~)?dp0%?[\\/]([^"\r\n]+\.exe)"\s+%\*/i.exec(content);
       if (exeMatch?.[1]) {
         const resolved = path.resolve(dir, exeMatch[1]);
         if (await isFile(resolved)) {
@@ -254,24 +309,33 @@ export async function prepareSpawnCommand(ctx, bin, args) {
       }
       // 2. simple node script shim: @node "%~dp0\script.mjs" %*
       const nodeMatch =
-        /(?:^|\n)\s*@?(?:"[^"]*node(?:\.exe)?"|node(?:\.exe)?)\s+"%(?:~)?dp0[\\/]([^"\r\n]+\.(?:m?js|cjs))"\s+%\*/i.exec(
+        /(?:"%_prog%"|"[^"\r\n]*node(?:\.exe)?"|node(?:\.exe)?)\s+"%(?:~)?dp0%?[\\/]([^"\r\n]+\.(?:m?js|cjs))"\s+%\*/i.exec(
           content,
         );
       if (nodeMatch?.[1]) {
         const resolved = path.resolve(dir, nodeMatch[1]);
         if (await isFile(resolved)) {
-          return { command: ctx.nodePath, args: [resolved, ...args] };
+          const command = process.versions.electron && ctx.nodePath === process.execPath ? 'node.exe' : ctx.nodePath;
+          return { command, args: [resolved, ...args] };
         }
       }
     }
-  } catch {
-    // Fall back to ComSpec
-  }
+  } catch {}
+  throw new LaunchFailed('Cannot safely run Windows wrapper: ' + bin);
+}
 
-  return {
-    command: ctx.env.ComSpec || 'cmd.exe',
-    args: ['/d', '/s', '/c', bin, ...args],
-  };
+export async function stopChild(ctx, child) {
+  if (ctx.platform === 'win32' && child.pid && child.exitCode == null && !child.signalCode) {
+    try {
+      await ctx.runCommand(path.join(ctx.env?.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'),
+        ['/PID', String(child.pid), '/T', '/F'], { timeoutMs: 2000, windowsHide: true });
+    } catch {}
+  }
+  try {
+    child.kill?.();
+  } catch {}
+  child.stdout?.destroy?.();
+  child.stderr?.destroy?.();
 }
 
 /**
@@ -314,6 +378,7 @@ export async function runStreamingProcess(ctx, spec, callbacks) {
 
   const { command, args } = await prepareSpawnCommand(ctx, spec.bin, spec.args);
 
+  if (callbacks.signal?.aborted) return run;
   let child;
   try {
     child = ctx.spawn(command, args, {
@@ -360,21 +425,12 @@ export async function runStreamingProcess(ctx, spec, callbacks) {
       callbacks.signal?.removeEventListener('abort', onAbort);
     };
 
-    const killChild = () => {
-      try {
-        child.kill?.();
-      } catch {}
-    };
-
-    const onAbort = () => {
-      killChild();
-      if (!settled) {
-        settled = true;
-        cleanup();
-        handleLine(stdoutBuf);
-        stdoutBuf = '';
-        resolve(run);
-      }
+    const onAbort = async () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      await stopChild(ctx, child);
+      resolve(run);
     };
 
     if (callbacks.signal) {

@@ -2,7 +2,8 @@ import { resolveAgentBinary } from '../core/catalog.mjs';
 import { GATEWAY_LOCAL_MODEL, gatewayUrl } from '../core/route.mjs';
 import {
   CLAUDE_CHILD_HIDDEN_ENV,
-  EXHAUSTION_FALLBACK_MS,
+  isLimitError,
+  recordError,
   LaunchFailed,
   commandActivity,
   nextOrchestrationDepth,
@@ -10,9 +11,6 @@ import {
   runStreamingProcess,
   wrapPrompt,
 } from './common.mjs';
-
-const CLAUDE_LIMIT_RE =
-  /rate[\s_-]*limit|usage[\s_-]*limit|overloaded_error|\b429\b|quota|hit your limit|out of extra usage/i;
 
 /**
  * Run one headless turn on Claude Code (`claude -p --output-format stream-json --verbose`).
@@ -119,26 +117,10 @@ export async function runClaudeCode(ctx, opts) {
             if (r.isComplete) r.answer = ev.result;
           }
           if (isError) {
-            const msgs = [];
-            if (typeof ev.result === 'string' && ev.result.trim()) msgs.push(ev.result.trim());
-            if (Array.isArray(ev.errors)) {
-              for (const err of ev.errors) {
-                if (typeof err === 'string' && err.trim()) msgs.push(err.trim());
-              }
-            }
-            if (typeof ev.error === 'string' && ev.error.trim()) msgs.push(ev.error.trim());
-            const combined = msgs.join('\n') || `Claude result error (${ev.subtype || 'unknown'})`;
-            r.errors.push(combined);
-            if (CLAUDE_LIMIT_RE.test(combined) || CLAUDE_LIMIT_RE.test(JSON.stringify(ev))) {
-              r.quotaError = [r.quotaError, combined].filter(Boolean).join('\n');
-            }
+            recordError(r, ev, 'Claude result error (' + (ev.subtype || 'unknown') + ')');
           }
         } else if (ev.type === 'error') {
-          const msg = String(ev.error?.message ?? ev.message ?? JSON.stringify(ev));
-          r.errors.push(msg);
-          if (CLAUDE_LIMIT_RE.test(msg) || CLAUDE_LIMIT_RE.test(JSON.stringify(ev))) {
-            r.quotaError = [r.quotaError, msg].filter(Boolean).join('\n');
-          }
+          recordError(r, ev, 'Claude error');
         }
       },
     },
@@ -147,16 +129,16 @@ export async function runClaudeCode(ctx, opts) {
   const aborted = Boolean(opts.signal?.aborted);
   const quotaText =
     run.quotaError ||
-    (!run.isComplete && CLAUDE_LIMIT_RE.test(run.stderrTail) ? run.stderrTail : undefined);
+    (!run.isComplete && isLimitError(run.stderrTail) ? run.stderrTail : undefined);
   // A limit error followed by a finished turn is not exhaustion: the answer is ready.
   const exhausted = !aborted && !run.isComplete && Boolean(quotaText);
 
   const resetAt = exhausted
-    ? parseResetTime(quotaText, ctx.now()) ?? ctx.now() + EXHAUSTION_FALLBACK_MS
+    ? parseResetTime(quotaText, ctx.now())
     : undefined;
 
   const error =
-    !run.isComplete && !exhausted && !aborted
+    !run.isComplete && !aborted
       ? [...run.errors, run.stderrTail.trim()].filter(Boolean).join('\n') ||
         `claude exited with code ${run.exitCode}`
       : undefined;

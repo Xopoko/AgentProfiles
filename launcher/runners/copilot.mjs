@@ -5,7 +5,8 @@ import { readCopilotProviders, resolveAgentBinary } from '../core/catalog.mjs';
 import { isFile, writeFileAtomic } from '../core/paths.mjs';
 import {
   COPILOT_HIDDEN_ENV,
-  EXHAUSTION_FALLBACK_MS,
+  isLimitError,
+  recordError,
   LaunchFailed,
   READ_ONLY_INSTRUCTION,
   commandActivity,
@@ -16,9 +17,6 @@ import {
 } from './common.mjs';
 
 export const COPILOT_PROMPT_LIMIT = 24_000;
-
-const COPILOT_LIMIT_RE =
-  /quota|rate[\s_-]*limit|usage[\s_-]*limit|RESOURCE_EXHAUSTED|\b429\b|premium[\s_-]*requests?.{0,80}(?:limit|exhaust|exceed|allowance)|(?:limit|exhaust|exceed).{0,80}premium[\s_-]*requests?/i;
 
 /** In-process FIFO serialization for local GPU (Strata) requests. */
 let strataQueue = Promise.resolve();
@@ -202,22 +200,10 @@ export async function runCopilot(ctx, opts) {
           ) {
             activity = 'thinking';
           } else if (ev.type === 'session.error' || ev.type === 'error') {
-            const msg = String(
-              ev.data?.message ?? ev.error?.message ?? ev.message ?? JSON.stringify(ev),
-            );
-            r.errors.push(msg);
-            if (COPILOT_LIMIT_RE.test(JSON.stringify(ev))) {
-              r.quotaError = [r.quotaError, JSON.stringify(ev)].filter(Boolean).join('\n');
-            }
+            recordError(r, ev, 'Copilot error');
           } else if (ev.type === 'result') {
             r.isComplete = ev.exitCode === 0;
-            if (!r.isComplete) {
-              if (typeof ev.error === 'string') r.errors.push(ev.error);
-              else if (typeof ev.error?.message === 'string') r.errors.push(ev.error.message);
-              if (COPILOT_LIMIT_RE.test(JSON.stringify(ev))) {
-                r.quotaError = [r.quotaError, JSON.stringify(ev)].filter(Boolean).join('\n');
-              }
-            }
+            if (!r.isComplete) recordError(r, ev, 'copilot exited with code ' + ev.exitCode);
             if (typeof ev.exitCode === 'number') r.exitCode = ev.exitCode;
             const files = ev.usage?.codeChanges?.filesModified;
             if (Array.isArray(files)) {
@@ -232,15 +218,15 @@ export async function runCopilot(ctx, opts) {
     const aborted = Boolean(opts.signal?.aborted);
     const quotaText =
       run.quotaError ||
-      (!run.isComplete && COPILOT_LIMIT_RE.test(run.stderrTail) ? run.stderrTail : undefined);
+      (!run.isComplete && isLimitError(run.stderrTail) ? run.stderrTail : undefined);
     const exhausted = !aborted && !run.isComplete && Boolean(quotaText);
 
     const resetAt = exhausted
-      ? parseResetTime(quotaText, ctx.now()) ?? ctx.now() + EXHAUSTION_FALLBACK_MS
+      ? parseResetTime(quotaText, ctx.now())
       : undefined;
 
     const error =
-      !run.isComplete && !exhausted && !aborted
+      !run.isComplete && !aborted
         ? [...run.errors, run.stderrTail.trim()].filter(Boolean).join('\n') ||
           `copilot exited with code ${run.exitCode}`
         : undefined;
