@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import helpers from '../electron/helpers.cjs';
-import { appendRuns, carryPushedOff } from '../src/hooks/useHistoryPages.js';
+import { appendRuns, joinHistory, readHistoryRange } from '../src/hooks/useHistoryPages.js';
 import { fixture, installFakeApi, open, card, lastSaved } from './support.js';
 
 const FILE = 'C:\\Users\\user\\.orchestration\\scheme.json';
@@ -246,11 +246,28 @@ test('later history pages join the first one without gaps or repeats', () => {
   const ids = (list) => list.map((item) => item.id);
   expect(ids(appendRuns([run('a'), run('b')], [run('b'), run('c'), null, run('c')]))).toEqual(['a', 'b', 'c']);
 
-  // Two new runs push «y» and «z» off the first page; they stay ahead of the second page.
-  const more = { days: 7, runs: [run('p'), run('q')] };
-  const before = { days: 7, recentRuns: [run('x'), run('y'), run('z')] };
-  const after = { days: 7, recentRuns: [run('n1'), run('n2'), run('x')] };
-  expect(ids(carryPushedOff(more, before, after).runs)).toEqual(['y', 'z', 'p', 'q']);
-  expect(carryPushedOff(more, before, { ...after, days: 30 })).toBe(more);
-  expect(carryPushedOff({ days: 7, runs: [] }, before, after).runs).toEqual([]);
+  const before = { days: 7, recentRuns: Array.from({ length: 130 }, (_, i) => run(i)) };
+  const after = { days: 7, total: 132, recentRuns: [run('x'), run('y'), ...before.recentRuns.slice(0, 98)] };
+  expect(ids(joinHistory(before, after).recentRuns)).toEqual(['x', 'y', ...ids(before.recentRuns)]);
+  expect(joinHistory({ ...before, days: 30 }, after)).toBe(after);
+});
+
+test('history refresh reads capped batches and polls only through the last running run', async () => {
+  const previous = Array.from({ length: 620 }, (_, i) => ({ id: String(i), status: i === 120 ? 'running' : 'completed' }));
+  const rows = [{ id: 'new' }, ...previous.map((run) => ({ ...run, status: 'completed' }))];
+  const calls = [];
+  const api = { history: async ({ offset = 0, limit = 100 }) => {
+    calls.push([offset, limit]);
+    return { total: rows.length, recentRuns: rows.slice(offset, offset + limit) };
+  } };
+  const fresh = await readHistoryRange(api, 30, previous, false);
+  expect(fresh.recentRuns).toEqual(rows);
+  expect(calls[0]).toEqual([0, 500]);
+  expect(calls[1][0]).toBe(500);
+  for (const index of [120, 99]) {
+    const cached = previous.map((run, i) => ({ ...run, status: i === index ? 'running' : 'completed' }));
+    const poll = await readHistoryRange(api, 30, cached, true);
+    expect(poll.recentRuns.length).toBeLessThan(500);
+    expect(joinHistory({ days: 30, recentRuns: cached }, poll).recentRuns).toEqual(rows);
+  }
 });

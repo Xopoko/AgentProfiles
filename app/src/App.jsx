@@ -18,7 +18,7 @@ import { TopBar } from './components/TopBar.jsx';
 import { Toast } from './components/Toast.jsx';
 import { normalizeCatalog, normalizeHistory, normalizeStatus } from './domain/normalize.js';
 import { usePageVisible } from './hooks/usePageVisible.js';
-import { useHistoryPages } from './hooks/useHistoryPages.js';
+import { joinHistory, useHistoryPages } from './hooks/useHistoryPages.js';
 
 const SAVE_DEBOUNCE_MS = 400;
 const STATUS_POLL_MS = 15000;
@@ -147,7 +147,8 @@ export default function App() {
   const [statusError, setStatusError] = useState(null);
 
   const [statsDays, setStatsDays] = useState(7);
-  const [statsHistory, setStatsHistory] = useState(() => normalizeHistory(null, 7));
+  const historyPages = useHistoryPages(api, statsDays);
+  const { read: readHistory, setHistory } = historyPages;
   const [statsLoading, setStatsLoading] = useState(false);
   const [statsError, setStatsError] = useState(null);
   const [recentEvents, setRecentEvents] = useState([]);
@@ -169,6 +170,7 @@ export default function App() {
   const readOnlyRef = useRef(null);
   const savedSourcesRef = useRef('');
   const historyRequest = useRef(0);
+  const foregroundHistory = useRef(false);
   const toastIdRef = useRef(0);
   const conflictRef = useRef(false);
   const lastStatusPushRef = useRef(0);
@@ -255,24 +257,30 @@ export default function App() {
     async (daysToLoad, { updateEvents = false, background = false } = {}) => {
       if (!api?.history) return;
       const request = updateEvents ? null : ++historyRequest.current;
-      if (!updateEvents && !background) setStatsLoading(true);
+      if (!updateEvents && !background) {
+        foregroundHistory.current = true;
+        setStatsLoading(true);
+      }
       try {
-        const raw = await api.history(daysToLoad);
+        const norm = updateEvents ? normalizeHistory(await api.history(daysToLoad), daysToLoad)
+          : await readHistory(daysToLoad, background && !foregroundHistory.current);
         if (!updateEvents && request !== historyRequest.current) return;
-        const norm = normalizeHistory(raw, daysToLoad);
         if (updateEvents) {
           setRecentEvents(norm.events || []);
         } else {
-          setStatsHistory(norm);
+          setHistory((current) => joinHistory(current, norm));
           setStatsError(null);
         }
       } catch (err) {
         if (request === historyRequest.current) setStatsError(err?.message || 'Ошибка чтения истории');
       } finally {
-        if (request === historyRequest.current) setStatsLoading(false);
+        if (request === historyRequest.current) {
+          foregroundHistory.current = false;
+          setStatsLoading(false);
+        }
       }
     },
-    [api]
+    [api, readHistory, setHistory]
   );
 
   // Agents and models change when a CLI updates or a provider ships a model: re-read them.
@@ -628,8 +636,7 @@ export default function App() {
     };
   }, [api, scheme, status, statusUpdatedAt]);
 
-  const historyPages = useHistoryPages(api, statsDays, statsHistory);
-  const runs = useMemo(() => mergeRuns(status, historyPages.runs, scheme), [status, historyPages.runs, scheme]);
+  const runs = useMemo(() => mergeRuns(status, historyPages.history.recentRuns, scheme), [status, historyPages.history.recentRuns, scheme]);
   const executors = useMemo(() => queueExecutors(scheme), [scheme]);
 
   // A selected card, lead or account that no longer exists closes its panel.
@@ -903,7 +910,7 @@ export default function App() {
                   history={historyPages.history}
                   loading={statsLoading}
                   error={statsError}
-                  onRefresh={() => loadHistory(statsDays)}
+                  onRefresh={() => { refreshStatus(false, { background: true }); loadHistory(statsDays); }}
                   onLoadMore={historyPages.loadMore}
                 />
               )}

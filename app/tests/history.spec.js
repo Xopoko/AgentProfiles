@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { formatShortDate } from '../src/domain/format.js';
+import { formatShortDate, formatShortDateTime, formatTimeHM } from '../src/domain/format.js';
 import { normalizeHistory } from '../src/domain/normalize.js';
 import { fallbackText } from '../src/domain/reasons.js';
 import { fixture, installFakeApi, open } from './support.js';
@@ -22,6 +22,7 @@ async function openHistory(page, history, data = structuredClone(fixture)) {
   data.history = history;
   await installFakeApi(page, data);
   await page.addInitScript((full) => {
+    window.api.onStatusUpdated = (push) => { window.pushStatus = push; return () => {}; };
     window.api.history = async (request) => {
       const { offset = 0, limit = 100 } = request && typeof request === 'object' ? request : {};
       return { ...full, recentRuns: (full.recentRuns || []).slice(offset, offset + limit), runsOffset: offset, runsLimit: limit };
@@ -60,6 +61,47 @@ test('a live run on the next page counts once and does not advance the offset', 
   await expect(all).toHaveText('Все · 130');
   await expect(page.getByTestId('run-row-r100')).toHaveCount(1);
   await expect(page.getByTestId('run-row-r120')).toHaveCount(1);
+});
+
+for (const background of [false, true]) {
+  test(`${background ? 'background' : 'manual'} refresh shows a finished run from page two`, async ({ page }) => {
+    const data = structuredClone(fixture);
+    const recentRuns = Array.from({ length: 130 }, (_, i) => run(i));
+    recentRuns[120] = run(120, { status: 'running', finishedAt: null, durationMs: null });
+    data.status.running = [recentRuns[120]];
+    await openHistory(page, { ...fixture.history, total: 130, activeIds: ['r120'], recentRuns }, data);
+    await expandRuns(page);
+    await expect(page.getByTestId('run-row-r100')).toBeVisible();
+    await page.getByTestId('run-row-r120').click();
+    await page.evaluate(({ finished, background }) => {
+      const history = window.api.history;
+      window.api.history = async (request) => {
+        const result = await history(request);
+        return { ...result, activeIds: [], recentRuns: result.recentRuns.map((r) => r.id === finished.id ? finished : r) };
+      };
+      window.api.status = async () => ({ running: [] });
+      if (background) window.pushStatus({ running: [] });
+    }, { finished: run(120, { summary: 'Разбор завершён' }), background });
+    if (!background) await page.getByRole('button', { name: 'Обновить историю' }).click();
+    const details = page.getByTestId('run-inspector');
+    await expect(details).toContainText('Разбор завершён');
+    await expect(details).toContainText('Завершено');
+    await expect(page.getByTestId('run-row-r120')).toHaveCount(1);
+  });
+}
+
+test('estimated checks and known resets have distinct timeline labels', async ({ page }) => {
+  const events = [0, 1, 2].map((days) => ({
+    at: iso(AT), kind: 'skipped', reason: 'source-exhausted', estimated: days < 2,
+    resetsAt: iso(AT + days * 86400000),
+  }));
+  await openHistory(page, { ...fixture.history, recentRuns: [run(0, { events })] });
+  await page.getByTestId('run-row-r0').click();
+  const steps = page.getByTestId('run-timeline');
+  await expect(steps).toContainText(`проверю в ${formatTimeHM(AT)}`);
+  await expect(steps).toContainText(`проверю в ${formatTimeHM(AT)} (${formatShortDate(events[1].resetsAt)})`);
+  await expect(steps).toContainText(`сброс ${formatShortDateTime(events[2].resetsAt)}`);
+  await expect(steps).not.toContainText(`сброс ${formatShortDateTime(AT)}`);
 });
 
 test('changing period resets paging, keeps focus and filter and ignores a late page', async ({ page }) => {
@@ -107,6 +149,7 @@ test('paging waits for the selected period and keeps keyboard focus', async ({ p
   await page.evaluate(() => {
     const history = window.api.history;
     const pending = new Promise((resolve) => { window.finishMonth = resolve; });
+    window.api.onStatusUpdated = (push) => { window.pushStatus = push; return () => {}; };
     window.api.history = async (request) => {
       const result = await history(request);
       if (request !== 30) return result;

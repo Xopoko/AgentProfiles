@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { normalizeHistory } from '../domain/normalize.js';
 
 export const HISTORY_PAGE = 100;
 
@@ -10,45 +11,58 @@ export function appendRuns(list, extra) {
   return [...list, ...extra.filter((run) => isObject(run) && !seen.has(run.id) && seen.add(run.id))];
 }
 
-// New runs push older ones off the first page. Those stay ahead of the pages loaded after it,
-// so the list has no gap and its length stays the offset of the next page.
-export function carryPushedOff(more, previous, next) {
-  if (!more.runs.length || more.days !== next.days || previous?.days !== next.days) return more;
-  const kept = new Set(next.recentRuns.map((run) => run?.id));
-  const pushed = previous.recentRuns.filter((run) => isObject(run) && !kept.has(run.id));
-  return pushed.length ? { days: more.days, runs: appendRuns(pushed, more.runs) } : more;
+// Read through the last unfinished run on a poll, or the whole loaded range on refresh.
+// New arrivals can shift the old end of that range into the next batch.
+export async function readHistoryRange(api, days, previous, background) {
+  const end = background ? previous.findLastIndex((run) => run.status === 'running') + 1 : previous.length;
+  const target = Math.max(HISTORY_PAGE, end);
+  let runs = [];
+  let first;
+  let limit = Math.min(500, target);
+  do {
+    const offset = runs.length;
+    const raw = await api.history(!offset && limit === HISTORY_PAGE ? days : { days, offset, limit });
+    if (!offset) first = normalizeHistory(raw, days);
+    const page = Array.isArray(raw?.recentRuns) ? raw.recentRuns : [];
+    runs = appendRuns(runs, page);
+    if (runs.length === offset || page.length < limit || runs.length >= first.total) break;
+    if (previous.length <= HISTORY_PAGE) break;
+    // The overlap must reach at least the last run we need to refresh.
+    const overlap = previous.findIndex((run) => run.id === runs.at(-1).id);
+    if (overlap >= 0 && overlap >= end - 1) break;
+    const remaining = overlap < 0 ? target - runs.length : end - overlap - 1;
+    limit = Math.min(500, remaining > 0 ? remaining : HISTORY_PAGE);
+  } while (true);
+  return { ...first, recentRuns: runs };
 }
 
-// History shows the first page of runs for its period and the pages «Показать ещё» asked for.
-// `first` is the normalized first page; it may belong to another period while that one loads.
-export function useHistoryPages(api, days, first) {
-  const [more, setMore] = useState({ days, runs: [] });
-  const shownFirst = useRef(null);
+// Keep the untouched tail, including pages loaded while the refresh was in flight.
+export function joinHistory(current, fresh) {
+  const runs = fresh.recentRuns;
+  if (current.days !== fresh.days || current.recentRuns.length <= HISTORY_PAGE || !runs.length || runs.length >= fresh.total) return fresh;
+  const last = current.recentRuns.findIndex((run) => run.id === runs.at(-1).id);
+  if (last < 0 || last === current.recentRuns.length - 1) return fresh;
+  return { ...fresh, recentRuns: appendRuns(runs, current.recentRuns.slice(last + 1)).slice(0, fresh.total) };
+}
 
-  useEffect(() => {
-    setMore((current) => (current.days === days && !current.runs.length ? current : { days, runs: [] }));
-  }, [days]);
+export function useHistoryPages(api, days) {
+  const [history, setHistory] = useState(() => normalizeHistory(null, days));
+  const latest = useRef(history);
+  useEffect(() => { latest.current = history; }, [history]);
 
-  useEffect(() => {
-    if (first.days !== days) return;
-    const previous = shownFirst.current;
-    shownFirst.current = first;
-    setMore((current) => carryPushedOff(current, previous, first));
-  }, [first, days]);
+  const read = useCallback(async (period, background) => {
+    const current = latest.current;
+    return readHistoryRange(api, period, current.days === period ? current.recentRuns : [], background);
+  }, [api]);
 
   const loadMore = useCallback(async (offset, signal) => {
     if (!api?.history) return;
-    const raw = await api.history({ days, offset: Math.max(0, Number(offset) || 0), limit: HISTORY_PAGE });
+    const raw = await api.history({ days, offset, limit: HISTORY_PAGE });
     if (signal?.aborted) return;
     const page = Array.isArray(raw?.recentRuns) ? raw.recentRuns : [];
-    setMore((current) => ({ days, runs: appendRuns(current.days === days ? current.runs : [], page) }));
+    setHistory((current) => current.days === days
+      ? { ...current, recentRuns: appendRuns(current.recentRuns, page) } : current);
   }, [api, days]);
 
-  const runs = useMemo(() => {
-    const extra = more.days === days && first.days === days ? more.runs : [];
-    return extra.length ? appendRuns(first.recentRuns, extra) : first.recentRuns;
-  }, [first, more, days]);
-  const history = useMemo(() => (runs === first.recentRuns ? first : { ...first, recentRuns: runs }), [first, runs]);
-
-  return { runs, history, loadMore };
+  return { history, read, setHistory, loadMore };
 }

@@ -4,7 +4,7 @@ import {
   Eye, ListOrdered, Pause, PencilLine, Unplug, X,
 } from 'lucide-react';
 import { agentLabel, modelLabel } from '../domain/catalog.js';
-import { formatClock, formatShortDate, formatShortDateTime, shortFolderName } from '../domain/format.js';
+import { formatClock, formatShortDate, formatShortDateTime, formatTimeHM, shortFolderName } from '../domain/format.js';
 import { queueExecutors } from '../domain/queue.js';
 import { EVENT_KINDS, fallbackText, parseFallback, reasonText } from '../domain/reasons.js';
 import { ModelGlyph } from './nodes/AgentGlyph.jsx';
@@ -124,6 +124,14 @@ function StatusMark({ run }) {
 
 // Each card that held the task is one step with the time it worked there. A step that ends
 // with a move says why; cards passed over on the way are marked as skipped.
+function resetDetail({ resetsAt, estimated }, nowMs) {
+  const reset = formatShortDateTime(resetsAt);
+  if (!reset) return '';
+  if (estimated !== true) return `сброс ${reset}`;
+  const today = new Date(resetsAt).toDateString() === new Date(nowMs).toDateString();
+  return `проверю в ${formatTimeHM(resetsAt)}${today ? '' : ` (${formatShortDate(resetsAt)})`}`;
+}
+
 function timelineSteps(run, names, catalog, nowMs) {
   const steps = [];
   const quiet = quietOf(run);
@@ -141,8 +149,7 @@ function timelineSteps(run, names, catalog, nowMs) {
   };
   for (const event of run.events || []) {
     const title = routeTitle(event, names, catalog);
-    const reset = formatShortDateTime(event.resetsAt);
-    const why = [event.reason && reasonText(event.reason), reset && `сброс ${reset}`].filter(Boolean).join(' · ');
+    const why = [event.reason && reasonText(event.reason), resetDetail(event, nowMs)].filter(Boolean).join(' · ');
     if (event.kind === 'assigned') {
       holder = { at: event.at, title: title || EVENT_KINDS.assigned, executor: event.executor, model: event.model, kind: 'assigned' };
       steps.push(holder);
