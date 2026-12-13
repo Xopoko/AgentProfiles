@@ -583,6 +583,9 @@ describe('agent runners and exhaustion migration', () => {
       assert.equal(stats.total, 1);
       assert.equal(stats.byExecutor.agy.completed, 1);
       assert.equal(stats.fallbacks.total, 1);
+      const fallback = stats.recentRuns[0].events.find((event) => event.kind === 'fallback');
+      assert.equal(fallback.resetsAt, new Date(resetAt).toISOString());
+      assert.equal(fallback.estimated, undefined);
 
       // Follow-up message resumes same thread
       const msgRes = await manager.message({ id: started.id, message: 'Now add a test' });
@@ -629,6 +632,17 @@ describe('agent runners and exhaustion migration', () => {
     }
   });
 });
+
+async function checkEstimatedFallback(reportPath, home, now) {
+  const report = await fs.readFile(reportPath, 'utf8');
+  const routing = JSON.parse(report.match(/^- Routing: (.+)$/m)[1]);
+  const { recentRuns } = await history({}, { home, env: { USERPROFILE: home }, now: () => now });
+  for (const { events } of [routing, recentRuns[0]]) {
+    const fallback = events.find((event) => event.kind === 'fallback');
+    assert.equal(fallback.resetsAt, new Date(now + 30 * 60_000).toISOString());
+    assert.equal(fallback.estimated, true);
+  }
+}
 
 describe('runner results and agent turns', () => {
   const fakeCtx = (dir, platform, env, stdoutLines, spawns) => ({
@@ -734,7 +748,7 @@ describe('runner results and agent turns', () => {
       const manager = new AgentManager({
         ...opts,
         customRunner: async ({ executor }) => executor === 'sonnet'
-          ? { exhausted: true, resetAt: now + 3_600_000 }
+          ? { exhausted: true, resetAt: now - 1 }
           : { answer: 'Opus answer', isComplete: true, exhausted: true },
       });
       const done = await manager.runOnce({ task: 'Write the scene' });
@@ -742,6 +756,8 @@ describe('runner results and agent turns', () => {
       const usage = await readUsage(opts);
       assert.equal(usage.sources.anthropic, undefined);
       assert.deepEqual(Object.keys(usage.models), ['claude-sonnet-5-5']);
+      assert.equal(usage.models['claude-sonnet-5-5'].estimated, true);
+      await checkEstimatedFallback(done.report, dir, now);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
@@ -778,10 +794,11 @@ describe('runner results and agent turns', () => {
     await agent.reportWrite;
     assert.equal(await fs.readFile(agent.reportPath, 'utf8'),
       before.replace(/^- Updated: .+$/m, '- Updated: ' + new Date(now).toISOString()));
-    gate.resolve({ exhausted: true });
+    gate.resolve({ exhausted: true, resetAt: now - 1 });
     const { agents: [done] } = await manager.wait({ ids: [id], timeout_sec: 3 });
     assert.equal(done.status, 'completed');
     assert.match(await fs.readFile(done.report, 'utf8'), /"markError":"busy usage file"/);
+    await checkEstimatedFallback(done.report, dir, now);
   });
 
   it('skips missing CLIs, retries earlier cards on follow-up and marks estimated model limits', async (t) => {

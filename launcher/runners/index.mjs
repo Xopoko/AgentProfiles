@@ -91,10 +91,15 @@ function exhaustionReason(route) {
  * NEVER consumes any reset credit.
  */
 export async function markSourceExhausted(ctx, route, untilMs) {
-  const now = ctx.now();
-  const estimated = !(Number.isFinite(untilMs) && untilMs > now && untilMs <= 8.64e15);
-  const safeUntil = estimated ? now + EXHAUSTION_FALLBACK_MS : Math.round(untilMs);
+  return writeExhaustion(ctx, route, exhaustionTime(untilMs, ctx.now()));
+}
 
+function exhaustionTime(untilMs, now) {
+  const estimated = !(Number.isFinite(untilMs) && untilMs > now && untilMs <= 8.64e15);
+  return { until: estimated ? now + EXHAUSTION_FALLBACK_MS : Math.round(untilMs), estimated };
+}
+
+async function writeExhaustion(ctx, route, { until: safeUntil, estimated }) {
   await updateUsage((u) => {
     let marks = u.sources;
     let key = route.source;
@@ -658,23 +663,24 @@ export class AgentManager {
   async _handleExhaustion(agent, resetAt, previousAnswer, message, previousAgent, reason = 'source-exhausted', error) {
     const failedExecutor = agent.route.executor;
     const failedSource = agent.route.source;
-    let until = resetAt;
+    const limit = reason === 'source-exhausted' || reason === 'model-exhausted'
+      ? exhaustionTime(resetAt, this.ctx.now())
+      : undefined;
     let markError;
-    if (reason === 'source-exhausted' || reason === 'model-exhausted') {
+    if (limit) {
       try {
-        until = await markSourceExhausted(this.ctx, agent.route, resetAt);
+        await writeExhaustion(this.ctx, agent.route, limit);
       } catch (err) {
         markError = String(err.message ?? err).slice(0, 240);
-        if (!(until > this.ctx.now())) until = this.ctx.now() + EXHAUSTION_FALLBACK_MS;
       }
     }
     const at = new Date(this.ctx.now()).toISOString();
     const previous = agent.route;
     const attempt = {
-      ...routeEvent('skipped', at, previous, reason, until),
+      ...routeEvent('skipped', at, previous, reason, limit?.until ?? resetAt),
       ...(error ? { error: String(error).slice(0, 400) } : {}),
       ...(markError ? { markError } : {}),
-      ...(until && !resetAt ? { estimated: true } : {}),
+      ...(limit?.estimated ? { estimated: true } : {}),
     };
     const findNext = (currentExecutorId) => routeNext(
       agent.routingTask,
