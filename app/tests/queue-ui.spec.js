@@ -145,3 +145,11 @@ test('rule text is written once when the field is left, not on every key', async
   await expect.poll(() => lastSaved(page).then((scheme) => scheme?.rules.guide)).toBe(`${fixture.scheme.rules.guide} Проверяй тесты.`);
   expect(await page.evaluate(() => window.__savedCalls.length)).toBe(1);
 });
+
+test('the day’s events name cards by account and model, not by their ids', async ({ page }) => {
+  await installFakeApi(page);
+  await open(page);
+  const events = page.getByTestId('events-list');
+  await expect(events.locator('li[data-type="fallback"] strong')).toHaveText('Переезд: Second → Main');
+  await expect(events).not.toContainText('codex-second');
+});

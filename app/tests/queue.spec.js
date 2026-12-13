@@ -140,8 +140,8 @@ test('the headline names who takes over, a lead cut off from the queue and old d
   expect(summary.warnings[1]).toMatch(/^Данные на \d\d:\d\d: обновить не удалось\.$/);
   expect(summary.tone).toBe('warn');
 
-  const last = { ...plan, next: { ok: false, reason: 'exhausted' }, takerResetsAt: '2026-12-17T10:00:00Z' };
-  const alone = routeSummary(cards, roles, { preview: { writers: last, readOnly: last }, leads, resetOf: () => '17 дек' });
+  const last = { ...plan, next: { ok: false, reason: 'exhausted', takerResetsAt: '2026-12-17T10:00:00Z' } };
+  const alone = routeSummary(cards, roles, { preview: { writers: last, readOnly: last }, leads, resetOf: (iso) => (iso === '2026-12-17T10:00:00Z' ? '17 дек' : '') });
   expect(alone.next).toEqual(['Дальше брать некому до 17 дек.']);
   expect(alone.tone).toBe('default');
   const unplugged = routeSummary(cards, roles, { preview, leads: [{ agent: 'claude-code' }], services: { claudeMod: { installed: false } } });

@@ -209,7 +209,7 @@ function nextLines(preview, byId, catalog, resetOf) {
   };
   const sentence = (plan, label) => {
     if (!plan.next.ok) {
-      const reset = resetOf(plan.takerResetsAt);
+      const reset = resetOf(plan.next.takerResetsAt ?? plan.takerResetsAt);
       const whom = label === 'задачи' ? 'брать некому' : `брать ${label} некому`;
       return reset ? `Дальше ${whom} до ${reset}.` : `Дальше ${whom}.`;
     }

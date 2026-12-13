@@ -291,7 +291,21 @@ function RunningList({ runs, catalog, nowMs, sources, pending, error, onOpenRun 
   );
 }
 
-function EventList({ events, sources }) {
+// A move names both cards by model and account; between accounts of one model the accounts are enough.
+function moveSubject(event, executors, sources, catalog) {
+  const describe = (id) => {
+    const executor = executors.get(id);
+    if (!executor) return { model: '', account: id };
+    return { model: modelLabel(executor.model, catalog), account: sources.get(executor.source)?.name || executor.source || id };
+  };
+  const from = describe(event.from);
+  const to = describe(event.to);
+  if (from.model && from.model === to.model) return `${from.account} → ${to.account}`;
+  const name = (card) => [card.model, card.account].filter(Boolean).join(' · ');
+  return `${name(from)} → ${name(to)}`;
+}
+
+function EventList({ events, executors, sources, catalog }) {
   return (
     <section className="ap-section sa-rail-section" aria-labelledby="sa-events">
       <h2 id="sa-events">События за сутки</h2>
@@ -299,13 +313,14 @@ function EventList({ events, sources }) {
         <ul className="sa-events" data-testid="events-list">
           {events.slice(0, 12).map((event) => {
             const Icon = event.type === 'limit' ? AlertTriangle : event.type === 'reset' ? RotateCcw : ArrowRightLeft;
-            const subject = event.from && event.to ? `${event.from} → ${event.to}`
+            const subject = event.from && event.to ? moveSubject(event, executors, sources, catalog)
               : event.source ? sources.get(event.source)?.name || event.source : event.executor;
+            const title = `${EVENT_LABELS[event.type] || 'Событие'}${subject ? `: ${subject}` : ''}`;
             return (
               <li key={event.id} data-type={event.type}>
                 <Icon size={15} aria-hidden="true" />
                 <span>
-                  <strong>{EVENT_LABELS[event.type] || 'Событие'}{subject ? `: ${subject}` : ''}</strong>
+                  <strong title={title}>{title}</strong>
                   {event.detail && <small>{event.detail}</small>}
                 </span>
                 <time dateTime={event.at || undefined} title={formatShortDateTime(event.at)}>{formatTimeHM(event.at)}</time>
@@ -332,6 +347,7 @@ export function SubagentsView({
   const readOnlyAccess = scheme.subagents?.sandbox === 'read-only';
   const sources = useMemo(() => new Map((scheme.sources || []).map((source) => [source.id, source])), [scheme.sources]);
   const order = useMemo(() => queueOrder(scheme), [scheme]);
+  const executorsById = useMemo(() => new Map(order.map((executor) => [executor.id, executor])), [order]);
   const profiles = scheme.rules?.selection?.models || scheme.rules?.savedSelection?.models || [];
   const tagsOf = (model) => profiles.find((profile) => sameModel(profile?.model, model))?.tags || [];
   const runningBy = new Map();
@@ -682,7 +698,7 @@ export function SubagentsView({
               error={statusError}
               onOpenRun={onOpenRun}
             />
-            <EventList events={events || []} sources={sources} />
+            <EventList events={events || []} executors={executorsById} sources={sources} catalog={catalog} />
           </div>
         </aside>
       )}
