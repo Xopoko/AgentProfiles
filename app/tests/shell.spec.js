@@ -10,7 +10,7 @@ test('Ctrl+Z undoes a change while the checkbox that made it keeps focus', async
   await installFakeApi(page);
   await open(page);
   await page.getByRole('radio', { name: 'По тегам' }).click();
-  const notes = page.getByRole('checkbox', { name: 'Учитывать заметки о моделях' });
+  const notes = page.getByRole('checkbox', { name: 'Учитывать сильные стороны и ограничения' });
   await notes.click();
   await expect(notes).not.toBeChecked();
   await expect(notes).toBeFocused();

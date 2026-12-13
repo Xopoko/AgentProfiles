@@ -132,6 +132,7 @@ test('the period follows the arrow keys and refreshing keeps the keyboard in pla
 
 test('history days are calendar days of this machine and every day of the period is there', () => {
   const tz = process.env.TZ;
+  const machineZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   process.env.TZ = 'America/New_York';
   try {
     expect(formatShortDate('2026-12-13')).toBe('13 дек');
@@ -152,8 +153,10 @@ test('history days are calendar days of this machine and every day of the period
     expect(new Set(resets.map((event) => event.id)).size).toBe(2);
     expect(resets.map((event) => event.detail).sort()).toEqual(['Аккаунт Second', 'Аккаунт Third']);
   } finally {
+    // Node resets its time zone when TZ is assigned, not when it is deleted, so later tests in
+    // this worker would keep New York time.
+    process.env.TZ = tz ?? machineZone;
     if (tz === undefined) delete process.env.TZ;
-    else process.env.TZ = tz;
   }
 });
 
