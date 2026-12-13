@@ -66,6 +66,14 @@ function quotaReading(source, reading, usage, reserve, quotaGroups) {
   return { label: 'Нет данных', tone: 'muted' };
 }
 
+function exhaustedGroupReset(groups) {
+  if (!groups.length || !groups.every((group) => group.exhausted)) return null;
+  const marks = groups.filter((group) => group.exhaustedUntil);
+  const known = marks.filter((group) => !group.estimated);
+  if (known.length) return known.reduce((a, b) => a.exhaustedUntil > b.exhaustedUntil ? a : b);
+  return marks.length ? marks.reduce((a, b) => a.exhaustedUntil < b.exhaustedUntil ? a : b) : null;
+}
+
 function checkTime(until) {
   return `проверю в ${formatTimeHM(until)}`;
 }
@@ -543,7 +551,9 @@ export function accountRows(scheme, catalog, status, nowMs) {
     const cards = order.flatMap((executor, index) => (executor.source === source.id ? [{ executor, position: index + 1 }] : []));
     const leads = (scheme?.orchestrators || []).filter((lead) => lead.source === source.id);
     const agents = [...new Set([...cards.map((card) => card.executor), ...leads].map((item) => agentLabel(item.agent, catalog)))];
-    const resetAt = source.off ? null : usage.exhaustedUntil ?? (reserve?.blocked ? reserve.resetsAt : usage.tightest?.resetsAt);
+    const groupReset = usage.exhaustedUntil ? null : exhaustedGroupReset(quotaGroups);
+    const resetAt = source.off ? null : usage.exhaustedUntil ?? groupReset?.exhaustedUntil
+      ?? (reserve?.blocked ? reserve.resetsAt : usage.tightest?.resetsAt);
     const balance = quotaReading(source, reading, usage, reserve, quotaGroups);
     const reset = resetLabel(resetAt, nowMs);
     const quota = quotaView(null, source, status?.sources, nowMs);
@@ -551,7 +561,7 @@ export function accountRows(scheme, catalog, status, nowMs) {
     return {
       source, reading, usage, agents, cards, leads, reserve, quotaGroups, balance, reset, quota, problem,
       resetTitle: formatShortDateTime(resetAt) || undefined,
-      state: problem || accountState(source, balance, reset, reading, quota.estimated && resetAt),
+      state: problem || accountState(source, balance, reset, reading, (groupReset?.estimated ?? quota.estimated) && resetAt),
     };
   });
 }

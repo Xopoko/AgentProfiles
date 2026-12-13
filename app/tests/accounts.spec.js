@@ -36,6 +36,30 @@ test('estimated limits show a check time and known resets keep their deadline', 
   await expect(panel.locator('.accounts-model-limit')).toHaveText([/Лимит исчерпан · проверю в /, /До /]);
 });
 
+test.describe('Google with all quota groups exhausted', () => {
+  test.use({ timezoneId: 'Europe/Warsaw' });
+
+  for (const [gemini, claude, expected] of [
+    [true, true, 'Исчерпан · проверю в 13:22'],
+    [true, false, 'Исчерпан до 13:22'],
+    [false, false, 'Исчерпан до 13:30'],
+  ]) {
+    test(expected, async ({ page }) => {
+      const data = structuredClone(fixture);
+      const mark = (minutes, exhaustedEstimated) => ({
+        exhaustedUntil: new Date(Date.parse(data.status.at) + minutes * 60_000).toISOString(),
+        exhaustedEstimated,
+      });
+      data.status.sources.google.quotaGroups = {
+        gemini: mark(30, gemini),
+        'claude-gpt': mark(22, claude),
+      };
+      await openAccounts(page, data);
+      await expect(page.getByTestId('source-row-google').locator('.accounts-state')).toHaveText(expected);
+    });
+  }
+});
+
 test('auto reset left on for a locked account stays visible and can only be turned off', async ({ page }) => {
   const data = structuredClone(fixture);
   data.scheme.sources.find((source) => source.id === 'openai-own').resets = true;
