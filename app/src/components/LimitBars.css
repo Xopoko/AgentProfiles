@@ -1,0 +1,129 @@
+/* Rows share the columns, so labels of any length keep the bars aligned. */
+.lb {
+  display: grid;
+  grid-template-columns: minmax(40px, max-content) minmax(40px, 1fr) 38px 46px;
+  align-items: center;
+  gap: 5px 8px;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.2;
+}
+
+.lb-row { display: contents; }
+
+.lb-label {
+  overflow: hidden;
+  color: var(--text-3);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lb {
+  --lb-ok: light-dark(#2a9466, #67ddb0);
+  --lb-warn: light-dark(#d99a0b, #f0b84d);
+  --lb-danger: var(--danger);
+}
+
+.lb-bar {
+  position: relative;
+  display: block;
+  height: 5px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--text) 13%, transparent);
+}
+
+.lb-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: inherit;
+  background: var(--lb-ok);
+  transition: width 200ms var(--ease);
+}
+
+/* The part of the quota kept for personal work. */
+.lb-reserve {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: repeating-linear-gradient(135deg, light-dark(rgb(0 0 0 / .3), rgb(255 255 255 / .4)) 0 2px, transparent 2px 4px);
+  box-shadow: inset -1px 0 0 var(--text-3);
+}
+
+.lb-row[data-tone="warn"] .lb-fill { background: var(--lb-warn); }
+.lb-row[data-tone="danger"] .lb-fill { background: var(--lb-danger); }
+.lb-row[data-tone="muted"] .lb-fill { background: var(--line-strong); }
+
+.lb-value {
+  color: var(--text);
+  font-weight: 600;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.lb-row[data-tone="warn"] .lb-value { color: var(--warn); }
+.lb-row[data-tone="danger"] .lb-value { color: var(--danger); }
+
+.lb-reset {
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lb[data-kind="exhausted"] .lb-fill { opacity: .55; }
+
+.lb-regular {
+  grid-template-columns: minmax(56px, max-content) minmax(80px, 1fr) 44px minmax(56px, auto);
+  gap: 9px 10px;
+  font-size: 13.5px;
+}
+
+.lb-regular .lb-bar { height: 6px; }
+
+.lb-text {
+  color: var(--text-2);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.lb-text[data-tone="muted"] { color: var(--text-3); }
+
+.lb-text:has(.lb-dash) {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Unknown is not empty: a dashed track instead of a bar. */
+.lb-dash {
+  width: 44px;
+  height: 0;
+  border-top: 2px dashed color-mix(in srgb, var(--text) 22%, transparent);
+}
+
+.lb-skeleton {
+  display: grid;
+  gap: 9px;
+  width: min(100%, 220px);
+}
+
+.lb-skeleton > span {
+  display: block;
+  height: 5px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--text) 9%, transparent);
+  animation: lb-wait 1.4s ease-in-out infinite;
+}
+
+.lb-skeleton > span + span { width: 72%; }
+
+@keyframes lb-wait {
+  50% { opacity: .45; }
+}
+
+.lb-text[data-tone="danger"] { color: var(--danger); font-weight: 560; }
+
+@media (prefers-reduced-motion: reduce) {
+  .lb-fill { transition: none; }
+  .lb-skeleton > span { animation: none; }
+}

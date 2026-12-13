@@ -2,8 +2,10 @@ import React, { useId, useRef, useState } from 'react';
 import { Activity, ChevronRight, Clock3, LockKeyhole, Settings2, SlidersHorizontal } from 'lucide-react';
 import { SOURCE_KINDS, agentLabel, getMainLockState, inferModelVendor, modelLabel } from '../domain/catalog.js';
 import {
-  accountStatus, accountReserve, formatShortDate, formatShortDateTime, formatTimeHM, getSourceUsage, quotaPercent, windowLabel,
+  accountStatus, accountReserve, formatShortDate, formatShortDateTime, formatTimeHM, getSourceUsage, quotaPercent,
 } from '../domain/format.js';
+import { quotaView } from '../domain/limits.js';
+import { LimitBars } from './LimitBars.jsx';
 import { SourceGlyph, VendorGlyph } from './nodes/AgentGlyph.jsx';
 
 const PROVIDERS = { openai: 'OpenAI', anthropic: 'Anthropic', google: 'Google', github: 'GitHub', openrouter: 'OpenRouter' };
@@ -60,12 +62,16 @@ function quotaReading(source, reading, usage, reserve, quotaGroups) {
   return { label: 'Нет данных', tone: 'muted' };
 }
 
-function Gauge({ value, tone = 'ok' }) {
-  return (
-    <span className="accounts-gauge" data-tone={tone} aria-hidden="true">
-      <span style={{ width: value + '%' }} />
-    </span>
-  );
+// One word on whether subagents can use the account now; the bars show how much is left.
+function accountState(source, balance, reset) {
+  if (source.off === true) return { tone: 'muted', label: 'Выключен' };
+  if (source.kind === 'local') return { tone: balance.tone, label: balance.label };
+  if (balance.partial) return { tone: 'warn', label: 'Не все группы доступны' };
+  if (balance.label === 'Исчерпан') return { tone: 'danger', label: reset ? `Исчерпан до ${reset}` : 'Исчерпан' };
+  if (balance.label === 'В резерве') return { tone: 'warn', label: 'В резерве', title: 'Остаток оставлен для личной работы' };
+  if (balance.label === 'Нет свежих данных') return { tone: 'warn', label: 'Нет свежих данных' };
+  if (balance.remaining !== undefined || balance.label === 'Без лимита') return { tone: 'ok', label: 'Доступен' };
+  return { tone: 'muted', label: 'Нет данных' };
 }
 
 function ReserveControl({ source, reserve, onSave }) {
@@ -130,7 +136,7 @@ function ReserveControl({ source, reserve, onSave }) {
   );
 }
 
-function QuotaDetails({ source, reading, usage, balance, now, catalog, reserve, quotaGroups }) {
+function QuotaDetails({ source, reading, usage, balance, now, catalog, reserve, quotaGroups, quota }) {
   if (source.kind === 'local') {
     return (
       <section className="ap-section">
@@ -163,20 +169,9 @@ function QuotaDetails({ source, reading, usage, balance, now, catalog, reserve, 
           {key === 'gemini' ? 'Gemini' : 'Claude и GPT'} · лимит исчерпан до {formatShortDateTime(exhaustedUntil)}
         </p>
       ))}
-      {windows.length ? windows.map((window, index) => {
-        const used = quotaPercent(window);
-        const reset = resetLabel(window.resetsAt, now);
-        return (
-          <div className="accounts-quota" key={window.name + ':' + (window.group || '') + ':' + index}>
-            <div className="ap-row accounts-between">
-              <span>{windowLabel(window.name, window.group) || 'Лимит'}</span>
-              <strong>{window.unlimited ? 'Без лимита' : (100 - used) + '%'}</strong>
-            </div>
-            {used !== null && <Gauge value={100 - used} tone={usedTone(used)} />}
-            {reset && <small>Сброс {reset}</small>}
-          </div>
-        );
-      }) : !until && <p className="accounts-muted">{source.off ? 'Аккаунт выключен.' : reserve?.reason === 'exhausted' ? 'Лимит исчерпан.' : 'Нет данных о лимитах.'}</p>}
+      {windows.length && quota?.rows?.length ? (
+        <LimitBars quota={quota} size="regular" className="accounts-limits" />
+      ) : !until && <p className="accounts-muted">{source.off ? 'Аккаунт выключен.' : reserve?.reason === 'exhausted' ? 'Лимит исчерпан.' : 'Нет данных о лимитах.'}</p>}
       {Object.entries(reading?.models || {})
         .filter(([, state]) => state?.exhaustedUntil && new Date(state.exhaustedUntil).getTime() > now)
         .map(([model, state]) => (
@@ -190,7 +185,7 @@ function QuotaDetails({ source, reading, usage, balance, now, catalog, reserve, 
 }
 
 export function AccountDetails({ row, rows, catalog, now, onMutate, onNavigate, onEdit }) {
-  const { source, reading, usage, balance, models, leads, reserve, quotaGroups } = row;
+  const { source, reading, usage, balance, models, leads, reserve, quotaGroups, quota } = row;
   const lock = getMainLockState(source, reading);
   const showsReset = source.kind === 'subscription' && (source.vendor === 'openai' || Boolean(source.resets) || reading?.resetCredits != null);
   const aliases = (reading?.reserve?.accountSources || [])
@@ -225,7 +220,7 @@ export function AccountDetails({ row, rows, catalog, now, onMutate, onNavigate, 
         />
       </div>
       <div className="ap-side-body">
-        <QuotaDetails {...{ source, reading, usage, balance, now, catalog, reserve, quotaGroups }} />
+        <QuotaDetails {...{ source, reading, usage, balance, now, catalog, reserve, quotaGroups, quota }} />
         {source.kind === 'subscription' && (
           <ReserveControl source={source} reserve={balance.partial ? null : reserve} onSave={(value) => updateSource('Резерв изменён', (entry) => {
             if (value) entry.reservePercent = value;
@@ -321,10 +316,16 @@ function SourceTable({ entries, kind, label, activeId, onNavigate }) {
     <table className="accounts-table accounts-source-table" aria-label={label}>
       <colgroup><col /><col /><col /><col /><col /></colgroup>
       <thead>
-        <tr><th scope="col">{label}</th><th scope="col">Агент</th><th scope="col">{local ? 'Состояние' : 'Осталось'}</th><th scope="col">{local ? '' : 'Сброс'}</th><th scope="col">{kind === 'subscription' ? 'Резерв' : ''}</th></tr>
+        <tr>
+          <th scope="col">{label}</th>
+          <th scope="col">Агент</th>
+          <th scope="col">{local ? 'Модель' : 'Осталось'}</th>
+          <th scope="col">Состояние</th>
+          <th scope="col"><span className="accounts-sr">Открыть</span></th>
+        </tr>
       </thead>
       <tbody>
-        {entries.map(({ source, reading, balance, agents, reset, resetTitle }) => (
+        {entries.map(({ source, reading, balance, agents, quota, state }) => (
           <tr
             key={source.id}
             data-selected={source.id === activeId}
@@ -350,20 +351,18 @@ function SourceTable({ entries, kind, label, activeId, onNavigate }) {
               </button>
             </td>
             <td className="accounts-secondary">{agents.length ? agents.join(' · ') : '—'}</td>
+            <td className="accounts-limits-cell">
+              {local || quota.kind === 'off'
+                ? <span className="accounts-secondary">{(local && reading?.model) || '—'}</span>
+                : <LimitBars quota={quota} />}
+            </td>
             <td>
-              <span className="accounts-balance" data-tone={balance.tone}>
-                {balance.Icon && <balance.Icon size={15} />}
-                {balance.remaining !== undefined && <Gauge value={balance.remaining} tone={balance.tone} />}
-                {balance.label}
+              <span className="accounts-state" data-tone={state.tone} title={state.title}>
+                {balance.Icon && state.tone !== 'ok' && <balance.Icon size={14} aria-hidden="true" />}
+                {state.label}
               </span>
             </td>
-            <td className="accounts-secondary" title={resetTitle}>{local ? '' : reset || '—'}</td>
-            <td>
-              <div className="ap-row accounts-between">
-                <span className="accounts-secondary">{source.kind === 'subscription' ? (reading?.reserve?.percent ?? source.reservePercent ?? 0) + '%' : ''}</span>
-                <ChevronRight size={15} className="accounts-chevron" aria-hidden="true" />
-              </div>
-            </td>
+            <td><ChevronRight size={15} className="accounts-chevron" aria-hidden="true" /></td>
           </tr>
         ))}
       </tbody>
@@ -401,11 +400,13 @@ export function accountRows(scheme, catalog, status, nowMs) {
     const agents = [...new Set([...assigned, ...leads].map((item) => agentLabel(item.agent, catalog)))];
     const models = [...new Set(assigned.map((ex) => ex.model).filter(Boolean))];
     const resetAt = source.off ? null : usage.exhaustedUntil ?? (reserve?.blocked ? reserve.resetsAt : usage.tightest?.resetsAt);
+    const balance = quotaReading(source, reading, usage, reserve, quotaGroups);
+    const reset = resetLabel(resetAt, nowMs);
     return {
-      source, reading, usage, agents, models, leads, reserve, quotaGroups,
-      balance: quotaReading(source, reading, usage, reserve, quotaGroups),
-      reset: resetLabel(resetAt, nowMs),
+      source, reading, usage, agents, models, leads, reserve, quotaGroups, balance, reset,
       resetTitle: formatShortDateTime(resetAt) || undefined,
+      quota: quotaView(null, source, status?.sources, nowMs),
+      state: accountState(source, balance, reset),
     };
   });
 }

@@ -246,6 +246,13 @@ function registerIpc() {
     return await fetchStatus({ bypassAppCache: force, clearCoreCache: force });
   });
 
+  // The route of the next task for the scheme the window shows, saved or not.
+  handle('route:preview', async (scheme) => {
+    const mod = await ensureCore();
+    if (!scheme || typeof scheme !== 'object' || typeof mod.previewRoutes !== 'function') return null;
+    return await mod.previewRoutes(scheme, { status: lastStatus });
+  });
+
   handle('history', async (days) => {
     const mod = await ensureCore();
     const parsed = Number.isFinite(Number(days)) ? Math.max(1, Math.min(365, Math.round(Number(days)))) : 7;

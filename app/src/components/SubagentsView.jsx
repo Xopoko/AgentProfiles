@@ -1,17 +1,20 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, ArrowRightLeft, ChevronRight, GripVertical, Plus, RotateCcw,
+  AlertTriangle, ArrowRightLeft, ChevronDown, ChevronRight, GripVertical, Plus, RotateCcw,
 } from 'lucide-react';
 import { TASK_SCOPES, agentLabel, modelLabel, sameModel } from '../domain/catalog.js';
 import { executorStatus } from '../domain/executorStatus.js';
-import {
-  accountStatus, accountReserve, formatElapsed, formatShortDate, formatShortDateTime, formatTimeHM, getSourceUsage,
-} from '../domain/format.js';
+import { formatElapsed, formatShortDateTime, formatTimeHM } from '../domain/format.js';
+import { quotaView, resetText } from '../domain/limits.js';
 import {
   applyQueueOrder, moveCardTo, queueOrder, routeMode, setCardOff, setRouteMode, stepCard,
 } from '../domain/queue.js';
+import { cardRoles, routeSummary } from '../domain/routeView.js';
+import { retargetExecutor } from '../domain/selection.js';
 import { InspectorPanel } from './InspectorPanel.jsx';
+import { LimitBars } from './LimitBars.jsx';
 import { ModelNotes } from './ModelNotes.jsx';
+import { ModelPicker } from './ModelPicker.jsx';
 import { AgentGlyph, ModelGlyph } from './nodes/AgentGlyph.jsx';
 import './SubagentsView.css';
 
@@ -36,33 +39,6 @@ const MODES = [
 const EVENT_LABELS = { reset: 'Сброс', limit: 'Лимит', fallback: 'Переезд' };
 const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
-function resetLabel(value, nowMs) {
-  const ms = value ? new Date(value).getTime() : NaN;
-  if (!Number.isFinite(ms) || ms <= nowMs) return null;
-  return new Date(nowMs).toDateString() === new Date(ms).toDateString() ? formatTimeHM(ms) : formatShortDate(ms);
-}
-
-function cardBalance(executor, source, statuses, nowMs) {
-  if (!source) return { label: 'Нет аккаунта', tone: 'muted' };
-  if (source.off) return { label: 'Аккаунт выключен', tone: 'muted' };
-  // A local model has no quota; whether it answers is the card's state.
-  if (source.kind === 'local') return { label: 'Без лимита', tone: 'muted' };
-  const reading = accountStatus(source, statuses, executor.model);
-  const usage = getSourceUsage(source, reading, nowMs);
-  const reserve = accountReserve(reading, nowMs);
-  const resetAt = usage.exhaustedUntil ?? (reserve?.blocked ? reserve.resetsAt : usage.tightest?.resetsAt);
-  const reset = resetLabel(resetAt, nowMs);
-  const resetTitle = formatShortDateTime(resetAt) || undefined;
-  if (usage.exhausted || usage.percent === 100 || reserve?.reason === 'exhausted') {
-    return { label: '0%', remaining: 0, tone: 'danger', reset, resetTitle };
-  }
-  if (usage.percent == null) {
-    return { label: usage.windows.some((window) => window.unlimited) ? 'Без лимита' : 'Нет данных', tone: 'muted', reset, resetTitle };
-  }
-  const remaining = 100 - usage.percent;
-  return { label: remaining + '%', remaining, tone: remaining <= 10 ? 'danger' : remaining <= 25 ? 'warn' : 'ok', reset, resetTitle };
-}
-
 function cardName(executor, catalog) {
   return modelLabel(executor.model, catalog);
 }
@@ -82,37 +58,41 @@ function leadSummary(scheme, catalog) {
     }));
 }
 
-function statusSentence(cards, scheme, catalog, statusPending) {
-  if (scheme.subagents?.enabled === false) {
-    return { tone: 'warn', text: 'Субагенты выключены: поручения выполняет сам ведущий агент.' };
-  }
-  const taker = cards.find((card) => card.state.kind === 'ready');
-  // Until the first limits arrive, no card is known to be ready yet: that is not an alarm.
-  if (!taker && cards.length && statusPending) return { tone: 'default', text: 'Проверяю лимиты аккаунтов…' };
-  if (!taker) {
-    return cards.length
-      ? { tone: 'danger', text: 'Сейчас задачу взять некому: у всех карточек нет лимита, связи или они выключены.' }
-      : { tone: 'warn', text: 'Добавьте первую карточку: агент, модель и аккаунт.' };
-  }
-  const skipped = cards
-    .slice(0, cards.indexOf(taker))
-    .filter((card) => card.state.kind === 'exhausted' || card.state.kind === 'reserved')
-    .slice(0, 2)
-    .map((card) => {
-      const who = card.source?.name || cardName(card.executor, catalog);
-      if (card.state.kind === 'reserved') return `${who} бережёт резерв`;
-      return card.balance.reset ? `${who} исчерпан до ${card.balance.reset}` : `${who} исчерпан`;
-    });
-  const who = [cardName(taker.executor, catalog), agentLabel(taker.executor.agent, catalog), taker.source?.name]
-    .filter(Boolean).join(' · ');
-  return { tone: 'default', text: [`Задачи берёт ${who}.`, ...skipped.map((line) => line + '.')].join(' ') };
-}
-
-function Gauge({ value, tone }) {
+function RouteHeadline({ summary, catalog, selectedId, onOpen }) {
   return (
-    <span className="sa-gauge" data-tone={tone} aria-hidden="true">
-      <span style={{ width: value + '%' }} />
-    </span>
+    <section
+      className="sa-route"
+      data-tone={summary.tone}
+      data-testid="queue-status"
+      aria-live="polite"
+      aria-busy={summary.pending ? 'true' : undefined}
+    >
+      {summary.lines.length ? summary.lines.map((line) => (
+        <p className="sa-route-line" key={line.label}>
+          <span className="sa-route-label">{line.label} </span>
+          <button
+            type="button"
+            className="sa-route-who"
+            aria-pressed={selectedId === line.id}
+            title="Открыть карточку"
+            onClick={() => onOpen(line.id)}
+          >
+            <ModelGlyph modelId={line.modelId} agentId={line.agent} size={26} catalog={catalog} />
+            <span className="sa-route-name">
+              <strong>{line.model}</strong>
+              <span className="sa-route-via"> · {line.via}</span>
+            </span>
+          </button>
+        </p>
+      )) : <p className="sa-route-text">{summary.gap || summary.text}</p>}
+      {summary.lines.length > 0 && summary.gap && <p className="sa-route-gap">{summary.gap}</p>}
+      {summary.skipped.length > 0 && (
+        <p className="sa-route-skipped">
+          {summary.skipped.length === 1 ? 'Пропущена ' : 'Пропущены: '}{summary.skipped.join('; ')}.
+        </p>
+      )}
+      {summary.note && <p className="sa-route-note">{summary.note}</p>}
+    </section>
   );
 }
 
@@ -139,16 +119,20 @@ function useFlip(listRef, key) {
 }
 
 function QueueRow({
-  card, index, catalog, mode, selected, dragging, running, onSelect, onToggle, onStep, onGrab,
+  card, index, catalog, mode, selected, dragging, running, picking, onSelect, onToggle, onStep, onGrab, onPickModel,
 }) {
-  const { executor, source, state, balance, follower } = card;
+  const { executor, source, quota, role, follower } = card;
   const name = cardName(executor, catalog);
+  const account = sourceName(source);
   const scope = TASK_SCOPES.find((item) => item.id === executor.tasks && item.id !== 'all');
   const tags = mode === 'priority' ? [] : card.tags;
   const off = executor.off === true;
-  const badge = running > 0
-    ? { tone: 'run', label: running > 1 ? `В работе · ${running}` : 'В работе' }
-    : { tone: state.tone, label: state.label };
+  const altStep = (event) => {
+    if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+      event.preventDefault();
+      onStep(executor.id, event.key === 'ArrowUp' ? -1 : 1);
+    }
+  };
   return (
     <li
       className={[
@@ -156,12 +140,16 @@ function QueueRow({
       ].filter(Boolean).join(' ')}
       data-card={executor.id}
       data-testid={`card-${executor.id}`}
-      data-state={state.kind}
+      data-state={card.state.kind}
+      data-role={role?.kind || 'idle'}
+      onClick={(event) => {
+        if (!event.target.closest('button, input, a')) onSelect(executor.id);
+      }}
     >
       <button
         type="button"
         className="sa-grip"
-        aria-label={`Переместить ${name} · ${sourceName(source)}`}
+        aria-label={`Переместить ${name} · ${account}`}
         title="Перетащите или нажмите ↑ ↓"
         onPointerDown={(event) => onGrab(event, executor.id)}
         onKeyDown={(event) => {
@@ -174,45 +162,63 @@ function QueueRow({
         <GripVertical size={17} aria-hidden="true" />
       </button>
       <span className="sa-rank" aria-hidden="true">{index + 1}</span>
-      <button
-        type="button"
-        className="sa-identity"
-        aria-pressed={selected}
-        onClick={() => onSelect(executor.id)}
-        onKeyDown={(event) => {
-          if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
-            event.preventDefault();
-            onStep(executor.id, event.key === 'ArrowUp' ? -1 : 1);
-          }
-        }}
-      >
+      <div className="sa-identity">
         <ModelGlyph modelId={executor.model} agentId={executor.agent} size={30} catalog={catalog} />
-        <span className="sa-names">
-          <strong title={executor.model}>{name}</strong>
-          <small>
+        <div className="sa-names">
+          <div className="sa-title">
+            <button
+              type="button"
+              className="sa-model"
+              aria-haspopup="dialog"
+              aria-expanded={picking}
+              aria-label={`Модель: ${name}. Сменить`}
+              title={`${executor.model} · сменить модель`}
+              onClick={(event) => onPickModel(executor.id, event.currentTarget)}
+              onKeyDown={altStep}
+            >
+              <strong>{name}</strong>
+              <ChevronDown size={15} aria-hidden="true" />
+            </button>
+            {tags.length > 0 && (
+              <span className="sa-tags">
+                {tags.slice(0, 3).map((tag) => <span className="ap-tag match" key={tag}>{tag}</span>)}
+                {tags.length > 3 && <span className="sa-more">+{tags.length - 3}</span>}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            className="sa-open"
+            aria-pressed={selected}
+            aria-label={`Настройки карточки ${name} · ${agentLabel(executor.agent, catalog)} · ${account}`}
+            onClick={() => onSelect(executor.id)}
+            onKeyDown={altStep}
+          >
             <AgentGlyph agentId={executor.agent} size={13} />
-            {agentLabel(executor.agent, catalog)} · {sourceName(source)}
-            {executor.effort && <span className="sa-effort">{executor.effort}</span>}
-            {scope && <span className="sa-scope">{scope.label}</span>}
-          </small>
-        </span>
-      </button>
-      <span className="sa-tags">
-        {tags.slice(0, 3).map((tag) => <span className="ap-tag match" key={tag}>{tag}</span>)}
-        {tags.length > 3 && <span className="sa-more">+{tags.length - 3}</span>}
-      </span>
-      <span className="sa-balance" data-tone={balance.tone} title={balance.resetTitle && `Сброс ${balance.resetTitle}`}>
-        {balance.remaining !== undefined && <Gauge value={balance.remaining} tone={balance.tone} />}
-        <span className="sa-balance-label">{balance.label}</span>
-        {balance.reset && <small>{balance.reset}</small>}
-      </span>
-      <span className="sa-state" data-tone={badge.tone} title={state.title}>{badge.label}</span>
+            <span className="sa-via">{agentLabel(executor.agent, catalog)} · {account}</span>
+            {executor.effort && <span className="sa-chip">{executor.effort}</span>}
+            {scope && <span className="sa-chip">{scope.label}</span>}
+            <ChevronRight size={14} className="sa-open-mark" aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+      <div className="sa-limits">
+        <LimitBars quota={quota} />
+      </div>
+      <div className="sa-role">
+        {role && <span className="sa-pill" data-tone={role.tone} title={role.title}>{role.label}</span>}
+        {running > 0 && (
+          <span className="sa-running-count" title="Субагенты этой карточки работают сейчас">
+            {running > 1 ? `В работе · ${running}` : 'В работе'}
+          </span>
+        )}
+      </div>
       <button
         type="button"
         role="switch"
         className="switch"
         aria-checked={!off}
-        aria-label={`${off ? 'Включить' : 'Выключить'} ${name} · ${sourceName(source)}`}
+        aria-label={`${off ? 'Включить' : 'Выключить'} ${name} · ${account}`}
         onClick={() => onToggle(executor.id, !off)}
       />
     </li>
@@ -271,25 +277,28 @@ function EventList({ events, sources }) {
 }
 
 export function SubagentsView({
-  scheme, catalog, status, statusPending, nowMs, runs, events, problems, selected, onSelect, onMutate, onAddCard, onOpenRun,
-  onDuplicateExecutor, onDeleteExecutor, onDeleteSource,
+  scheme, catalog, status, statusPending, statusError, routePreview, nowMs, runs, events, problems, selected, onSelect, onMutate,
+  onAddCard, onOpenRun, onOpenAccount, onDuplicateExecutor, onDeleteExecutor, onDeleteSource,
 }) {
   const listRef = useRef(null);
   const [drag, setDrag] = useState(null);
+  const [picker, setPicker] = useState(null);
   const [announce, setAnnounce] = useState('');
   const mode = routeMode(scheme);
+  const enabled = scheme.subagents?.enabled !== false;
   const sources = useMemo(() => new Map((scheme.sources || []).map((source) => [source.id, source])), [scheme.sources]);
   const order = useMemo(() => queueOrder(scheme), [scheme]);
   const profiles = scheme.rules?.selection?.models || scheme.rules?.savedSelection?.models || [];
   const tagsOf = (model) => profiles.find((profile) => sameModel(profile?.model, model))?.tags || [];
   const runningBy = new Map();
   for (const run of status.running || []) if (run.executor) runningBy.set(run.executor, (runningBy.get(run.executor) || 0) + 1);
+  const resetOf = (value) => resetText(value, nowMs);
 
   const shown = drag ? drag.order : order;
   const cards = shown.map((executor, index) => {
     const source = sources.get(executor.source) || null;
     const state = executorStatus(executor, source, status.sources?.[executor.source], nowMs, {
-      subagentsEnabled: scheme.subagents?.enabled !== false,
+      subagentsEnabled: enabled,
       gateway: status.services?.gateway,
       statuses: status.sources,
     });
@@ -298,17 +307,53 @@ export function SubagentsView({
       executor,
       source,
       state,
-      balance: cardBalance(executor, source, status.sources, nowMs),
+      quota: statusPending && source && !source.off && source.kind !== 'local'
+        ? { kind: 'pending' }
+        : quotaView(executor, source, status.sources, nowMs),
       tags: tagsOf(executor.model),
       follower: Boolean(previous && sameModel(previous.model, executor.model)),
     };
   });
+  const roles = cardRoles(cards, { preview: routePreview, enabled, resetOf });
+  for (const card of cards) card.role = roles.get(card.executor.id) || null;
   useFlip(listRef, shown.map((executor) => executor.id).join('|'));
 
-  const summary = statusSentence(cards, scheme, catalog, statusPending);
   const leads = leadSummary(scheme, catalog);
+  const summary = routeSummary(cards, roles, {
+    preview: routePreview, enabled, leads: leads.length, mode, catalog, statusPending, statusError, resetOf,
+  });
   const running = (runs || []).filter((run) => run.status === 'running');
   const selectedCard = selected?.type === 'executor' ? selected.id : null;
+  const pickerCard = picker && order.find((executor) => executor.id === picker.id);
+
+  function openPicker(id, anchor) {
+    setPicker((current) => (current?.id === id ? null : { id, anchor, error: '' }));
+  }
+
+  function closePicker(restoreFocus) {
+    const anchor = picker?.anchor;
+    setPicker(null);
+    if (restoreFocus) anchor?.focus();
+  }
+
+  function pickModel(model) {
+    const executor = pickerCard;
+    if (!executor) return;
+    const result = retargetExecutor(structuredClone(scheme), executor.id, model, catalog);
+    if (!result.ok) {
+      setPicker({ ...picker, error: `Ни один агент из схемы не запускает «${model}».` });
+      return;
+    }
+    closePicker(true);
+    if (result.model === executor.model && !result.switched) return;
+    const label = modelLabel(result.model, catalog);
+    const message = result.switched
+      ? `${label} запускает ${agentLabel(result.agent, catalog)}: карточка перешла на ${agentLabel(result.agent, catalog)} · ${sourceName(sources.get(result.source))}`
+      : `Модель: ${label}`;
+    onMutate(message, (draft) => {
+      retargetExecutor(draft, executor.id, model, catalog);
+    });
+  }
 
   function commit(next, moved) {
     const ids = next.map((executor) => executor.id);
@@ -361,8 +406,18 @@ export function SubagentsView({
     <div className="ap-page subagents-view" data-testid="subagents-view">
       <div className="ap-main sa-main">
         <header className="sa-head">
-          <h1>Субагенты</h1>
-          <p className="sa-status" data-tone={summary.tone} data-testid="queue-status">{summary.text}</p>
+          <h1 className="sa-sr">Субагенты</h1>
+          <div className="sa-head-row">
+            <RouteHeadline
+              summary={summary}
+              catalog={catalog}
+              selectedId={selectedCard}
+              onOpen={(id) => onSelect(selectedCard === id ? null : { type: 'executor', id })}
+            />
+            <button type="button" className="ap-button" onClick={onAddCard} data-testid="add-card">
+              <Plus size={17} aria-hidden="true" /> Карточка
+            </button>
+          </div>
           {leads.length ? leads.map((lead) => (
             <button
               key={lead.id}
@@ -384,7 +439,8 @@ export function SubagentsView({
         </header>
 
         <div className="sa-toolbar">
-          <div className="sa-modes" role="radiogroup" aria-label="Как выбирать модель">
+          <span className="sa-modes-label" id="sa-modes-label">Как выбирать модель</span>
+          <div className="sa-modes" role="radiogroup" aria-labelledby="sa-modes-label">
             {MODES.map((item) => (
               <button
                 key={item.id}
@@ -409,10 +465,6 @@ export function SubagentsView({
               </button>
             ))}
           </div>
-          <span className="ap-grow" />
-          <button type="button" className="ap-button" onClick={onAddCard} data-testid="add-card">
-            <Plus size={17} aria-hidden="true" /> Карточка
-          </button>
         </div>
         <div className="sa-hint-row">
           <p className="sa-mode-hint">{MODES.find((item) => item.id === mode).hint}</p>
@@ -456,6 +508,8 @@ export function SubagentsView({
                 selected={selectedCard === card.executor.id}
                 dragging={drag?.id === card.executor.id}
                 running={runningBy.get(card.executor.id) || 0}
+                picking={picker?.id === card.executor.id}
+                onPickModel={openPicker}
                 onSelect={(id) => onSelect(selectedCard === id ? null : { type: 'executor', id })}
                 onToggle={(id, off) => onMutate(off ? 'Карточка выключена' : 'Карточка включена', (draft) => setCardOff(draft, id, off))}
                 onStep={step}
@@ -473,6 +527,17 @@ export function SubagentsView({
           <p className="sa-foot">Карточки одной модели стоят подряд: сначала выбирается модель, потом её аккаунт.</p>
         )}
         <div className="sa-live" aria-live="polite">{announce}</div>
+        {pickerCard && picker.anchor?.isConnected && (
+          <ModelPicker
+            anchor={picker.anchor}
+            scheme={scheme}
+            executor={pickerCard}
+            catalog={catalog}
+            error={picker.error}
+            onPick={pickModel}
+            onClose={closePicker}
+          />
+        )}
       </div>
 
       {selected ? (
@@ -483,7 +548,7 @@ export function SubagentsView({
           status={status}
           problems={problems}
           onClearSelection={() => onSelect(null)}
-          onSelect={onSelect}
+          onSelect={(entity) => (entity?.type === 'source' && onOpenAccount ? onOpenAccount(entity.id) : onSelect(entity))}
           onMutate={onMutate}
           onDuplicateExecutor={onDuplicateExecutor}
           onDeleteExecutor={onDeleteExecutor}
@@ -492,6 +557,7 @@ export function SubagentsView({
           renderExecutorExtra={(executor) => (
             <ModelNotes key={executor.model} scheme={scheme} catalog={catalog} model={executor.model} onMutate={onMutate} />
           )}
+          executorRole={selectedCard ? roles.get(selectedCard) || null : null}
           nowMs={nowMs}
         />
       ) : (

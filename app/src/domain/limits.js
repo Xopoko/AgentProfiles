@@ -1,0 +1,104 @@
+import { inferModelVendor } from './catalog.js';
+import {
+  accountReserve, accountStatus, currentWindows, formatShortDate, formatShortDateTime, formatTimeHM, quotaPercent,
+} from './format.js';
+
+const WINDOW_NAMES = { '5h': '5 ч', week: 'неделя', month: 'месяц' };
+const WINDOW_ORDER = { '5h': 0, week: 1, month: 2 };
+
+function ms(value) {
+  const time = value == null ? NaN : new Date(value).getTime();
+  return Number.isFinite(time) ? time : NaN;
+}
+
+// Google keeps one quota for Gemini and a grouped one for Claude and GPT models;
+// without a model every window of the account counts.
+export function modelWindows(model, source, reading, nowMs) {
+  const vendor = inferModelVendor(model);
+  return currentWindows(reading, nowMs).filter((window) => {
+    if (source?.vendor !== 'google' || !model) return true;
+    if (vendor === 'google') return !window.group;
+    if (vendor === 'anthropic' || vendor === 'openai') return /claude.*gpt/i.test(window.group || '');
+    return false;
+  });
+}
+
+// A reset later today reads as a time, a later one as a date.
+export function resetText(value, nowMs) {
+  const at = ms(value);
+  if (!Number.isFinite(at) || at <= nowMs) return '';
+  return new Date(nowMs).toDateString() === new Date(at).toDateString() ? formatTimeHM(at) : formatShortDate(at);
+}
+
+export function leftTone(left) {
+  if (left == null) return 'muted';
+  return left <= 10 ? 'danger' : left <= 25 ? 'warn' : 'ok';
+}
+
+function groupName(group) {
+  if (!group) return '';
+  return /claude/i.test(group) ? 'Claude/GPT' : group;
+}
+
+/**
+ * The limits a card runs on (or, without a card, the whole account): one row per quota
+ * window, what is left of it and when it resets.
+ * kind: windows | exhausted | unlimited | local | off | none | unknown.
+ */
+export function quotaView(executor, source, statuses, nowMs) {
+  if (!source) return { kind: 'none', label: 'Нет аккаунта', rows: [] };
+  if (source.off) return { kind: 'off', label: 'Аккаунт выключен', rows: [] };
+  if (source.kind === 'local') {
+    return statuses?.[source.id]?.ok === false
+      ? { kind: 'offline', label: 'Сервер не отвечает', rows: [] }
+      : { kind: 'local', label: 'Без лимита', rows: [] };
+  }
+  const reading = accountStatus(source, statuses, executor?.model);
+  if (!reading) return { kind: 'unknown', label: 'Остаток неизвестен', rows: [] };
+
+  const reserve = accountReserve(reading, nowMs);
+  const reservePercent = reserve?.percent > 0 ? Math.min(100, reserve.percent) : 0;
+  const rows = modelWindows(executor?.model, source, reading, nowMs)
+    .filter((window) => window.unlimited || quotaPercent(window) !== null)
+    .sort((a, b) => (WINDOW_ORDER[a.name] ?? 9) - (WINDOW_ORDER[b.name] ?? 9))
+    .map((window) => {
+      const used = quotaPercent(window);
+      const left = window.unlimited ? null : 100 - used;
+      const name = WINDOW_NAMES[window.name] || window.name || 'лимит';
+      return {
+        key: `${window.name}:${window.group || ''}`,
+        label: executor?.model || !window.group ? name : `${name} · ${groupName(window.group)}`,
+        left,
+        tone: leftTone(left),
+        reset: resetText(window.resetsAt, nowMs),
+        resetTitle: formatShortDateTime(window.resetsAt),
+        resetsAt: ms(window.resetsAt),
+        unlimited: Boolean(window.unlimited),
+      };
+    });
+
+  const until = ms(reading.exhaustedUntil);
+  if (until > nowMs || reserve?.reason === 'exhausted') {
+    const at = until > nowMs ? until : reserve.resetsAt;
+    return {
+      kind: 'exhausted',
+      label: 'Лимит исчерпан',
+      reset: resetText(at, nowMs),
+      resetTitle: formatShortDateTime(at),
+      rows,
+      reservePercent,
+    };
+  }
+  if (!rows.length) {
+    return { kind: 'unknown', label: 'Остаток неизвестен', title: reading.ok === false ? reading.error : undefined, rows };
+  }
+  if (rows.every((row) => row.unlimited)) return { kind: 'unlimited', label: 'Без лимита', rows };
+  const tightest = rows.reduce((low, row) => (row.left != null && (low == null || row.left < low.left) ? row : low), null);
+  return {
+    kind: 'windows',
+    rows,
+    reservePercent,
+    reserved: reserve?.blocked === true && reserve.reason === 'threshold',
+    tone: tightest ? tightest.tone : 'muted',
+  };
+}

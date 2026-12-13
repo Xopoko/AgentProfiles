@@ -450,6 +450,23 @@ export default function App() {
     scheduleSave();
   }, [scheduleSave, setStacks, showToast]);
 
+  // The core answers where the next task goes for the scheme on screen, saved or not.
+  // It waits for the first status: without it the gateway would read as down.
+  const [routePreview, setRoutePreview] = useState(null);
+  useEffect(() => {
+    if (!scheme || !api?.routePreview || statusUpdatedAt === null) return undefined;
+    let current = true;
+    const timer = setTimeout(() => {
+      api.routePreview(scheme)
+        .then((next) => { if (current) setRoutePreview(next || { error: 'ядро не ответило' }); })
+        .catch((err) => { if (current) setRoutePreview({ error: err?.message || 'ядро не ответило' }); });
+    }, 120);
+    return () => {
+      current = false;
+      clearTimeout(timer);
+    };
+  }, [api, scheme, status, statusUpdatedAt]);
+
   const runs = useMemo(() => mergeRuns(status, statsHistory.recentRuns, scheme), [status, statsHistory.recentRuns, scheme]);
   const executors = useMemo(() => queueExecutors(scheme), [scheme]);
 
@@ -595,6 +612,8 @@ export default function App() {
                 catalog={catalog}
                 status={status}
                 statusPending={statusUpdatedAt === null && !statusError}
+                statusError={statusUpdatedAt === null ? statusError || '' : ''}
+                routePreview={api?.routePreview ? routePreview : undefined}
                 nowMs={shownNow}
                 runs={runs}
                 events={recentEvents}
@@ -604,6 +623,7 @@ export default function App() {
                 onMutate={mutateScheme}
                 onAddCard={() => setDialog({ kind: 'model', model: '' })}
                 onOpenRun={(id) => navigate('history', id)}
+                onOpenAccount={(id) => navigate('accounts', id)}
                 onDuplicateExecutor={duplicateExecutor}
                 onDeleteExecutor={deleteExecutor}
                 onDeleteSource={deleteSource}

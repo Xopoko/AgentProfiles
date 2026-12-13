@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
 import {
   X,
   Lock,
@@ -11,6 +11,7 @@ import {
   Shield,
   Sliders,
   BookOpen,
+  ChevronDown,
   ChevronRight,
   PanelRightClose,
 } from 'lucide-react';
@@ -19,9 +20,7 @@ import {
   SANDBOX_MODES,
   TASK_SCOPES,
   SOURCE_KINDS,
-  VENDOR_GROUPS,
   agentLabel,
-  checkModelCompatibility,
   compatibleModelsFor,
   compatibleSourcesFor,
   defaultEffortFor,
@@ -30,14 +29,16 @@ import {
   executorDisplayTitle,
   getMainLockState,
   hasEffortSuffix,
-  inferModelVendor,
   isMainSource,
   modelEfforts,
   modelLabel,
 } from '../domain/catalog.js';
 import { RUNNERS, fitExecutor, isRoutablePair, retargetExecutor } from '../domain/selection.js';
 import { accountStatus, formatCountdown, getSourceUsage, quotaPercent, windowLabel } from '../domain/format.js';
+import { quotaView } from '../domain/limits.js';
 import { queueExecutors, queueOrder } from '../domain/queue.js';
+import { LimitBars } from './LimitBars.jsx';
+import { ModelPicker } from './ModelPicker.jsx';
 import { AgentGlyph, ModelGlyph } from './nodes/AgentGlyph.jsx';
 import './InspectorPanel.css';
 
@@ -55,6 +56,7 @@ export function InspectorPanel({
   onDeleteSource,
   onCollapse,
   renderExecutorExtra,
+  executorRole,
   nowMs,
 }) {
   if (!scheme) return null;
@@ -96,7 +98,11 @@ export function InspectorPanel({
           scheme={scheme}
           sources={sources}
           catalog={catalog}
+          statuses={status?.sources}
+          role={executorRole || null}
+          nowMs={nowMs}
           onClose={onClearSelection}
+          onSelect={onSelect}
           onMutate={onMutate}
           onDuplicate={() => onDuplicateExecutor(entity.executor.id)}
           onDelete={() => onDeleteExecutor(entity.executor.id)}
@@ -250,15 +256,26 @@ function takesAnyModel(executor, src) {
   return false;
 }
 
-function modelGroups(models, catalog) {
-  return VENDOR_GROUPS.map((group) => ({
-    ...group,
-    models: models.filter((m) => inferModelVendor(m.id, catalog) === group.id),
-  })).filter((group) => group.models.length);
+const TASK_NAMES = { all: 'Все', writers: 'Пишущие', 'read-only': 'Чтение' };
+const TASK_HINTS = {
+  all: 'Берёт любые поручения',
+  writers: 'Только поручения, которые меняют файлы',
+  'read-only': 'Только поручения без правок: поиск, обзор, проверка',
+};
+
+// What the top of the panel says when the queue gave the card no role.
+function cardState(role, { off, routing, position }) {
+  if (role) return role;
+  if (off) return { tone: 'muted', label: 'Выключена', title: 'Карточка пропускается, место в очереди сохраняется' };
+  if (!routing) return { tone: 'muted', label: 'Субагенты выключены', title: 'Поручения выполняет сам ведущий агент' };
+  return { tone: 'muted', label: `${position}-я в очереди · в запасе` };
 }
 
-function retargetNote(result, model, sources, catalog) {
-  if (!result.ok) return `Ни один агент не запускает ${modelLabel(model, catalog)}`;
+function accountName(source) {
+  return source ? source.name || source.id : 'нет аккаунта';
+}
+
+function retargetNote(result, sources, catalog) {
   if (!result.switched) return '';
   const source = sources.find((s) => s.id === result.source);
   const title = executorDisplayTitle({ agent: result.agent }, source, catalog);
@@ -270,14 +287,20 @@ function ExecutorInspector({
   scheme,
   sources,
   catalog,
+  statuses,
+  role,
+  nowMs,
   onClose,
+  onSelect,
   onMutate,
   onDuplicate,
   onDelete,
   extra,
 }) {
+  const uid = useId();
   const [note, setNote] = useState('');
-  const [customModel, setCustomModel] = useState('');
+  const [picker, setPicker] = useState(null);
+  const [moreOpen, setMoreOpen] = useState(false);
   const src = sources.find((s) => s.id === executor.source) || null;
   const compatSources = compatibleSourcesFor(executor.agent, sources, catalog);
   const sourceList = compatSources.some((s) => s.id === executor.source)
@@ -285,13 +308,9 @@ function ExecutorInspector({
     : [src, ...compatSources].filter(Boolean);
   const agentList = (catalog?.agents || []).filter((a) => RUNNERS.has(a.id) || a.id === executor.agent);
   const supported = isRoutablePair(executor.agent, src, catalog);
-
   const compatModels = compatibleModelsFor(executor.agent, src, catalog);
-  const catalogModels = (catalog?.models || []).filter((m) => m?.id && !m.hidden);
-  const modelList = catalogModels.some((m) => m.id === executor.model)
-    ? catalogModels
-    : [{ id: executor.model, label: modelLabel(executor.model, catalog) }, ...catalogModels];
-  const runsHere = (modelId) => supported && checkModelCompatibility(executor.agent, modelId, src, catalog).ok;
+  const quota = quotaView(executor, src, statuses, nowMs);
+  const modelName = modelLabel(executor.model, catalog);
 
   const efforts = modelEfforts(executor.model, executor.agent, catalog);
   const showEffort = efforts.length > 0 || (Boolean(executor.effort) && !hasEffortSuffix(executor.model));
@@ -299,7 +318,12 @@ function ExecutorInspector({
   const allAllowed = !allowedModels || allowedModels.length === 0;
   const anyModel = takesAnyModel(executor, src);
   const isOff = Boolean(executor.off);
-  const position = queueOrder(scheme).findIndex((e) => e.id === executor.id) + 1;
+  const scope = executor.tasks || 'all';
+  const state = cardState(role, {
+    off: isOff,
+    routing: scheme.subagents?.enabled !== false,
+    position: queueOrder(scheme).findIndex((e) => e.id === executor.id) + 1,
+  });
 
   const updateExecutor = (label, patchFn) => {
     onMutate(label, (draft) => {
@@ -343,16 +367,54 @@ function ExecutorInspector({
     });
   };
 
-  // Every model choice, typed or picked, goes through retargetExecutor.
-  const handleModelChange = (rawModel) => {
-    const nextModel = rawModel.trim();
-    if (!nextModel) return;
-    const preview = retargetExecutor(structuredClone(scheme), executor.id, nextModel, catalog);
-    setNote(retargetNote(preview, nextModel, sources, catalog));
-    if (!preview.ok || (preview.model === executor.model && !preview.switched)) return;
-    onMutate(`Модель: ${modelLabel(preview.model, catalog)}`, (draft) => {
-      retargetExecutor(draft, executor.id, nextModel, catalog);
+  const openPicker = (anchor) => {
+    setPicker((current) => (current ? null : { anchor, error: '' }));
+  };
+
+  const closePicker = (restoreFocus) => {
+    const anchor = picker?.anchor;
+    setPicker(null);
+    if (restoreFocus) anchor?.focus();
+  };
+
+  // Every model choice, picked or typed, goes through retargetExecutor.
+  const pickModel = (model) => {
+    const result = retargetExecutor(structuredClone(scheme), executor.id, model, catalog);
+    if (!result.ok) {
+      setPicker((current) => current && { ...current, error: `Ни один агент из схемы не запускает «${model}».` });
+      return;
+    }
+    closePicker(true);
+    setNote(retargetNote(result, sources, catalog));
+    if (result.model === executor.model && !result.switched) return;
+    const label = modelLabel(result.model, catalog);
+    const agent = agentLabel(result.agent, catalog);
+    const target = sources.find((s) => s.id === result.source);
+    const message = result.switched
+      ? `${label} запускает ${agent}: карточка перешла на ${agent} · ${accountName(target)}`
+      : `Модель: ${label}`;
+    onMutate(message, (draft) => {
+      retargetExecutor(draft, executor.id, model, catalog);
     });
+  };
+
+  const pickScope = (id) => {
+    if (id === scope) return;
+    const item = TASK_SCOPES.find((t) => t.id === id);
+    updateExecutor(`Задачи: ${item.label.toLowerCase()}`, (ex) => {
+      if (id === 'all') delete ex.tasks;
+      else ex.tasks = id;
+    });
+  };
+
+  const scopeKeyDown = (event) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    const at = Math.max(0, TASK_SCOPES.findIndex((t) => t.id === scope));
+    const step = event.key === 'ArrowRight' ? 1 : TASK_SCOPES.length - 1;
+    const group = event.currentTarget.parentElement;
+    pickScope(TASK_SCOPES[(at + step) % TASK_SCOPES.length].id);
+    requestAnimationFrame(() => group?.querySelector('[aria-checked="true"]')?.focus());
   };
 
   const toggleAllowedModel = (modelId) => {
@@ -362,7 +424,7 @@ function ExecutorInspector({
     const asWithout = anyModel
       ? next.length === compatModels.length
       : next.length === 1 && next[0] === executor.model;
-    updateExecutor('Разрешённые модели обновлены', (ex) => {
+    updateExecutor('Другие модели карточки обновлены', (ex) => {
       if (next.length === 0 || asWithout) {
         delete ex.models;
       } else {
@@ -372,10 +434,10 @@ function ExecutorInspector({
   };
 
   return (
-    <div className="insp-body">
+    <div className="insp-body insp-card">
       <div className="panel-head">
         <ModelGlyph modelId={executor.model} agentId={executor.agent} size={22} catalog={catalog} />
-        <h2 title={executor.id}>{modelLabel(executor.model, catalog)}</h2>
+        <h2 title={executor.id}>{modelName}</h2>
         <button type="button" className="icon-btn" onClick={onClose} aria-label="Закрыть карточку">
           <X size={15} />
         </button>
@@ -384,15 +446,9 @@ function ExecutorInspector({
       <div className="insp-scroll">
         <div className="insp-section">
           <div className="switch-row">
-            <div>
-              <div className="row-label">Берёт задачи</div>
-              <div className="row-hint">
-                {isOff
-                  ? 'Выключена и пропускается, место в очереди сохраняется'
-                  : supported
-                    ? `${position}-я в очереди`
-                    : 'Маршрутизатор пропускает эту связку'}
-              </div>
+            <div className="insp-state" id={`${uid}-state`}>
+              <span className="insp-pill" data-tone={state.tone}>{state.label}</span>
+              {state.title && <p className="insp-state-why">{state.title}</p>}
             </div>
             <button
               type="button"
@@ -400,6 +456,8 @@ function ExecutorInspector({
               role="switch"
               aria-checked={!isOff}
               aria-label="Карточка берёт задачи"
+              aria-describedby={`${uid}-state`}
+              title={isOff ? 'Включить карточку' : 'Выключить карточку'}
               onClick={() =>
                 updateExecutor(isOff ? 'Карточка включена' : 'Карточка выключена', (ex) => {
                   if (isOff) delete ex.off;
@@ -410,37 +468,24 @@ function ExecutorInspector({
           </div>
         </div>
 
-        <div className="insp-section insp-fields">
-          <label className="field">
+        <section className="insp-section insp-fields" aria-labelledby={`${uid}-run`}>
+          <h3 className="insp-title" id={`${uid}-run`}>Что запускает</h3>
+          <div className="field">
             <span>Модель</span>
-            <select value={executor.model} onChange={(e) => handleModelChange(e.target.value)}>
-              {modelGroups(modelList, catalog).map((group) => (
-                <optgroup key={group.id} label={group.label}>
-                  {group.models.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {modelLabel(m.id, catalog)} ({m.id}){m.id !== executor.model && !runsHere(m.id) ? ' · другой агент' : ''}
-                    </option>
-                  ))}
-                </optgroup>
-              ))}
-            </select>
-          </label>
-          <form
-            className="field insp-custom-model"
-            onSubmit={(e) => {
-              e.preventDefault();
-              handleModelChange(customModel);
-              setCustomModel('');
-            }}
-          >
-            <input
-              type="text"
-              value={customModel}
-              placeholder="Другая модель: id"
-              aria-label="Другая модель"
-              onChange={(e) => setCustomModel(e.target.value)}
-            />
-          </form>
+            <button
+              type="button"
+              className="insp-model"
+              aria-haspopup="dialog"
+              aria-expanded={Boolean(picker)}
+              aria-label={`Модель: ${modelName}. Сменить`}
+              title={executor.model}
+              onClick={(event) => openPicker(event.currentTarget)}
+            >
+              <ModelGlyph modelId={executor.model} agentId={executor.agent} size={18} catalog={catalog} />
+              <span className="insp-model-name">{modelName}</span>
+              <ChevronDown size={15} aria-hidden="true" />
+            </button>
+          </div>
           {note && (
             <div className="notice insp-note" role="status" data-testid="executor-retarget-note">
               <AlertCircle size={15} />
@@ -470,21 +515,34 @@ function ExecutorInspector({
             </div>
           )}
 
-          <label className="field">
-            <span>Аккаунт</span>
-            <select value={executor.source} onChange={(e) => handleSourceChange(e.target.value)}>
-              {sourceList.map((s) => (
-                <option key={s.id} value={s.id}>
-                  {s.name}
-                  {s.off ? ' (выкл)' : ''}
-                </option>
-              ))}
-            </select>
-          </label>
+          <div className="insp-account">
+            <label className="field">
+              <span>Аккаунт</span>
+              <select value={executor.source} onChange={(e) => handleSourceChange(e.target.value)}>
+                {sourceList.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                    {s.off ? ' (выкл)' : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <div className="insp-limits">
+              <LimitBars quota={quota} size="regular" />
+            </div>
+            <button
+              type="button"
+              className="link-btn insp-link"
+              disabled={!src}
+              onClick={() => onSelect?.({ type: 'source', id: executor.source })}
+            >
+              Настройки аккаунта
+            </button>
+          </div>
 
           {showEffort && (
             <label className="field">
-              <span>Effort</span>
+              <span>Рассуждение (effort)</span>
               <select
                 value={executor.effort || ''}
                 onChange={(e) => {
@@ -504,101 +562,126 @@ function ExecutorInspector({
               </select>
             </label>
           )}
+        </section>
 
-          <div className="field">
-            <span>Задачи</span>
-            <div className="seg-inline" role="radiogroup" aria-label="Тип задач">
-              {TASK_SCOPES.map((t) => {
-                const cur = executor.tasks || 'all';
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    role="radio"
-                    aria-checked={cur === t.id}
-                    onClick={() =>
-                      updateExecutor(`Задачи: ${t.label.toLowerCase()}`, (ex) => {
-                        if (t.id === 'all') delete ex.tasks;
-                        else ex.tasks = t.id;
-                      })
-                    }
-                  >
-                    {t.id === 'all' ? 'Все' : t.id === 'writers' ? 'Пишущие' : 'Чтение'}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {executor.agent === 'codex' && (
-            <div className="switch-row compact">
-              <div>
-                <div className="row-label">Чистый профиль</div>
-                <div className="row-hint">Без личных MCP и скиллов</div>
-              </div>
+        <section className="insp-section" aria-labelledby={`${uid}-tasks`}>
+          <h3 className="insp-title" id={`${uid}-tasks`}>Задачи</h3>
+          <div
+            className="seg-inline"
+            role="radiogroup"
+            aria-labelledby={`${uid}-tasks`}
+            aria-describedby={`${uid}-tasks-hint`}
+          >
+            {TASK_SCOPES.map((t) => (
               <button
+                key={t.id}
                 type="button"
-                className="switch sm"
-                role="switch"
-                aria-checked={executor.clean !== false}
-                aria-label="Чистый профиль Codex"
-                onClick={() =>
-                  updateExecutor(
-                    executor.clean !== false ? 'Чистый профиль выключен' : 'Чистый профиль включён',
-                    (ex) => {
-                      ex.clean = ex.clean === false;
-                    }
-                  )
-                }
-              />
-            </div>
-          )}
-        </div>
-
-        <div className="insp-section">
-          <div className="field">
-            <div className="field-row">
-              <span>Модели по тегу</span>
-              <button
-                type="button"
-                className="link-btn"
-                onClick={() =>
-                  updateExecutor(
-                    allAllowed ? 'Выбор моделей по тегу' : anyModel ? 'Разрешены все модели агента' : 'Только своя модель',
-                    (ex) => {
-                      if (allAllowed) ex.models = [executor.model || compatModels[0]?.id].filter(Boolean);
-                      else delete ex.models;
-                    }
-                  )
-                }
+                role="radio"
+                aria-checked={scope === t.id}
+                tabIndex={scope === t.id || !TASK_NAMES[scope] ? 0 : -1}
+                onClick={() => pickScope(t.id)}
+                onKeyDown={scopeKeyDown}
               >
-                {allAllowed ? (anyModel ? 'выбрать вручную' : 'добавить модели') : anyModel ? 'все доступные' : 'только своя'}
+                {TASK_NAMES[t.id]}
               </button>
-            </div>
-            {allAllowed ? (
-              <div className="row-hint">
-                {anyModel ? 'Берёт все совместимые модели агента на этом аккаунте' : 'Запускает только свою модель, другие теги не берёт'}
-              </div>
-            ) : (
-              <div className="check-chips">
-                {compatModels.map((m) => {
-                  const checked = allowedModels.includes(m.id);
-                  return (
-                    <label key={m.id} className={`check-chip ${checked ? 'is-on' : ''}`}>
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => toggleAllowedModel(m.id)}
-                      />
-                      <span>{modelLabel(m.id, catalog)}</span>
-                    </label>
-                  );
-                })}
+            ))}
+          </div>
+          <p className="row-hint" id={`${uid}-tasks-hint`}>{TASK_HINTS[scope] || TASK_HINTS.all}</p>
+        </section>
+
+        {extra}
+
+        <section className="insp-more">
+          <button
+            type="button"
+            className="insp-more-toggle"
+            aria-expanded={moreOpen}
+            aria-controls={`${uid}-more`}
+            onClick={() => setMoreOpen((open) => !open)}
+          >
+            Дополнительно
+            <ChevronDown size={16} aria-hidden="true" />
+          </button>
+          <div className="insp-more-body" id={`${uid}-more`} hidden={!moreOpen}>
+            {executor.agent === 'codex' && (
+              <div className="switch-row">
+                <div>
+                  <div className="row-label">Чистый профиль</div>
+                  <div className="row-hint">Без личных MCP и скиллов</div>
+                </div>
+                <button
+                  type="button"
+                  className="switch sm"
+                  role="switch"
+                  aria-checked={executor.clean !== false}
+                  aria-label="Чистый профиль Codex"
+                  onClick={() =>
+                    updateExecutor(
+                      executor.clean !== false ? 'Чистый профиль выключен' : 'Чистый профиль включён',
+                      (ex) => {
+                        ex.clean = ex.clean === false;
+                      }
+                    )
+                  }
+                />
               </div>
             )}
+
+            <div className="insp-more-row">
+              <div className="field-row">
+                <div className="row-label">Какие ещё модели берёт</div>
+                <button
+                  type="button"
+                  className="link-btn insp-link"
+                  onClick={() =>
+                    updateExecutor(
+                      allAllowed
+                        ? 'Другие модели: выбор вручную'
+                        : anyModel
+                          ? 'Другие модели: все модели агента'
+                          : 'Другие модели: только своя',
+                      (ex) => {
+                        if (allAllowed) ex.models = [executor.model || compatModels[0]?.id].filter(Boolean);
+                        else delete ex.models;
+                      }
+                    )
+                  }
+                >
+                  {allAllowed ? (anyModel ? 'выбрать вручную' : 'добавить модели') : anyModel ? 'все модели агента' : 'только своя'}
+                </button>
+              </div>
+              <p className="row-hint">
+                {!allAllowed
+                  ? 'Если для поручения выбрана одна из отмеченных моделей, карточка запустит её.'
+                  : anyModel
+                    ? 'Если для поручения выбрана другая модель этого агента, карточка запустит и её.'
+                    : 'Только свою модель. Поручение для другой модели возьмёт другая карточка.'}
+              </p>
+              {!allAllowed && (
+                <div className="check-chips">
+                  {compatModels.map((m) => {
+                    const checked = allowedModels.includes(m.id);
+                    return (
+                      <label key={m.id} className={`check-chip ${checked ? 'is-on' : ''}`}>
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => toggleAllowedModel(m.id)}
+                        />
+                        <span>{modelLabel(m.id, catalog)}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="insp-more-row">
+              <div className="row-label">ID карточки</div>
+              <code className="insp-card-id">{executor.id}</code>
+            </div>
           </div>
-        </div>
-        {extra}
+        </section>
       </div>
 
       <div className="insp-foot">
@@ -611,6 +694,18 @@ function ExecutorInspector({
           Удалить
         </button>
       </div>
+
+      {picker && picker.anchor?.isConnected && (
+        <ModelPicker
+          anchor={picker.anchor}
+          scheme={scheme}
+          executor={executor}
+          catalog={catalog}
+          error={picker.error}
+          onPick={pickModel}
+          onClose={closePicker}
+        />
+      )}
     </div>
   );
 }

@@ -243,13 +243,220 @@
   margin-top: 1px;
 }
 
-.insp-custom-model {
-  margin-top: -4px;
-}
-
 .insp-static {
   min-height: 32px;
   display: flex;
   align-items: center;
   color: var(--text);
+}
+
+/* Card panel */
+.insp-state {
+  display: grid;
+  justify-items: start;
+  gap: 5px;
+  min-width: 0;
+}
+
+.insp-pill {
+  max-width: 100%;
+  padding: 3px 10px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--inset);
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 560;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 16%, transparent);
+}
+
+.insp-pill[data-tone="accent"] { background: var(--ink); color: var(--on-ink); }
+.insp-pill[data-tone="warn"] { background: var(--warn-soft); color: var(--warn); }
+.insp-pill[data-tone="danger"] { background: var(--danger-soft); color: var(--danger); }
+.insp-pill[data-tone="muted"] { background: none; padding-left: 0; color: var(--text-3); font-weight: 500; box-shadow: none; }
+
+.insp-state-why {
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.insp-card .insp-title {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -.2px;
+}
+
+.insp-model {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  padding: 0 8px 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--inset);
+  color: var(--text);
+  font-size: 13.5px;
+  text-align: left;
+  transition: border-color 150ms var(--ease);
+}
+
+.insp-model-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.insp-model > svg {
+  color: var(--text-3);
+  transition: color 150ms var(--ease);
+}
+
+.insp-model:hover,
+.insp-card .field select:not(:focus):hover {
+  border-color: var(--line-strong);
+}
+
+.insp-model:hover > svg,
+.insp-model[aria-expanded="true"] > svg {
+  color: var(--text);
+}
+
+.insp-model:focus-visible,
+.insp-model[aria-expanded="true"] {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.insp-model:disabled {
+  border-color: var(--line);
+}
+
+.insp-model:disabled > svg {
+  color: var(--text-3);
+}
+
+.insp-account {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.insp-limits {
+  padding-top: 2px;
+}
+
+.insp-link {
+  align-self: flex-start;
+  margin: -2px -4px;
+  padding: 2px 4px;
+  border-radius: 5px;
+}
+
+.insp-card .insp-link:disabled {
+  text-decoration: none;
+}
+
+.insp-card .seg-inline button {
+  transition: color 150ms var(--ease);
+}
+
+.insp-card .seg-inline button:hover {
+  color: var(--text);
+}
+
+.insp-card .seg-inline + .row-hint {
+  margin-top: -4px;
+}
+
+.insp-more {
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.insp-more-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: calc(100% + 16px);
+  min-height: 34px;
+  margin: -5px -8px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -.2px;
+  text-align: left;
+  transition: background-color 150ms var(--ease);
+}
+
+.insp-more-toggle > svg {
+  color: var(--text-3);
+  transition: transform 200ms var(--ease), color 150ms var(--ease);
+}
+
+.insp-more-toggle:hover {
+  background: var(--inset);
+}
+
+.insp-more-toggle:hover > svg {
+  color: var(--text);
+}
+
+.insp-more-toggle[aria-expanded="true"] > svg {
+  transform: rotate(180deg);
+}
+
+.insp-more-toggle:disabled {
+  background: none;
+}
+
+.insp-more-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-top: 14px;
+}
+
+.insp-more-body[hidden] {
+  display: none;
+}
+
+.insp-more-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.insp-more-row .row-hint {
+  margin-top: 0;
+}
+
+.insp-card-id {
+  overflow-wrap: anywhere;
+  color: var(--text-3);
+  font-family: var(--mono);
+  font-size: 12px;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .insp-model,
+  .insp-model > svg,
+  .insp-more-toggle,
+  .insp-more-toggle > svg,
+  .insp-card .seg-inline button {
+    transition: none;
+  }
 }

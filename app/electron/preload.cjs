@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld(
     updateAgent: (agentId) => ipcRenderer.invoke('orch:agent:update', agentId),
     status: (opts) => ipcRenderer.invoke('orch:status', opts),
     history: (days) => ipcRenderer.invoke('orch:history', days),
+    routePreview: (scheme) => ipcRenderer.invoke('orch:route:preview', scheme),
     onSchemeChanged: (callback) => {
       if (typeof callback !== 'function') return () => {};
       const listener = () => callback();

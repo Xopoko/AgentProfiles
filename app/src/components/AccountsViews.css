@@ -111,10 +111,11 @@
 
 .accounts-source-row[data-selected="true"] td:first-child { border-radius: 10px 0 0 10px; }
 .accounts-source-row[data-selected="true"] td:last-child { border-radius: 0 10px 10px 0; }
-.accounts-source-table col:nth-child(1) { width: 25%; }
-.accounts-source-table col:nth-child(2) { width: 23%; }
-.accounts-source-table col:nth-child(3) { width: 24%; }
-.accounts-source-table col:nth-child(4) { width: 14%; }
+.accounts-source-table col:nth-child(1) { width: 24%; }
+.accounts-source-table col:nth-child(2) { width: 16%; }
+.accounts-source-table col:nth-child(3) { width: 34%; }
+.accounts-source-table col:nth-child(4) { width: 19%; }
+.accounts-source-table td:last-child { text-align: right; }
 .accounts-agent-table col:nth-child(1),
 .accounts-service-table col:nth-child(1) { width: 25%; }
 .accounts-agent-table col:nth-child(2),
@@ -127,12 +128,37 @@
 .accounts-lead { gap: 10px; }
 .accounts-lead .icon-btn { margin-left: -4px; color: var(--text-3); }
 
-.accounts-balance, .accounts-identity, .accounts-update {
+.accounts-identity, .accounts-update {
   display: flex;
   align-items: center;
   gap: 10px;
 }
-.accounts-balance { font-size: 14px; font-variant-numeric: tabular-nums; }
+
+.accounts-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 14px;
+  font-weight: 520;
+}
+
+.accounts-view .accounts-state[data-tone="ok"] { color: var(--text-2); font-weight: 450; }
+.accounts-state[data-tone="ok"]::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ok);
+}
+
+.accounts-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
 .accounts-identity {
   max-width: 100%;
   min-width: 0;
@@ -173,29 +199,7 @@ button.accounts-identity {
 .accounts-view [data-tone="warn"] { color: var(--warn); }
 .accounts-view [data-tone="danger"] { color: var(--danger); }
 .accounts-view [data-tone="muted"] { color: var(--text-3); }
-.accounts-view .accounts-balance[data-tone="ok"] { color: var(--text); }
-.accounts-balance[data-tone="ok"] svg { color: var(--ok); }
-.accounts-gauge {
-  display: block;
-  min-width: 16px;
-  width: min(8vw, 126px);
-  height: 5px;
-  overflow: hidden;
-  border-radius: 8px;
-  background: var(--line-strong);
-  color: var(--ok);
-}
-.accounts-gauge span {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: currentColor;
-  transition: width 180ms var(--ease);
-}
-.accounts-quota { margin-top: 17px; }
-.accounts-quota > .ap-row { margin-bottom: 8px; }
-.accounts-quota .accounts-gauge { width: 100%; }
-.accounts-quota > small { display: block; color: var(--text-3); margin-top: 6px; font-size: 12.5px; }
+.accounts-limits { margin-top: 16px; }
 .accounts-view .accounts-message { font-size: 13px; }
 .accounts-model-limit { margin-top: 10px; }
 .accounts-model-limit span:last-child { white-space: nowrap; }
@@ -288,8 +292,8 @@ button.accounts-identity {
   .accounts-identity { gap: 9px; font-size: 15px; }
   .accounts-identity small { font-size: 12px; }
   .accounts-table td { font-size: 14px; }
-  .accounts-balance { gap: 6px; }
-  .accounts-source-table .accounts-gauge { width: 28%; }
+  .accounts-source-table .lb { grid-template-columns: minmax(36px, max-content) minmax(30px, 1fr) 38px; }
+  .accounts-source-table .lb-reset { display: none; }
 }
 
 @container (max-width: 580px) {
@@ -297,12 +301,12 @@ button.accounts-identity {
   .accounts-page-title .accounts-search { width: min(257px, 51vw); }
   .accounts-table th { font-size: 12.5px; }
   .accounts-table td { height: 62px; font-size: 13px; }
-  .accounts-table .accounts-balance { font-size: 12.5px; }
-  .accounts-balance .accounts-gauge, .accounts-chevron { display: none; }
+  .accounts-state { font-size: 12.5px; }
+  .accounts-chevron { display: none; }
   .accounts-source-table col:nth-child(1) { width: 29%; }
-  .accounts-source-table col:nth-child(2) { width: 21%; }
-  .accounts-source-table col:nth-child(3) { width: 24%; }
-  .accounts-source-table col:nth-child(4) { width: 13%; }
+  .accounts-source-table col:nth-child(2) { width: 17%; }
+  .accounts-source-table col:nth-child(3) { width: 32%; }
+  .accounts-source-table col:nth-child(4) { width: 22%; }
   .accounts-agent-table col:nth-child(1),
   .accounts-service-table col:nth-child(1) { width: 29%; }
   .accounts-agent-table col:nth-child(2),
@@ -320,5 +324,4 @@ button.accounts-identity {
 
 @media (prefers-reduced-motion: reduce) {
   .accounts-spin { animation: none; }
-  .accounts-gauge span { transition: none; }
 }

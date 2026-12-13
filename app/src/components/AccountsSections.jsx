@@ -11,6 +11,7 @@ const DISPLAY_ORDER = ['claude-code', 'codex', 'antigravity', 'copilot', 'openco
 
 function agoLabel(updatedAt, nowMs) {
   const seconds = Math.max(0, Math.floor((nowMs - updatedAt) / 1000));
+  if (seconds < 10) return 'только что';
   if (seconds < 60) return seconds + ' с назад';
   const minutes = Math.floor(seconds / 60);
   if (minutes < 60) return minutes + ' мин назад';

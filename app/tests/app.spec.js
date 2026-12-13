@@ -10,11 +10,11 @@ const STORED = fixture.scheme.subagents.levels.flatMap((level) => level.executor
 
 // The fake bridge answers like the main process. `load` adds fields to the load
 // reply; `saveReplies` are returned by the next saves instead of a plain 200.
-async function installFakeApi(page, data = fixture, { load = {}, saveReplies = [], statusPending = false } = {}) {
+async function installFakeApi(page, data = fixture, { load = {}, saveReplies = [], statusPending = false, routePreview } = {}) {
   // Limits in the fixture are read at the moment of its status snapshot.
   await page.clock.setFixedTime(new Date(fixture.status.at));
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.addInitScript(([data, loadExtra, replies, pending]) => {
+  await page.addInitScript(([data, loadExtra, replies, pending, preview]) => {
     let currentScheme = JSON.parse(JSON.stringify(data.scheme));
     let etag = 'etag-1';
     let saveCount = 0;
@@ -52,8 +52,9 @@ async function installFakeApi(page, data = fixture, { load = {}, saveReplies = [
       },
       onSchemeChanged: () => () => {},
       onStatusUpdated: () => () => {},
+      ...(preview && { routePreview: async () => JSON.parse(JSON.stringify(preview)) }),
     };
-  }, [data, load, saveReplies, statusPending]);
+  }, [data, load, saveReplies, statusPending, routePreview ?? null]);
 }
 
 async function open(page) {
@@ -71,7 +72,7 @@ const card = (page, id) => page.getByTestId(`card-${id}`);
 const savedCard = (scheme, id) => scheme?.subagents.levels.flatMap((level) => level.executors).find((ex) => ex.id === id);
 
 async function openCard(page, id) {
-  await card(page, id).locator('.sa-identity').click();
+  await card(page, id).locator('.sa-open').click();
   return page.getByTestId('inspector');
 }
 
@@ -90,8 +91,8 @@ test('the queue lists the cards in stored order and marks the running one', asyn
   await open(page);
   expect(await shownOrder(page)).toEqual(STORED);
   await expect(page.getByRole('radio', { name: 'По порядку' })).toHaveAttribute('aria-checked', 'true');
-  await expect(card(page, 'codex-second').locator('.sa-state')).toHaveText('В работе');
-  await expect(card(page, 'codex-main').locator('.sa-state')).not.toHaveText('В работе');
+  await expect(card(page, 'codex-second').locator('.sa-running-count')).toHaveText('В работе');
+  await expect(card(page, 'codex-main').locator('.sa-running-count')).toHaveCount(0);
   await expect(page.getByTestId('queue-status')).toContainText('Задачи берёт Sol 6.2');
   expect(await page.evaluate(() => window.__savedCalls)).toEqual([]);
 });
@@ -101,6 +102,60 @@ test('before the first limits arrive the status line waits instead of raising an
   await open(page);
   await expect(page.getByTestId('queue-status')).toHaveText('Проверяю лимиты аккаунтов…');
   await expect(page.getByTestId('queue-status')).not.toHaveAttribute('data-tone', 'danger');
+});
+
+const SECOND_OUT = { executor: 'codex-second', reason: 'source-exhausted', model: 'gpt-6.2-sol', resetsAt: '2026-12-17T14:46:00.000Z' };
+const takenByMain = (skipped) => ({ ok: true, executor: 'codex-main', source: 'openai-main', model: 'gpt-6.2-sol', substituted: false, skipped });
+
+test('the core route names who takes tasks and why the cards above are skipped', async ({ page }) => {
+  await installFakeApi(page, fixture, {
+    routePreview: {
+      at: fixture.status.at,
+      writers: takenByMain([SECOND_OUT, { executor: 'claude-local', reason: 'tasks-mismatch', tasks: 'read-only' }]),
+      readOnly: takenByMain([SECOND_OUT]),
+    },
+  });
+  await open(page);
+  const status = page.getByTestId('queue-status');
+  await expect(status).toContainText('Задачи берёт Sol 6.2 · Codex · Main');
+  await expect(status).toContainText('Sol 6.2 · Second — лимит до 17 дек');
+  await expect(card(page, 'codex-second').locator('.sa-pill')).toHaveText('Лимит до 17 дек');
+  await expect(card(page, 'codex-main').locator('.sa-pill')).toHaveText('Берёт задачи');
+  await expect(card(page, 'claude-local').locator('.sa-pill')).toHaveCount(0);
+});
+
+test('when nobody can take a task the headline names the nearest reset', async ({ page }) => {
+  const none = { ok: false, reason: 'exhausted', error: '', skipped: [SECOND_OUT] };
+  await installFakeApi(page, fixture, { routePreview: { at: fixture.status.at, writers: none, readOnly: none } });
+  await open(page);
+  const status = page.getByTestId('queue-status');
+  await expect(status).toHaveAttribute('data-tone', 'danger');
+  await expect(status).toContainText('Сейчас задачу взять некому. Ближайший сброс: Second, 17 дек.');
+});
+
+test('the model name opens a picker, and a model another agent runs moves the card there', async ({ page }) => {
+  await installFakeApi(page);
+  await open(page);
+  await card(page, 'codex-second').locator('.sa-model').click();
+  const picker = page.getByTestId('model-picker');
+  await picker.getByRole('textbox', { name: 'Найти модель' }).fill('opus');
+  await picker.locator('[data-model="claude-opus-5-5"]').click();
+  await expect(picker).toHaveCount(0);
+  await expect(page.getByTestId('toast')).toContainText('карточка перешла на Claude Code · Claude');
+  await expect.poll(() => lastSaved(page).then((scheme) => savedCard(scheme, 'codex-second')))
+    .toMatchObject({ agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-5' });
+});
+
+test('Escape closes the model picker without a change and returns focus to the model name', async ({ page }) => {
+  await installFakeApi(page);
+  await open(page);
+  const trigger = card(page, 'codex-main').locator('.sa-model');
+  await trigger.click();
+  await expect(page.getByTestId('model-picker')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('model-picker')).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  expect(await page.evaluate(() => window.__savedCalls)).toEqual([]);
 });
 
 test('dragging a card saves one card per level, a card dragged out of its model group takes the group along', async ({ page }) => {
@@ -172,7 +227,10 @@ test('picking a model another agent runs moves the card to that agent and accoun
   await installFakeApi(page);
   await open(page);
   const inspector = await openCard(page, 'codex-second');
-  await inspector.getByRole('combobox', { name: /^Модель/ }).selectOption('claude-opus-5-5');
+  await inspector.getByRole('button', { name: /^Модель/ }).click();
+  const picker = page.getByTestId('model-picker');
+  await picker.getByRole('textbox', { name: 'Найти модель' }).fill('opus');
+  await picker.locator('[data-model="claude-opus-5-5"]').click();
   await expect(page.getByTestId('executor-retarget-note')).toContainText('Claude Code');
   await expect(inspector.getByRole('combobox', { name: /^Агент/ })).toHaveValue('claude-code');
   await expect(inspector.getByRole('combobox', { name: /^Аккаунт/ })).toHaveValue('anthropic');
@@ -214,7 +272,7 @@ test('a new card lands after its model group or last for a new model, and opens'
   const sol = 'codex-openai-own-gpt-6-2-sol';
   const withSol = [...STORED.slice(0, 2), sol, ...STORED.slice(2)];
   await expect.poll(() => shownOrder(page)).toEqual(withSol);
-  await expect(card(page, sol).locator('.sa-identity')).toHaveAttribute('aria-pressed', 'true');
+  await expect(card(page, sol).locator('.sa-open')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByTestId('inspector').getByRole('combobox', { name: /^Аккаунт/ })).toHaveValue('openai-own');
   await expect.poll(() => savedLevels(page)).toEqual(oneCardPerLevel(withSol));
 
@@ -224,7 +282,7 @@ test('a new card lands after its model group or last for a new model, and opens'
   await dialog.getByRole('button', { name: 'Добавить' }).click();
   const opus = 'claude-code-anthropic-claude-opus-5-5';
   await expect.poll(() => shownOrder(page)).toEqual([...withSol, opus]);
-  await expect(card(page, opus).locator('.sa-identity')).toHaveAttribute('aria-pressed', 'true');
+  await expect(card(page, opus).locator('.sa-open')).toHaveAttribute('aria-pressed', 'true');
   await expect.poll(() => savedLevels(page)).toEqual(oneCardPerLevel([...withSol, opus]));
 });
 
@@ -235,7 +293,7 @@ test('a duplicate follows its card, a deleted card leaves no empty level', async
   await inspector.getByRole('button', { name: 'Дублировать' }).click();
   const duplicated = [...STORED.slice(0, 3), 'agy-2', ...STORED.slice(3)];
   await expect.poll(() => shownOrder(page)).toEqual(duplicated);
-  await expect(card(page, 'agy-2').locator('.sa-identity')).toHaveAttribute('aria-pressed', 'true');
+  await expect(card(page, 'agy-2').locator('.sa-open')).toHaveAttribute('aria-pressed', 'true');
   await expect.poll(() => savedLevels(page)).toEqual(oneCardPerLevel(duplicated));
 
   inspector = await openCard(page, 'qwen');
@@ -364,9 +422,12 @@ test('accounts show what is left and lock auto resets for the Main account', asy
   await installFakeApi(page);
   await open(page);
   await page.getByRole('tab', { name: 'Аккаунты' }).click();
-  await expect(page.getByTestId('source-row-openai-main').locator('.accounts-balance')).toHaveText('66%');
-  await expect(page.getByTestId('source-row-openai-second').locator('.accounts-balance')).toHaveText('1%');
-  await expect(page.getByTestId('source-row-anthropic').locator('.accounts-balance')).toHaveText('38%');
+  const left = (id, name) => page.getByTestId(`source-row-${id}`).getByRole('meter', { name });
+  await expect(left('openai-main', /^5 ч: осталось 88%/)).toBeVisible();
+  await expect(left('openai-main', /^неделя: осталось 66%/)).toBeVisible();
+  await expect(left('openai-second', /^неделя: осталось 1%/)).toBeVisible();
+  await expect(left('anthropic', /^неделя: осталось 38%/)).toBeVisible();
+  await expect(page.getByTestId('source-row-openai-second').locator('.accounts-state')).toHaveText('Доступен');
 
   const details = page.getByRole('complementary', { name: 'Настройки аккаунта' });
   const resets = page.getByTestId('source-autoreset');
@@ -430,7 +491,7 @@ test('a picked run shows its details and opens its card', async ({ page }) => {
   await expect(details).toContainText('Gemini 4 Neon');
   await details.getByRole('button', { name: 'Открыть карточку' }).click();
   await expect(page.getByRole('tab', { name: 'Субагенты' })).toHaveAttribute('aria-selected', 'true');
-  await expect(card(page, 'agy').locator('.sa-identity')).toHaveAttribute('aria-pressed', 'true');
+  await expect(card(page, 'agy').locator('.sa-open')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByTestId('inspector').getByRole('combobox', { name: /^Аккаунт/ })).toHaveValue('google');
 });
 

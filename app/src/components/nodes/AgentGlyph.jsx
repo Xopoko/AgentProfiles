@@ -30,10 +30,12 @@ export function AgentGlyph({ agentId, size = 15, className = '' }) {
   return <Glyph mark={AGENT_MARKS[agentId]} Icon={Cpu} size={size} className={className} />;
 }
 
+// A local model is drawn as a server, not as the agent that happens to run it.
 export function ModelGlyph({ modelId, agentId, size = 24, catalog }) {
   const vendor = inferModelVendor(modelId, catalog);
-  const mark = /^qwen/i.test(modelId) ? AGENT_MARKS.qwen : VENDOR_MARKS[vendor] || AGENT_MARKS[agentId];
-  return <Glyph mark={mark} Icon={Box} size={size} />;
+  if (/^qwen/i.test(modelId)) return <Glyph mark={AGENT_MARKS.qwen} Icon={Box} size={size} />;
+  if (vendor === 'local') return <Glyph mark={null} Icon={Server} size={size} />;
+  return <Glyph mark={VENDOR_MARKS[vendor] || AGENT_MARKS[agentId]} Icon={Box} size={size} />;
 }
 
 export function VendorGlyph({ vendor, size = 18 }) {

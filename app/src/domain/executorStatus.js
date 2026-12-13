@@ -1,7 +1,7 @@
-import { inferModelVendor } from './catalog.js';
 import {
-  accountReserve, currentWindows, formatResetLabel, modelQuota, quotaPercent, sharedExhaustedUntil, windowLabel,
+  accountReserve, formatResetLabel, modelQuota, quotaPercent, sharedExhaustedUntil, windowLabel,
 } from './format.js';
+import { modelWindows } from './limits.js';
 import { RUNNERS } from './selection.js';
 
 const states = {
@@ -20,19 +20,6 @@ function state(kind, title) {
 
 function timestamp(value) {
   return value == null ? NaN : new Date(value).getTime();
-}
-
-function quotaWindows(model, source, sourceStatus, nowMs) {
-  const modelVendor = inferModelVendor(model);
-  return currentWindows(sourceStatus, nowMs).filter((window) => {
-    if (source.vendor !== 'google') return true;
-    // agy usage оставляет основную квоту Gemini без группы.
-    if (modelVendor === 'google') return !window.group;
-    if (modelVendor === 'anthropic' || modelVendor === 'openai') {
-      return /claude.*gpt/i.test(window.group || '');
-    }
-    return false;
-  });
 }
 
 export function executorStatus(
@@ -89,8 +76,11 @@ export function executorStatus(
   if (needsGateway && gateway?.up !== true) return state('unknown', 'Нет данных о шлюзе Claude Code');
   if (sourceStatus?.ok !== true) return state('unknown', 'Не удалось получить данные источника');
 
-  const windows = quotaWindows(model, source, sourceStatus, nowMs);
-  const full = windows.find((window) => quotaPercent(window) === 100);
+  const windows = modelWindows(model, source, sourceStatus, nowMs);
+  // With several windows used up the account comes back when the last of them resets.
+  const full = windows
+    .filter((window) => quotaPercent(window) === 100)
+    .reduce((latest, window) => (!latest || timestamp(window.resetsAt) > timestamp(latest.resetsAt) ? window : latest), null);
   if (full) {
     const reset = formatResetLabel(full.resetsAt, nowMs);
     const name = windowLabel(full.name, full.group) || 'Лимит источника';
