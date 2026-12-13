@@ -1,0 +1,49 @@
+// One wording for every reason the routers give, wherever the window shows it: the queue,
+// the panel, events and History. `label` is the short badge, `text` the plain sentence.
+// Words: аккаунт, карточка, ведущий, сброс, переезд, личный резерв.
+
+export const REASONS = {
+  'source-exhausted': { rank: 1, tone: 'danger', limit: true, label: 'Лимит исчерпан', text: 'Кончился лимит аккаунта' },
+  'model-exhausted': { rank: 1, tone: 'danger', limit: true, label: 'Лимит исчерпан', text: 'Кончился лимит этой модели' },
+  exhausted: { rank: 1, tone: 'danger', limit: true, label: 'Лимиты исчерпаны', text: 'Лимиты кончились у всех подходящих карточек' },
+  'agent-missing': { rank: 2, tone: 'danger', label: 'Не установлен', text: 'Программа агента не установлена' },
+  'missing-source': { rank: 2, tone: 'danger', label: 'Нет аккаунта', text: 'Аккаунт карточки удалён' },
+  'unsupported-agent': { rank: 2, tone: 'danger', label: 'Не запустится', text: 'Этот агент не подключён к субагентам' },
+  'unsupported-source': { rank: 2, tone: 'danger', label: 'Не запустится', text: 'Агент не работает с этим аккаунтом' },
+  'gateway-down': { rank: 3, tone: 'danger', label: 'Шлюз не запущен', text: 'Карточке нужен шлюз лимитов Claude Code, а он не отвечает' },
+  'source-unavailable': { rank: 3, tone: 'danger', label: 'Нет связи', text: 'Аккаунт или локальный сервер не отвечает' },
+  reserve: { rank: 4, tone: 'warn', limit: true, label: 'Бережёт резерв', text: 'Остаток оставлен для личной работы' },
+  'reserve-threshold': { rank: 4, tone: 'warn', limit: true, label: 'Бережёт резерв', text: 'Остаток оставлен для личной работы' },
+  'reserve-unknown': { rank: 5, tone: 'warn', label: 'Резерв не проверен', text: 'Нет свежих данных о лимите, а у аккаунта задан личный резерв' },
+  'executor-off': { rank: 8, tone: 'muted', off: true, label: 'Выключена', text: 'Карточка выключена' },
+  'source-off': { rank: 8, tone: 'muted', off: true, label: 'Аккаунт выключен', text: 'Аккаунт выключен' },
+  'tasks-mismatch': { rank: 9, tone: 'muted', label: 'Другой тип задач', text: 'Карточка не берёт такие поручения' },
+  disabled: { rank: 9, tone: 'muted', label: 'Выключено', text: 'Субагенты выключены' },
+  'local-unavailable': { tone: 'warn', text: 'Локальная модель не ответила' },
+  'local-no-match': { tone: 'warn', text: 'Локальная модель не нашла подходящей модели' },
+  'model-unavailable': { tone: 'warn', text: 'Выбранная модель недоступна' },
+  'preference-unavailable': { tone: 'warn', text: 'Выбранная модель недоступна' },
+  'model-not-offered': { tone: 'danger', text: 'Эту модель не запускает ни одна подходящая карточка' },
+  'model-not-on-scheme': { tone: 'danger', text: 'Запрошенной модели нет среди карточек' },
+  'no-match': { tone: 'warn', text: 'Нет подходящей модели' },
+  'no-eligible': { tone: 'danger', text: 'Нет подходящих карточек' },
+  'no-available-executor': { tone: 'danger', text: 'Нет доступных карточек' },
+  'execution-failed': { tone: 'danger', text: 'Агент завершился с ошибкой' },
+  'executor-failed': { tone: 'danger', text: 'Агент завершился с ошибкой' },
+  fallback: { tone: 'warn', text: 'Переезд на следующую карточку' },
+};
+
+export const EVENT_KINDS = {
+  assigned: 'Назначена карточка',
+  skipped: 'Пропущена',
+  fallback: 'Переезд на следующую карточку',
+  failed: 'Ошибка',
+};
+
+export function reasonText(reason) {
+  return REASONS[reason]?.text || (reason ? String(reason) : '');
+}
+
+export function isLimitReason(reason) {
+  return Boolean(REASONS[reason]?.limit);
+}

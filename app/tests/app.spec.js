@@ -1,90 +1,19 @@
 import { test, expect } from '@playwright/test';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { addBinding, buildProfiles } from '../src/domain/selection.js';
-
-const here = path.dirname(fileURLToPath(import.meta.url));
-const fixture = JSON.parse(fs.readFileSync(path.join(here, 'fixture.json'), 'utf8'));
-const STORED = fixture.scheme.subagents.levels.flatMap((level) => level.executors.map((executor) => executor.id));
-
-// The fake bridge answers like the main process. `load` adds fields to the load
-// reply; `saveReplies` are returned by the next saves instead of a plain 200.
-async function installFakeApi(page, data = fixture, { load = {}, saveReplies = [], statusPending = false, routePreview } = {}) {
-  // Limits in the fixture are read at the moment of its status snapshot.
-  await page.clock.setFixedTime(new Date(fixture.status.at));
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.addInitScript(([data, loadExtra, replies, pending, preview]) => {
-    let currentScheme = JSON.parse(JSON.stringify(data.scheme));
-    let etag = 'etag-1';
-    let saveCount = 0;
-    window.__savedCalls = [];
-    window.__saveReplies = replies;
-
-    window.api = {
-      platform: 'win32',
-      scheme: {
-        load: async () => ({
-          scheme: JSON.parse(JSON.stringify(currentScheme)),
-          source: 'file',
-          problems: [],
-          etag,
-          ...loadExtra,
-        }),
-        save: async (nextScheme, prevEtag, options) => {
-          window.__savedCalls.push({ scheme: JSON.parse(JSON.stringify(nextScheme)), etag: prevEtag, options });
-          const reply = window.__saveReplies.shift();
-          if (reply) return reply;
-          saveCount += 1;
-          currentScheme = JSON.parse(JSON.stringify(nextScheme));
-          etag = `etag-${saveCount + 1}`;
-          return { status: 200, etag, source: 'file' };
-        },
-      },
-      catalog: async () => JSON.parse(JSON.stringify(data.catalog)),
-      status: () => (pending ? new Promise(() => {}) : Promise.resolve(JSON.parse(JSON.stringify(data.status)))),
-      history: async () => JSON.parse(JSON.stringify(data.history)),
-      updates: async () => JSON.parse(JSON.stringify(data.updates || {})),
-      updateAgent: async (agentId) => {
-        window.__updatedAgents = [...(window.__updatedAgents || []), agentId];
-        data.updates = { ...data.updates, [agentId]: { installed: true, available: false } };
-        return { ok: true, output: 'done' };
-      },
-      onSchemeChanged: () => () => {},
-      onStatusUpdated: () => () => {},
-      ...(preview && { routePreview: async () => JSON.parse(JSON.stringify(preview)) }),
-    };
-  }, [data, load, saveReplies, statusPending, routePreview ?? null]);
-}
-
-async function open(page) {
-  await page.goto('/');
-  await expect(page.getByTestId('queue')).toBeVisible();
-}
-
-const shownOrder = (page) => page.getByTestId('queue').locator('[data-card]')
-  .evaluateAll((rows) => rows.map((row) => row.dataset.card));
-const lastSaved = (page) => page.evaluate(() => window.__savedCalls.at(-1)?.scheme ?? null);
-const levelsOf = (scheme) => scheme?.subagents.levels.map((level) => level.executors.map((executor) => executor.id));
-const savedLevels = async (page) => levelsOf(await lastSaved(page));
-const oneCardPerLevel = (ids) => ids.map((id) => [id]);
-const card = (page, id) => page.getByTestId(`card-${id}`);
-const savedCard = (scheme, id) => scheme?.subagents.levels.flatMap((level) => level.executors).find((ex) => ex.id === id);
-
-async function openCard(page, id) {
-  await card(page, id).locator('.sa-open').click();
-  return page.getByTestId('inspector');
-}
-
-async function dragGrip(page, id, targetId, place) {
-  const grip = await card(page, id).locator('.sa-grip').boundingBox();
-  const target = await card(page, targetId).boundingBox();
-  const x = grip.x + grip.width / 2;
-  await page.mouse.move(x, grip.y + grip.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(x, place === 'above' ? target.y + 6 : target.y + target.height - 6, { steps: 12 });
-  await page.mouse.up();
-}
+import {
+  fixture,
+  STORED,
+  installFakeApi,
+  open,
+  shownOrder,
+  lastSaved,
+  savedLevels,
+  oneCardPerLevel,
+  card,
+  savedCard,
+  openCard,
+  dragGrip,
+} from './support.js';
 
 test('the queue lists the cards in stored order and marks the running one', async ({ page }) => {
   await installFakeApi(page);

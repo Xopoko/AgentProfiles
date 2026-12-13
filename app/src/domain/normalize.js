@@ -1,5 +1,6 @@
 import { AGENT_META, KNOWN_MODELS, inferModelVendor } from './catalog.js';
 import { shortFolderName } from './format.js';
+import { isLimitReason, reasonText } from './reasons.js';
 
 function isNestedAgentModelMap(obj) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
@@ -169,18 +170,7 @@ function toMs(entry) {
   return null;
 }
 
-const REASON_TEXT = {
-  'source-exhausted': 'Лимит источника исчерпан',
-  'model-exhausted': 'Лимит модели исчерпан',
-  reserve: 'Достигнут личный резерв',
-  'reserve-threshold': 'Достигнут личный резерв',
-  'reserve-unknown': 'Нет данных для проверки резерва',
-};
-const LIMIT_REASONS = new Set(['source-exhausted', 'model-exhausted', 'reserve', 'reserve-threshold']);
 
-function reasonText(reason) {
-  return REASON_TEXT[reason] || reason || '';
-}
 
 // Fallbacks and limits come from the routing events of each run, with their own time.
 // A limit seen by several runs is shown once, at the moment it was first met.
@@ -194,7 +184,7 @@ function routingEvents(runs) {
       const base = { source: e.source || null, executor: e.executor || null, from: null, to: null, detail: reasonText(e.reason) };
       if (e.kind === 'fallback') {
         events.push({ id: `fb-${run.id || r}-${i}`, at: e.at, type: 'fallback', ...base });
-      } else if (e.kind === 'skipped' && LIMIT_REASONS.has(e.reason)) {
+      } else if (e.kind === 'skipped' && isLimitReason(e.reason)) {
         const key = [e.source, e.reason, e.resetsAt || ''].join('|');
         const seen = limits.get(key);
         if (!seen || Date.parse(e.at) < Date.parse(seen.at)) {

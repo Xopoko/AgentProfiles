@@ -6,6 +6,7 @@ import {
 import { agentLabel, modelLabel } from '../domain/catalog.js';
 import { formatShortDate, formatShortDateTime, shortFolderName } from '../domain/format.js';
 import { queueExecutors } from '../domain/queue.js';
+import { EVENT_KINDS, reasonText } from '../domain/reasons.js';
 import { ModelGlyph } from './nodes/AgentGlyph.jsx';
 import './RunsView.css';
 
@@ -35,40 +36,7 @@ const SELECTION_LABELS = {
   explicit: 'Модель указана в поручении',
 };
 
-const EVENT_LABELS = {
-  assigned: 'Назначена карточка',
-  skipped: 'Пропущен',
-  fallback: 'Переход на резерв',
-  failed: 'Ошибка',
-};
-
-const REASON_LABELS = {
-  'source-exhausted': 'Лимит аккаунта исчерпан',
-  'model-exhausted': 'Лимит модели исчерпан',
-  'local-unavailable': 'Локальная модель недоступна',
-  'local-no-match': 'Локальная модель не нашла совпадения',
-  'source-unavailable': 'Аккаунт недоступен',
-  'model-unavailable': 'Предпочтительная модель недоступна',
-  'execution-failed': 'Ошибка выполнения',
-  'exhausted': 'Лимиты исчерпаны',
-  'no-eligible': 'Нет подходящих карточек',
-  'model-not-offered': 'Модель недоступна у подходящих карточек',
-  'preference-unavailable': 'Предпочтительная модель недоступна',
-  'no-match': 'Нет подходящей модели',
-  'model-not-on-scheme': 'Запрошенной модели нет среди карточек',
-  'no-available-executor': 'Нет доступных карточек',
-  'executor-failed': 'Агент завершился с ошибкой',
-  'reserve': 'Достигнут личный резерв',
-  'reserve-threshold': 'Достигнут личный резерв',
-  'reserve-unknown': 'Нет свежих данных для проверки резерва',
-  'tasks-mismatch': 'Не подходит по доступу к файлам',
-  'source-off': 'Аккаунт выключен',
-  'executor-off': 'Карточка выключена',
-  'missing-source': 'Аккаунт не найден',
-  'unsupported-agent': 'Агент не подключён к маршрутизатору',
-  'gateway-down': 'Шлюз недоступен',
-  'fallback': 'Переход на резерв',
-};
+const EVENT_LABELS = EVENT_KINDS;
 
 function parseTime(value) {
   return value == null ? NaN : new Date(value).getTime();
@@ -134,7 +102,7 @@ function RunTimeline({ run, names, catalog }) {
     steps.push({
       at: event.at,
       title: routeTitle(event, names, catalog) || EVENT_LABELS[event.kind],
-      detail: [REASON_LABELS[event.reason] || event.reason || EVENT_LABELS[event.kind],
+      detail: [(event.reason && reasonText(event.reason)) || EVENT_LABELS[event.kind],
         reset ? `Сброс ${reset}` : null].filter(Boolean).join(' · '),
       model: event.model,
       kind: event.kind,
@@ -142,7 +110,7 @@ function RunTimeline({ run, names, catalog }) {
   }
   if (!run.events?.length) {
     const title = routeTitle(run, names, catalog);
-    if (run.fallback) steps.push({ title: 'Переход на резерв', detail: run.fallback });
+    if (run.fallback) steps.push({ title: EVENT_KINDS.fallback, detail: run.fallback });
     if (title) steps.push({
       title,
       detail: run.status === 'running' ? 'Выполняет задачу' : STATUS_LABELS[run.status],
@@ -264,7 +232,7 @@ function RunDetails({ runs, run, onPick, onNavigate, onClose, names, catalog, no
                     {tags.map((tag) => <li className="ap-tag match" key={tag}>{tag}</li>)}
                   </ul>
                 )}
-                {selection?.reason ? <p className="ap-run-note">{REASON_LABELS[selection.reason] || selection.reason}</p>
+                {selection?.reason ? <p className="ap-run-note">{reasonText(selection.reason)}</p>
                   : mode && <p className="ap-run-note">{mode}</p>}
               </section>
             )}

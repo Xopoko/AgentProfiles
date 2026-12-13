@@ -1,20 +1,16 @@
 // What the queue says about the next task. The core's route preview is the truth; until it
 // answers, the window's own reading of the limits stands in for it.
 import { agentLabel, modelLabel } from './catalog.js';
+import { REASONS } from './reasons.js';
 
-const PROBLEMS = {
-  'source-exhausted': { rank: 1, tone: 'danger', title: 'Кончился лимит аккаунта' },
-  'model-exhausted': { rank: 1, tone: 'danger', title: 'Кончился лимит этой модели' },
-  'missing-source': { rank: 2, tone: 'danger', label: 'Нет аккаунта', title: 'Аккаунт карточки удалён из схемы' },
-  'unsupported-agent': { rank: 2, tone: 'danger', label: 'Не запустится', title: 'Маршрутизатор не запускает этого агента' },
-  'unsupported-source': { rank: 2, tone: 'danger', label: 'Не запустится', title: 'Агент не работает с этим аккаунтом' },
-  'gateway-down': { rank: 3, tone: 'danger', label: 'Шлюз не запущен', title: 'Карточке нужен шлюз лимитов Claude Code, а он не отвечает' },
-  'source-unavailable': { rank: 3, tone: 'danger', label: 'Нет связи', title: 'Локальная модель не отвечает' },
-  'reserve-threshold': { rank: 4, tone: 'warn', label: 'Бережёт резерв', title: 'Остаток лимита оставлен для личной работы' },
-  'reserve-unknown': { rank: 5, tone: 'warn', label: 'Резерв не проверен', title: 'Нет свежих данных о лимите, а у аккаунта задан резерв' },
-  'executor-off': { rank: 8, tone: 'muted', label: 'Выключена', title: 'Карточка выключена и пропускается', off: true },
-  'source-off': { rank: 8, tone: 'muted', label: 'Аккаунт выключен', title: 'Аккаунт выключен, карточка пропускается', off: true },
-};
+// Reasons a card can be passed over, worded by the shared dictionary.
+const PROBLEMS = Object.fromEntries([
+  'source-exhausted', 'model-exhausted', 'agent-missing', 'missing-source', 'unsupported-agent', 'unsupported-source',
+  'gateway-down', 'source-unavailable', 'reserve-threshold', 'reserve-unknown', 'executor-off', 'source-off',
+].map((reason) => {
+  const { rank, tone, label, text, off } = REASONS[reason];
+  return [reason, { rank, tone, label, title: text, off }];
+}));
 
 // Not news: the card simply does not take this kind of task, or the person switched it off.
 const QUIET = new Set(['tasks-mismatch', 'executor-off', 'source-off']);
