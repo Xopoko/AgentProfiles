@@ -39,21 +39,22 @@ test('estimated limits show a check time and known resets keep their deadline', 
 test.describe('Google with all quota groups exhausted', () => {
   test.use({ timezoneId: 'Europe/Warsaw' });
 
-  for (const [gemini, claude, expected] of [
-    [true, true, 'Исчерпан · проверю в 13:22'],
-    [true, false, 'Исчерпан до 13:22'],
-    [false, false, 'Исчерпан до 13:30'],
+  // The row names the first moment a group may be back: a known reset reads «до», a guess reads as a check.
+  const at = (minutes) => Date.parse(fixture.status.at) + minutes * 60_000;
+  const mark = (minutes, exhaustedEstimated) => ({ exhaustedUntil: new Date(at(minutes)).toISOString(), exhaustedEstimated });
+  const full = (minutes) => [{ name: 'week', usedPercent: 100, resetsAt: new Date(at(minutes)).toISOString() }];
+  for (const [name, gemini, claude, expected] of [
+    ['two checks: the earlier one', mark(30, true), mark(22, true), 'Исчерпан · проверю в 13:22'],
+    ['a known reset before a check', mark(30, true), mark(22, false), 'Исчерпан до 13:22'],
+    ['two known resets: the earlier one', mark(30, false), mark(22, false), 'Исчерпан до 13:22'],
+    ['a reserve reset is known', mark(45, true), {
+      windows: full(22), reserve: { percent: 0, remaining: 0, blocked: true, reason: 'exhausted', resetsAt: at(22) },
+    }, 'Исчерпан до 13:22'],
+    ['a full window outlasts the check of its group', { ...mark(22, true), windows: full(50) }, mark(40, false), 'Исчерпан до 13:40'],
   ]) {
-    test(expected, async ({ page }) => {
+    test(name, async ({ page }) => {
       const data = structuredClone(fixture);
-      const mark = (minutes, exhaustedEstimated) => ({
-        exhaustedUntil: new Date(Date.parse(data.status.at) + minutes * 60_000).toISOString(),
-        exhaustedEstimated,
-      });
-      data.status.sources.google.quotaGroups = {
-        gemini: mark(30, gemini),
-        'claude-gpt': mark(22, claude),
-      };
+      data.status.sources.google.quotaGroups = { gemini, 'claude-gpt': claude };
       await openAccounts(page, data);
       await expect(page.getByTestId('source-row-google').locator('.accounts-state')).toHaveText(expected);
     });

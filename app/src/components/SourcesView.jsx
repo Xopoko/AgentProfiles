@@ -2,7 +2,7 @@ import React, { useId, useRef, useState } from 'react';
 import { Activity, ChevronRight, Clock3, LockKeyhole, Plus, SlidersHorizontal } from 'lucide-react';
 import { SOURCE_KINDS, agentLabel, defaultModelFor, getMainLockState, modelLabel } from '../domain/catalog.js';
 import {
-  accountStatus, accountReserve, formatShortDate, formatShortDateTime, formatTimeHM, getSourceUsage, pluralRu,
+  accountStatus, accountReserve, formatShortDate, formatShortDateTime, formatTimeHM, getSourceUsage, pluralRu, quotaPercent,
 } from '../domain/format.js';
 import { isEstimatedMark, leftTone, quotaView } from '../domain/limits.js';
 import { queueOrder } from '../domain/queue.js';
@@ -66,12 +66,30 @@ function quotaReading(source, reading, usage, reserve, quotaGroups) {
   return { label: 'Нет данных', tone: 'muted' };
 }
 
+const timeOf = (value) => {
+  const ms = value ? new Date(value).getTime() : NaN;
+  return Number.isFinite(ms) ? ms : null;
+};
+
+// A group full in several windows is back only when the last of them resets.
+function fullWindowsReset(windows) {
+  const times = windows.filter((window) => quotaPercent(window) === 100).map((window) => timeOf(window.resetsAt));
+  return times.length && times.every((time) => time !== null) ? Math.max(...times) : null;
+}
+
+// When subagents can use a quota group again: the later of its exhausted mark and the reset of its
+// reserve or full windows. Only the mark can be the runners' guess, so only it reads as a check.
+function groupFreesAt(mark, estimated, policy, observed) {
+  const known = (policy?.blocked && timeOf(policy.resetsAt))
+    || (observed.percent === 100 ? fullWindowsReset(observed.windows) : null);
+  if (known && (!mark || known >= mark)) return { at: known, estimated: false };
+  return mark ? { at: mark, estimated } : null;
+}
+
+// While every group is exhausted, the account is back as soon as its first group is.
 function exhaustedGroupReset(groups) {
   if (!groups.length || !groups.every((group) => group.exhausted)) return null;
-  const marks = groups.filter((group) => group.exhaustedUntil);
-  const known = marks.filter((group) => !group.estimated);
-  if (known.length) return known.reduce((a, b) => a.exhaustedUntil > b.exhaustedUntil ? a : b);
-  return marks.length ? marks.reduce((a, b) => a.exhaustedUntil < b.exhaustedUntil ? a : b) : null;
+  return groups.reduce((first, { freesAt }) => (freesAt && (!first || freesAt.at < first.at) ? freesAt : first), null);
 }
 
 function checkTime(until) {
@@ -546,13 +564,15 @@ export function accountRows(scheme, catalog, status, nowMs) {
       const blocked = exhausted || Boolean(policy?.blocked);
       const available = !blocked && (observed.percent !== null || observed.windows.some((window) => window.unlimited));
       const exhaustedUntil = group.exhaustedUntil ? observed.exhaustedUntil : null;
-      return { key, exhausted, blocked, available, exhaustedUntil, estimated: isEstimatedMark(group) };
+      const estimated = isEstimatedMark(group);
+      const freesAt = groupFreesAt(exhaustedUntil, estimated, policy, observed);
+      return { key, exhausted, blocked, available, exhaustedUntil, estimated, freesAt };
     });
     const cards = order.flatMap((executor, index) => (executor.source === source.id ? [{ executor, position: index + 1 }] : []));
     const leads = (scheme?.orchestrators || []).filter((lead) => lead.source === source.id);
     const agents = [...new Set([...cards.map((card) => card.executor), ...leads].map((item) => agentLabel(item.agent, catalog)))];
     const groupReset = usage.exhaustedUntil ? null : exhaustedGroupReset(quotaGroups);
-    const resetAt = source.off ? null : usage.exhaustedUntil ?? groupReset?.exhaustedUntil
+    const resetAt = source.off ? null : usage.exhaustedUntil ?? groupReset?.at
       ?? (reserve?.blocked ? reserve.resetsAt : usage.tightest?.resetsAt);
     const balance = quotaReading(source, reading, usage, reserve, quotaGroups);
     const reset = resetLabel(resetAt, nowMs);
