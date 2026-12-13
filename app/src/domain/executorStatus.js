@@ -1,4 +1,4 @@
-import { agentLabel, routerSourceRule } from './catalog.js';
+import { agentLabel, claudeModelMark, routerSourceRule } from './catalog.js';
 import {
   accountReserve, formatResetLabel, modelQuota, quotaPercent, sharedExhaustedUntil, windowLabel,
 } from './format.js';
@@ -70,15 +70,15 @@ export function executorStatus(
   if (statuses && sourceStatus) {
     sourceStatus = { ...sourceStatus, exhaustedUntil: sharedExhaustedUntil(sourceStatus, statuses) };
   }
-  sourceStatus = modelQuota(source, sourceStatus, model);
+  sourceStatus = modelQuota(source, sourceStatus, model, nowMs);
   const reserve = accountReserve(sourceStatus, nowMs);
   const until = timestamp(sourceStatus?.exhaustedUntil);
   if (until > nowMs || reserve?.reason === 'exhausted') {
     const reset = formatResetLabel(until > nowMs ? until : reserve.resetsAt, nowMs);
-    const estimated = until > nowMs && estimatedMark(until, source, statuses || { [source.id]: reading }, model);
+    const estimated = until > nowMs && estimatedMark(until, source, statuses || { [source.id]: reading }, model, nowMs);
     // A Claude model's own mark leaves the account's windows open: the limit is the model's.
     const modelMark = source.vendor === 'anthropic' && model
-      ? timestamp((reading?.models?.[model.toLowerCase()] ?? reading?.models?.[model])?.exhaustedUntil)
+      ? timestamp(claudeModelMark(reading?.models, model, nowMs)?.exhaustedUntil)
       : NaN;
     const reason = until > nowMs && modelMark === until ? 'model-exhausted' : 'source-exhausted';
     if (estimated) {

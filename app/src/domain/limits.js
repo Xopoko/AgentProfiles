@@ -1,4 +1,4 @@
-import { inferModelVendor } from './catalog.js';
+import { claudeModelMark, inferModelVendor } from './catalog.js';
 import {
   accountReserve, accountStatus, currentWindows, formatShortDate, formatShortDateTime, formatTimeHM, quotaPercent,
 } from './format.js';
@@ -63,13 +63,13 @@ export const isEstimatedMark = (entry) => entry?.exhaustedEstimated === true || 
 // Whether the mark ending at `until` is the runners' 30-minute guess, not a known reset.
 // The mark may come from the source, another source of its account, a Claude model or an
 // Antigravity quota group.
-export function estimatedMark(until, source, statuses, model) {
+export function estimatedMark(until, source, statuses, model, nowMs) {
   const reading = statuses?.[source?.id];
   if (!Number.isFinite(until) || !reading) return false;
   const shared = Array.isArray(reading.reserve?.accountSources) ? reading.reserve.accountSources : [];
   const entries = [reading, ...shared.map((id) => statuses[id])];
   if (model) {
-    entries.push(reading.models?.[String(model).toLowerCase()] ?? reading.models?.[model]);
+    if (source.vendor === 'anthropic') entries.push(claudeModelMark(reading.models, model, nowMs));
     entries.push(reading.quotaGroups?.[/^(?:claude|gpt)/i.test(model) ? 'claude-gpt' : 'gemini']);
   }
   return entries.some((entry) => isEstimatedMark(entry) && ms(entry.exhaustedUntil) === until);
@@ -102,7 +102,7 @@ export function quotaView(executor, source, statuses, nowMs) {
   if (!source) return { kind: 'none', label: 'Нет аккаунта', rows: [] };
   if (source.off) return { kind: 'off', label: 'Аккаунт выключен', rows: [] };
   const raw = statuses?.[source.id];
-  if (source.kind === 'local') {
+  if (source.kind === 'local' && !(ms(raw?.exhaustedUntil) > nowMs)) {
     if (raw?.ok === false) return { kind: 'offline', label: 'Сервер не отвечает', title: raw.error, rows: [] };
     const other = otherLocalModel(executor, source, raw);
     if (other) {
@@ -110,7 +110,7 @@ export function quotaView(executor, source, statuses, nowMs) {
     }
     return { kind: 'local', label: 'Без лимита', rows: [] };
   }
-  const reading = accountStatus(source, statuses, executor?.model);
+  const reading = accountStatus(source, statuses, executor?.model, nowMs);
   const problem = SOURCE_PROBLEMS[raw?.problem] ? { problem: raw.problem, ...SOURCE_PROBLEMS[raw.problem] } : null;
   if (!reading) return { kind: 'unknown', label: 'Остаток неизвестен', rows: [] };
 
@@ -143,7 +143,7 @@ export function quotaView(executor, source, statuses, nowMs) {
       label: 'Лимит исчерпан',
       reset: resetText(at, nowMs),
       resetTitle: formatShortDateTime(at),
-      estimated: until > nowMs && estimatedMark(until, source, statuses, executor?.model),
+      estimated: until > nowMs && estimatedMark(until, source, statuses, executor?.model, nowMs),
       rows,
       reservePercent,
     };

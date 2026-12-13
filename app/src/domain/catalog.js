@@ -132,6 +132,28 @@ export function resolveModelAlias(modelId) {
   return KNOWN_MODELS.find((m) => m.id.startsWith(`claude-${lower}-`))?.id || trimmed;
 }
 
+function claudeLimitKey(model) {
+  return resolveModelAlias(model.trim().replace(/\[[^\]]*\]$/, '')).toLowerCase();
+}
+
+// Match route.mjs: only fall back to older spellings when the canonical mark is inactive.
+export function claudeModelMark(models, model, nowMs = Date.now()) {
+  if (!models || typeof model !== 'string') return undefined;
+  const key = claudeLimitKey(model);
+  if (new Date(models[key]?.exhaustedUntil).getTime() > nowMs) return models[key];
+
+  let latest;
+  let end = nowMs;
+  for (const [id, mark] of Object.entries(models)) {
+    const until = new Date(mark?.exhaustedUntil).getTime();
+    if (until > end && claudeLimitKey(id) === key) {
+      latest = mark;
+      end = until;
+    }
+  }
+  return latest;
+}
+
 export function sameModel(a, b) {
   const left = resolveModelAlias(a).toLowerCase();
   return Boolean(left) && left === resolveModelAlias(b).toLowerCase();

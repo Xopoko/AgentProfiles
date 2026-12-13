@@ -44,7 +44,7 @@ function resetLabel(value, now) {
 
 function quotaReading(source, reading, usage, reserve, quotaGroups) {
   if (source.off === true) return { label: 'Выключен', tone: 'muted' };
-  if (source.kind === 'local') {
+  if (source.kind === 'local' && !usage.exhausted) {
     if (reading?.loaded === false) return { label: 'Модель не загружена', tone: 'warn' };
     if (reading?.ok === true) return { label: 'На связи', tone: 'ok', Icon: Activity };
     if (reading?.ok === false) return { label: 'Нет связи', tone: 'danger' };
@@ -103,12 +103,12 @@ function limitTime(until, estimated) {
 // One word on whether subagents can use the account now; the bars show how much is left.
 function accountState(source, balance, reset, reading, checkAt) {
   if (source.off === true) return { tone: 'muted', label: 'Выключен' };
-  if (source.kind === 'local') return { tone: balance.tone, label: balance.label };
   if (balance.partial) return { tone: 'warn', label: 'Не все группы доступны' };
   if (balance.label === 'Исчерпан') {
     if (checkAt) return { tone: 'danger', label: `Исчерпан · ${checkTime(checkAt)}` };
     return { tone: 'danger', label: reset ? `Исчерпан до ${reset}` : 'Исчерпан' };
   }
+  if (source.kind === 'local') return { tone: balance.tone, label: balance.label };
   if (balance.label === 'В резерве') return { tone: 'warn', label: 'В резерве', title: 'Остаток оставлен для личной работы' };
   if (balance.label === 'Нет свежих данных') return { tone: 'warn', label: 'Нет свежих данных' };
   if (balance.remaining !== undefined || balance.label === 'Без лимита') return { tone: 'ok', label: 'Доступен' };
@@ -251,7 +251,9 @@ function QuotaDetails({ source, reading, usage, balance, now, catalog, reserve, 
     return (
       <section className="ap-section">
         <h3>Локальный сервер</h3>
-        <p className="accounts-message" data-tone={balance.tone}>{balance.label}</p>
+        <p className="accounts-message" data-tone={balance.tone}>
+          {usage.exhausted && !source.off ? `Лимит исчерпан ${limitTime(usage.exhaustedUntil, quota.estimated)}` : balance.label}
+        </p>
         {detail && <p className="accounts-muted accounts-detail">{detail}</p>}
         {reading?.model && (
           <dl className="accounts-detail-list">
