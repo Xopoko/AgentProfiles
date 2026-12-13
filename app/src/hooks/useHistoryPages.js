@@ -60,10 +60,16 @@ export function useHistoryPages(api, days) {
   const [history, setHistory] = useState(() => normalizeHistory(null, days));
   const latest = useRef(history);
   useEffect(() => { latest.current = history; }, [history]);
+  // A newly picked period starts from its first page, even when rows of it are still on hand
+  // because the period picked in between has not answered yet.
+  const restart = useRef(days);
+  useEffect(() => { restart.current = days; }, [days]);
 
   const read = useCallback(async (period, background) => {
     const current = latest.current;
-    return readHistoryRange(api, period, current.days === period ? current.recentRuns : [], background);
+    const fromStart = restart.current === period;
+    if (fromStart) restart.current = null;
+    return readHistoryRange(api, period, !fromStart && current.days === period ? current.recentRuns : [], background);
   }, [api]);
 
   const loadMore = useCallback(async (offset, signal) => {

@@ -90,6 +90,26 @@ for (const background of [false, true]) {
   });
 }
 
+test('switching back to a period before the other one answers reads only its first page', async ({ page }) => {
+  const recentRuns = Array.from({ length: 130 }, (_, i) => run(i));
+  await openHistory(page, { ...fixture.history, total: 130, recentRuns });
+  await expect(page.getByTestId('run-row-r0')).toHaveCount(1);
+  await page.evaluate(({ history, runs }) => {
+    const rows = [{ ...runs[0], id: 'new' }, ...runs];
+    window.calls = [];
+    window.api.history = (request) => {
+      const { days = request, offset = 0, limit = 100 } = request && typeof request === 'object' ? request : {};
+      window.calls.push([days, offset, limit]);
+      if (days === 30) return new Promise(() => {});
+      return Promise.resolve({ ...history, total: rows.length, recentRuns: rows.slice(offset, offset + limit) });
+    };
+  }, { history: fixture.history, runs: recentRuns });
+  await page.getByRole('radio', { name: '30 дней' }).click();
+  await page.getByRole('radio', { name: '7 дней' }).click();
+  await expect(page.getByTestId('run-row-new')).toHaveCount(1);
+  expect(await page.evaluate(() => window.calls.filter(([days]) => days === 7))).toEqual([[7, 0, 100]]);
+});
+
 test('estimated checks and known resets have distinct timeline labels', async ({ page }) => {
   const events = [0, 1, 2].map((days) => ({
     at: iso(AT), kind: 'skipped', reason: 'source-exhausted', estimated: days < 2,

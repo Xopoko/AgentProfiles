@@ -47,6 +47,8 @@ test.describe('Google with all quota groups exhausted', () => {
     ['two checks: the earlier one', mark(30, true), mark(22, true), 'Исчерпан · проверю в 13:22'],
     ['a known reset before a check', mark(30, true), mark(22, false), 'Исчерпан до 13:22'],
     ['two known resets: the earlier one', mark(30, false), mark(22, false), 'Исчерпан до 13:22'],
+    ['a known reset wins a tie with a check', mark(22, true), mark(22, false), 'Исчерпан до 13:22'],
+    ['a known reset wins a tie in either order', mark(22, false), mark(22, true), 'Исчерпан до 13:22'],
     ['a reserve reset is known', mark(45, true), {
       windows: full(22), reserve: { percent: 0, remaining: 0, blocked: true, reason: 'exhausted', resetsAt: at(22) },
     }, 'Исчерпан до 13:22'],

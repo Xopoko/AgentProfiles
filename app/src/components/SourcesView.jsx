@@ -86,10 +86,12 @@ function groupFreesAt(mark, estimated, policy, observed) {
   return mark ? { at: mark, estimated } : null;
 }
 
-// While every group is exhausted, the account is back as soon as its first group is.
+// While every group is exhausted, the account is back as soon as its first group is; on a tie a
+// known reset says more than a check.
 function exhaustedGroupReset(groups) {
   if (!groups.length || !groups.every((group) => group.exhausted)) return null;
-  return groups.reduce((first, { freesAt }) => (freesAt && (!first || freesAt.at < first.at) ? freesAt : first), null);
+  const sooner = (next, first) => next.at < first.at || (next.at === first.at && first.estimated && !next.estimated);
+  return groups.reduce((first, { freesAt }) => (freesAt && (!first || sooner(freesAt, first)) ? freesAt : first), null);
 }
 
 function checkTime(until) {
