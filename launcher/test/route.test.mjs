@@ -653,12 +653,40 @@ describe('rules shared by both routers', () => {
     }
   });
 
+  it('reports tried and limited cards only for the requested model', () => {
+    const model = 'gpt-6.2-sol';
+    const config = scheme([
+      card('codex-main', 'codex', 'openai-main', model),
+      card('other', 'antigravity', 'google', 'gemini-4-neon-high'),
+    ]);
+    const task = { model, allowModelFallback: false };
+    const reset = '2026-12-13T17:00:00.000Z';
+    const mark = { exhaustedUntil: Date.parse(reset) };
+    const state = { now: 1000, usage: { sources: { 'openai-main': mark } }, triedExecutorIds: ['codex-main'] };
+    const route = planRoute(config, task, state);
+    assert.equal(route.reason, 'exhausted');
+    assert.match(route.error, /codex-main .*до 2026-12-13T17:00:00.000Z/);
+    assert.doesNotMatch(route.error, /не предлагает|other/);
+    assert.match(planRoute(config, task, { ...state, usage: {} }).error, /codex-main .*уже попробован/);
+
+    mark.estimated = true;
+    const estimate = planRoute(config, task, state);
+    assert.match(estimate.error, /codex-main .*проверю в/);
+    assert.doesNotMatch(estimate.error, /до |сброс/);
+
+    config.subagents.levels[0].executors.push(card('second', 'codex', 'openai-second', model));
+    const mixed = planRoute(config, task, { ...state, usage: { sources: { 'openai-second': mark } } });
+    assert.match(mixed.error, /codex-main .*уже попробован/);
+    assert.match(mixed.error, /second .*проверю в 17:00 UTC/);
+    assert.doesNotMatch(mixed.error, /other/);
+  });
+
   it('limits local Copilot requests to provider models and checks the loaded family', async () => {
     const config = scheme([card('local', 'copilot', 'strata', 'qwen4', { models: ['qwen4', 'gpt'] })]);
     const opts = { ...makeModelData(), scheme: config, usage: {} };
     const named = planRoute(config, { model: 'gpt', allowModelFallback: false }, opts);
     assert.equal(named.reason, 'model-not-offered');
-    assert.doesNotMatch(named.error, /уже попробован/);
+    assert.equal(named.error, 'Ни одна доступная карточка не предлагает модель «gpt»');
     const run = (family) => routeTask({}, {
       ...opts, fetch: async () => ({ ok: true, json: async () => ({ family, model: 'local-model-35b' }) }),
     });

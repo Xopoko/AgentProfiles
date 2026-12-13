@@ -767,9 +767,11 @@ function planSelectionRoute({ eligible, skipped, selection, task, envState, now,
   ]);
   const inspected = new Set();
   const routingSkipped = [];
+  const requestedSkips = [];
   let offered = false;
   for (const [index, model] of ordered.entries()) {
     const key = modelKey(model);
+    const requested = requestedModel && key === modelKey(requestedModel);
     const explicit = metadata.mode === 'explicit' && key === modelKey(primary);
     const matches = eligible.flatMap((candidate) => {
       const assigned = candidate.offered.matchDefault(model);
@@ -789,8 +791,17 @@ function planSelectionRoute({ eligible, skipped, selection, task, envState, now,
     for (const { candidate, match, assigned } of matches) {
       if (assignedOnly && !assigned) continue;
       offered = true;
-      if (tried.has(candidate.executor.id)) continue;
+      const attempted = tried.has(candidate.executor.id);
+      if (attempted && !requested) continue;
       const block = candidateBlock(candidate, match.model, { ...envState, usage, now });
+      if (requested && (attempted || block)) {
+        const { executor, source } = candidate;
+        requestedSkips.push({
+          executor: executor.id, label: `${executor.id} (${source.name || source.id})`,
+          ...(attempted && !block?.resetsAt ? { reason: 'tried' } : block),
+        });
+      }
+      if (attempted) continue;
       if (block) {
         const skippedCandidate = noteSkipped(candidate, match.model, block);
         const skipKey = JSON.stringify([candidate.executor.id, block.reason === 'model-exhausted' ? match.model : '']);
@@ -808,13 +819,15 @@ function planSelectionRoute({ eligible, skipped, selection, task, envState, now,
     }
   }
 
+  const reason = eligible.length === 0 ? 'no-eligible' : offered ? 'exhausted' : 'model-not-offered';
+  const reportRequested = requestedModel && reason === 'exhausted';
   return {
     ok: false,
-    reason: eligible.length === 0 ? 'no-eligible' : offered ? 'exhausted' : 'model-not-offered',
-    error: routingSkipped.length > 0
-      ? describeRouteSkips(routingSkipped)
+    reason,
+    error: reportRequested || routingSkipped.length > 0
+      ? describeRouteSkips(reportRequested ? requestedSkips : routingSkipped)
       : buildNoExecutorError(eligible, skipped, { ...envState, usage, now }, requestedModel,
-        requestedModel ? `Ни одна доступная карточка не предлагает модель «${requestedModel}»` : undefined),
+        reason === 'model-not-offered' && requestedModel ? `Ни одна доступная карточка не предлагает модель «${requestedModel}»` : undefined),
     ...(primary ? { requestedModel: primary } : {}),
     eligible: eligible.map((c) => c.executor.id),
     skipped: [...skipped, ...routingSkipped.filter((item) => !skipped.includes(item))],
@@ -823,7 +836,9 @@ function planSelectionRoute({ eligible, skipped, selection, task, envState, now,
 }
 
 function describeRouteSkips(skipped) {
+  if (!skipped.length) return 'Не осталось доступных исполнителей.';
   const descriptions = {
+    tried: 'уже попробован',
     'executor-off': 'исполнитель выключен',
     'source-off': 'источник выключен',
     'missing-source': 'источник отсутствует',
@@ -839,9 +854,15 @@ function describeRouteSkips(skipped) {
     'reserve-unknown': 'не удалось проверить личный резерв',
   };
   return 'Не осталось доступных исполнителей. ' + skipped.slice(0, 8).map((item) => {
-    const reset = !item.estimated && typeof item.resetsAt === 'number' && item.resetsAt <= 8.64e15
-      ? ` (сброс ${new Date(item.resetsAt).toISOString()})`
+    const time = typeof item.resetsAt === 'number' && item.resetsAt <= 8.64e15
+      ? new Date(item.resetsAt).toISOString()
       : '';
+    if (item.label && ['source-exhausted', 'model-exhausted', 'tried'].includes(item.reason)) {
+      const check = time && item.estimated ? `проверю в ${time.slice(11, 16)} UTC` : '';
+      const detail = check || (time ? 'до ' + time : descriptions[item.reason] ?? item.reason);
+      return `${item.label} — ${detail}.`;
+    }
+    const reset = time && !item.estimated ? ` (сброс ${time})` : '';
     return `${item.executor}: ${descriptions[item.reason] ?? item.reason}${reset}.`;
   }).join(' ');
 }
