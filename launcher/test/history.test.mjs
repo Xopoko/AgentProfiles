@@ -33,6 +33,31 @@ const events = [
 ];
 
 describe('history aggregation over sample reports', () => {
+  it('uses the final answer or report after any task template', async (t) => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-excerpt-'));
+    t.after(() => fs.rm(home, { recursive: true, force: true }));
+    const core = path.join(home, '.orchestration', 'reports');
+    const mod = path.join(home, '.claude', 'codex-subagents', 'reports');
+    await fs.mkdir(core, { recursive: true });
+    await fs.mkdir(mod, { recursive: true });
+    const template = 'Use this format:\n## Report\n\n<result>';
+    for (const [id, task] of [['normal', 'Check'], ['short', template], ['long', template + 'x'.repeat(270000)]]) {
+      await fs.writeFile(path.join(core, id + '.md'), [
+        '- Status: completed', '', '## Task', '', task, '', '## Answer', '', 'Done',
+      ].join('\n'));
+    }
+    await fs.writeFile(path.join(mod, 'failed.md'), [
+      '- Status: failed', '', '## Task', '', template, '', '## Report', '', 'Timed out',
+    ].join('\r\n'));
+
+    const { recentRuns } = await history({}, { home, env: { USERPROFILE: home } });
+    const runs = Object.fromEntries(recentRuns.map((run) => [run.id, run]));
+    assert.equal(runs.normal.summary, 'Done');
+    assert.equal(runs.short.summary, 'Done');
+    assert.equal(runs.long.summary, 'Done');
+    assert.equal(runs.failed.error, 'Timed out');
+  });
+
   it('pages runs, refreshes changed reports and ages cached running entries', async (t) => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-page-'));
     t.after(() => fs.rm(dir, { recursive: true, force: true }));

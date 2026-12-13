@@ -316,7 +316,9 @@ function localDate(ms) {
 }
 
 function excerpt(text, rec) {
-  const section = /^## (?:Answer|Report)[ \t]*\r?$/m.exec(text);
+  // Tasks can contain answer templates before the actual response.
+  let section;
+  for (const match of text.matchAll(/^## (?:Answer|Report)[ \t]*\r?$/gm)) section = match;
   if (!section) return;
   const body = text.slice(section.index + section[0].length).trim();
   rec.summary = reportText(body, 600);
@@ -326,7 +328,7 @@ function excerpt(text, rec) {
  * Aggregate statistics from subagent reports in both
  * `~/.claude/codex-subagents/reports` and `~/.orchestration/reports`.
  *
- * Reads only the start of each report in parallel batches for speed.
+ * Reads headers in parallel, then loads full answers only for the requested page.
  *
  * @param {{ days?: number | null, offset?: number, limit?: number } & import('./paths.mjs').CoreContextOptions} [options]
  * @param {import('./paths.mjs').CoreContextOptions} [envOpts]
@@ -387,8 +389,9 @@ export async function history(options = {}, envOpts) {
             birthtimeMs: st.birthtimeMs,
             mtimeMs: st.mtimeMs,
           });
-          excerpt(headerText, rec);
-          cached = { version, rec, more: st.size > bytesRead && (rec.summary?.length ?? 0) < 600 };
+          const more = st.size > bytesRead;
+          if (!more) excerpt(headerText, rec);
+          cached = { version, rec, more };
           if (reportCache.size >= CACHE_LIMIT) reportCache.delete(reportCache.keys().next().value);
           reportCache.set(item.filePath, cached);
         }
@@ -524,17 +527,12 @@ export async function history(options = {}, envOpts) {
   // Only the requested page needs answers beyond the header buffer.
   for (const rec of page) {
     if (!rec.cached.more || !TERMINAL_STATUSES.has(rec.status)) continue;
-    let fh;
     try {
-      fh = await fs.open(rec.filePath, 'r');
-      const { buffer, bytesRead } = await fh.read(Buffer.alloc(256 * 1024));
-      excerpt(buffer.toString('utf8', 0, bytesRead), rec.cached.rec);
+      excerpt(await fs.readFile(rec.filePath, 'utf8'), rec.cached.rec);
       rec.cached.more = false;
       rec.summary = rec.cached.rec.summary;
     } catch {
       // The report may disappear between listing and paging.
-    } finally {
-      await fh?.close().catch(() => {});
     }
   }
   const recentRuns = page.map((rec) => structuredClone(reportRun(rec)));
