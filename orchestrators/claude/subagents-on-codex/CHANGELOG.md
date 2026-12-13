@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.22.0 — 2026-12-13
+
+- Keep the scheme's sandbox and routing switch when a card is broken. Skip bad entries, use the first enabled Claude leader and stop routing on unreadable or unsupported schemes.
+- Move on after a missing CLI or a confirmed Claude limit, including a refusal after work has started. Reports explain skipped Claude accounts, unavailable gateways and read-only restrictions.
+- Refresh running reports and Claude usage. Keep the longer account limit, flag estimated resets and recognize compound delays and clock times. Share marks by current login and read older Claude model keys.
+- Match the core's effort and alias choices, recheck the local gateway and restore Copilot models with Ollama tags.
+
 ## 0.21.0 — 2026-12-13
 
 - Route like the core router in level mode too. Native Claude runs only on the leader's Claude account and, for a read-only task, only where Claude itself restricts writes. A spent Claude model, a spent account or a reserve on a native card no longer starts Claude directly, also from a workflow's first message: the task goes on along the levels instead of to the leader's chain. Without a scheme file a spent model still moves down the chain.

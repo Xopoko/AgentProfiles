@@ -908,7 +908,7 @@ check('a read-only Gemini fallback uses the sandbox, denies writes and keeps the
   await f.spawn({ subagentType: 'Explore', prompt: '[effort: none] inspect' })
   await f.step()
   const { argv } = f.calls[0]!
-  expect(option(argv, '--model')).toBe('gemini-4-neon-high')
+  expect(option(argv, '--model')).toBe('gemini-4-neon-low')
   expect(argv).toContain('--sandbox')
   expect(option(argv, '--mode')).toBe('plan')
   expect(argv).not.toContain('--dangerously-skip-permissions')
@@ -954,6 +954,29 @@ check('the configured Copilot model falls back to Strata after a premium request
   expect(state.sources.github.exhaustedUntil).toBe(copilotReset)
   expect(f.report()).toContain('- Harness: local\n- Copilot session: ')
   expect(await rowLabel($, 'call-1', 'desktop')).toBe('Local · strata/qwen4 · read-only')
+})
+
+check('quota messages distinguish compound days, clock times and unknown units', async (_, f) => {
+  for (const [i, message] of ['try again in 3 days 2h', 'resets 5pm (UTC)', 'try again in 3 cycles'].entries()) {
+    const scheme = levelsScheme(f, [{ id: 'one', executors: [
+      { id: 'gh', agent: 'copilot', source: 'github', model: 'auto' }, astraCard,
+    ] }])
+    scheme.sources.push({ id: 'github', kind: 'subscription', vendor: 'github', name: 'GitHub' })
+    f.put(schemePath(f), JSON.stringify(scheme))
+    f.put(usagePath(f), '{}')
+    await f.start()
+    f.copilotEvents = [
+      { type: 'session.error', data: { message: 'quota exceeded, ' + message } },
+      { type: 'result', exitCode: 1 },
+    ]
+    const id = 'quota-' + i
+    await f.spawn({}, id)
+    await f.step(0, id)
+    const mark = JSON.parse(f.files.get(usagePath(f))!).sources.github
+    if (i === 0) expect(Math.round((mark.exhaustedUntil - Date.now()) / 3_600_000)).toBe(74)
+    if (i === 1) expect(new Date(mark.exhaustedUntil).getUTCHours()).toBe(17)
+    if (i === 2) expect(mark.estimated).toBe(true)
+  }
 })
 
 check('Strata starts when down and a second local agent queues behind the first', async ($, f) => {
@@ -1612,6 +1635,17 @@ check('Copilot JSONL supplies the last answer, details and explicit failures', a
   expect(f.fallthrough).toBe(0)
 })
 
+check('a Copilot model with an Ollama tag survives a reload beside a broken entry', async (_, f) => {
+  f.put(f.root + '/.copilot/providers.json', providersJson({ id: '', provider: 'bad' }, { id: 'qwen:8b', provider: 'ollama' }))
+  await f.start()
+  await f.spawn({ prompt: '[model: ollama/qwen:8b] task' })
+  await f.step()
+  expect(f.calls[0]?.argv).toContain('ollama/qwen:8b')
+  await f.start()
+  await f.step()
+  expect(f.calls[1]?.argv).toContain('--resume')
+})
+
 check('long Copilot prompts go in numbered task files on new and resumed runs', async ($, f) => {
   f.put(`${f.root}/.copilot/providers.json`, providersJson(qwen))
   await f.start()
@@ -1876,8 +1910,13 @@ check('closing a step early closes the process generator and cancels its heartbe
     expect((await stream.next()).value).toMatchObject({ kind: 'thinking' })
     try {
       if (id === 'copilot') {
+        const path = `${f.root}/.claude/codex-subagents/reports/${id}.md`
+        const version = f.versions.get(path)!
+        const header = f.report(id).replace(/^- Updated: .+$/m, '')
         const heartbeat = stream.next()
         await f.clock.advance(60_000)
+        expect(f.versions.get(path)!).toBeGreaterThan(version)
+        expect(f.report(id).replace(/^- Updated: .+$/m, '')).toBe(header)
         const chunk = (await heartbeat).value as TurnStepChunk
         expect(chunk.kind).toBe('thinking')
         expect(chunk.kind === 'thinking' && chunk.text).toMatch(/Copilot working.*1 commands.*running: echo hi/)
@@ -2403,7 +2442,7 @@ check('subagents.enabled toggles routing between agents and CODEX_SUBAGENTS=off 
   expect(f.calls).toHaveLength(2)
 })
 
-check('invalid scheme.json toasts once per distinct content and falls back to the environment', async (_, f) => {
+check('invalid scheme.json toasts once per distinct content and keeps environment overrides disabled', async (_, f) => {
   const path = schemePath(f)
   f.put(path, '{ invalid json')
   await f.start({ CODEX_SUBAGENTS_MODEL: 'gpt-env', CODEX_SUBAGENTS_SANDBOX: 'full-access' })
@@ -2411,31 +2450,30 @@ check('invalid scheme.json toasts once per distinct content and falls back to th
   await f.step(0, 'agent-1')
   await f.spawn({}, 'agent-2')
   await f.step(0, 'agent-2')
-  expect(option(f.calls[0]!.argv, '-m')).toBe('gpt-env')
-  expect(f.calls[0]!.argv).toContain('--dangerously-bypass-approvals-and-sandbox')
+  expect(f.calls).toHaveLength(0)
   expect(f.toasts).toHaveLength(1)
   expect(f.toasts[0]).toContain(path)
 
   f.put(path, JSON.stringify({ version: 1, sandbox: 'read-only' }))
   await f.spawn({}, 'agent-3')
   await f.step(0, 'agent-3')
-  expect(f.calls[2]!.argv).toContain('--dangerously-bypass-approvals-and-sandbox')
+  expect(f.calls).toHaveLength(0)
   expect(f.toasts).toHaveLength(2)
   expect(f.toasts[1]).toContain('version 2')
 
-  // Unknown source reference fails the whole scheme and falls back to env with one toast.
+  // A bad card leaves the valid one in the file sandbox.
   f.put(path, JSON.stringify({
     version: 2,
-    sources: [],
+    sources: [{ id: 'ok' }],
     subagents: {
       sandbox: 'read-only',
-      levels: [{ id: 'l1', executors: [{ id: 'broken', agent: 'codex', source: 'missing', model: 'gpt-6.2-sol' }] }],
+      levels: [{ id: 'l1', executors: [{ id: 'valid', agent: 'codex', source: 'ok', model: 'gpt-test' }, { id: 'broken', agent: 'codex', source: 'missing', model: 'gpt-6.2-sol' }] }],
     },
   }))
   await f.spawn({}, 'agent-4')
   await f.step(0, 'agent-4')
-  expect(option(f.calls[3]!.argv, '-m')).toBe('gpt-env')
-  expect(f.calls[3]!.argv).toContain('--dangerously-bypass-approvals-and-sandbox')
+  expect(option(f.calls[0]!.argv, '-m')).toBe('gpt-test')
+  expect(f.calls[0]!.argv).toContain('read-only')
   expect(f.toasts).toHaveLength(3)
   expect(f.toasts[2]).toContain('missing')
 })
@@ -3106,6 +3144,11 @@ check('read-only scheme mode permits native Claude only when the engine already 
   await f.step(0, 'plan-mode')
   expect(f.engineSteps.at(-1)?.model).toBe('claude-opus-5-5')
   expect(f.report('plan-mode')).toContain('- Read only: true')
+  expect(f.report('default-mode')).toContain('"reason":"read-only"')
+  f.put(f.root + '/project/.claude/agents/reader.md', '---\ntools: Read, Grep\n---')
+  await f.spawn({ subagentType: 'reader', prompt: '[effort: minimal] read' }, 'reader-mode')
+  await f.step(0, 'reader-mode')
+  expect(f.engineSteps.at(-1)).toMatchObject({ model: 'claude-opus-5-5', effort: 'low' })
 })
 
 check('disabling Claude as a leader hides routing guidance and keeps its native Agent tool', async ($, f) => {
@@ -3291,6 +3334,12 @@ check('session.measure writes claude-usage.json atomically when rate-limit windo
   })
   expect(f.versions.get(path)).toBe(2)
   expect(JSON.parse(f.files.get(path)!).windows[0].usedPercent).toBe(14)
+  await f.clock.advance(60_000)
+  expect(f.versions.get(path)).toBe(3)
+  const newer = JSON.stringify({ windows: [{ name: '5h', usedPercent: 70 }] })
+  f.put(path, newer)
+  await f.clock.advance(60_000)
+  expect(f.files.get(path)).toBe(newer)
 })
 
 // The cards of preferenceScheme without model profiles: routing by levels.
@@ -3300,6 +3349,36 @@ function levelsScheme(f: Fixture, levels: object[]) {
 }
 const opusCard = { id: 'claude-opus', agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-5' }
 const astraCard = { id: 'codex-main', agent: 'codex', source: 'openai-main', model: 'gpt-6.3-astra' }
+
+check('a missing CLI and an incompatible Claude card move to the enabled leader account', async (_, f) => {
+  const scheme = levelsScheme(f, [{ id: 'l1', executors: [
+    { ...opusCard, id: 'wrong', source: 'api' }, astraCard, opusCard,
+  ] }])
+  scheme.sources.push({ id: 'api', name: 'API', vendor: 'openrouter', kind: 'api' })
+  scheme.orchestrators.unshift({ ...scheme.orchestrators[0]!, id: 'old', source: 'api', off: true })
+  f.put(schemePath(f), JSON.stringify(scheme))
+  await f.start({ CODEX_SUBAGENTS_BIN: f.root + '/missing-codex' })
+  await f.spawn()
+  await f.step()
+  expect(f.calls).toHaveLength(0)
+  expect(f.engineSteps.at(-1)?.model).toBe(opusCard.model)
+  expect(routingFrom(f.report()).events).toEqual(expect.arrayContaining([
+    expect.objectContaining({ executor: 'wrong', kind: 'skipped', reason: 'unsupported-source' }),
+    expect.objectContaining({ executor: astraCard.id, kind: 'skipped', reason: 'agent-missing' }),
+  ]))
+})
+
+check('a later native refusal continues on the next level and marks an estimated limit', async (_, f) => {
+  f.put(schemePath(f), JSON.stringify(levelsScheme(f, [{ id: 'l1', executors: [opusCard, astraCard] }])))
+  await f.start()
+  await f.spawn()
+  await f.step()
+  f.refusedModels.add(opusCard.model)
+  f.spentModels.add(opusCard.model)
+  await f.step(1)
+  expect(f.calls[0]?.argv).toContain(astraCard.model)
+  expect(JSON.parse(f.files.get(usagePath(f))!).models[opusCard.model].estimated).toBe(true)
+})
 
 check('levels mode runs native Claude only on the leader account and with engine-enforced read-only', async (_, f) => {
   const scheme = levelsScheme(f, [{ id: 'l1', executors: [opusCard] }, { id: 'l2', executors: [astraCard] }])
@@ -3326,7 +3405,7 @@ check('a spent Claude model or a reserve sends a levels request on along the lev
   const scheme = levelsScheme(f, [{ id: 'l1', executors: [opusCard] }, { id: 'l2', executors: [astraCard] }])
   scheme.orchestrators[0]!.models.push({ model: 'claude-sonnet-5-5' })
   f.put(schemePath(f), JSON.stringify(scheme))
-  f.put(usagePath(f), JSON.stringify({ sources: {}, models: { 'claude-opus-5-5': { exhaustedUntil: Date.now() + 3_600_000 } } }))
+  f.put(usagePath(f), JSON.stringify({ sources: {}, models: { 'claude-opus-5-5[1m]': { exhaustedUntil: Date.now() + 3_600_000 } } }))
   await f.start()
   await f.spawn({ prompt: '[model: opus] write' }, 'spent')
   await f.step(0, 'spent')

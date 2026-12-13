@@ -140,6 +140,8 @@ type Routed = RoutingOverrides & {
   profileMissingFor?: string
   requestedModel?: string
   routing?: RoutingRecord
+  nativeContinuation?: string
+  levelEvents?: RoutingRecord
   // IDs tried on a native route before returning to the executor loop.
   excludedExecutors?: Set<string>
   directEnvCopilot?: boolean
@@ -174,6 +176,8 @@ let codexBin: string[] = ['codex']
 let copilotBin = 'copilot'
 let antigravityBin = 'agy'
 let gatewayUrl: string | undefined
+let gatewayCheckedAt = 0
+let accountsCheckedAt = 0
 type NativeRoute = {
   model: string
   effort?: string
@@ -197,6 +201,7 @@ let legacyAccountsPath: string | undefined
 let legacyClaudeLimitsPath: string | undefined
 let claudeUsagePath: string | undefined
 let lastClaudeUsage: string | undefined
+let usageHeartbeat: { cancel(): void } | undefined
 let modelExhaustion = new Map<string, number>()
 let claudeLimitsReadAt = 0
 let localAppData: string | undefined
@@ -256,7 +261,7 @@ let routingSettings: RoutingSettings = {
 const EFFORT_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra']
 const ROUTING_TAG = /^[ \t]*\[(?:(model|route-model|effort):[ \t]*([a-z0-9._:/-]+(?:\[[a-z0-9]+\])?)[ \t]*|(profile|route-tags|route-reason):([^\]\r\n\u2028\u2029]*))\][ \t]*/i
 const MODEL_SLUG = /^[a-z0-9._-]+$/i
-const COPILOT_MODEL_SLUG = /^[a-z0-9._-]+\/[a-z0-9._-]+$/i
+const COPILOT_MODEL_SLUG = /^[a-z0-9._-]+\/[a-z0-9._-]+(?::[a-z0-9._-]+)?$/i
 // What a model profile may hold (docs/orchestration.md), all passed to model selection.
 const PROFILE_TAGS = 32
 const PROFILE_TAG_LENGTH = 64
@@ -267,7 +272,8 @@ const agentsByCall = new Map<string, string>()
 const workflowRunByCall = new Map<string, string>()
 const workflowAgentsByRun = new Map<string, Set<string>>()
 const workflowAgentsByCall = new Map<string, Set<string>>()
-const definitionCache = new Map<string, Promise<boolean>>()
+type ReadRestriction = false | 'uncertain' | 'enforced'
+const definitionCache = new Map<string, Promise<ReadRestriction>>()
 const unknownModels = new Set<string>()
 let sessionCwd = ''
 let configDir = ''
@@ -352,7 +358,15 @@ const harnessOf = (exec: SchemeExecutor): Harness =>
 
 // Codex signs in with a CODEX_HOME account; an api key or a local server is not one.
 const isUnsupportedSource = (exec: SchemeExecutor, src: SchemeSource) =>
-  exec.agent === 'codex' && src.kind !== undefined && src.kind !== 'subscription'
+  exec.agent === 'codex' && src.kind !== undefined && src.kind !== 'subscription' ||
+  exec.agent === 'claude-code' && (src.kind === 'api' || !isAnthropicSource(src) && !isStrataSource(src))
+
+function nativeSkip(exec: SchemeExecutor, src: SchemeSource, settings: RoutingSettings) {
+  if (isUnsupportedSource(exec, src)) return 'unsupported-source'
+  if (exec.agent !== 'claude-code') return
+  if (isGatewayLocalExecutor(exec, src)) return gatewayUrl ? undefined : 'gateway-unavailable'
+  if (settings.claudeSource && exec.source !== settings.claudeSource) return 'unsupported-source'
+}
 
 // A native Claude agent stays read-only only where the engine itself restricts its tools.
 function eligibleExecutors(settings: RoutingSettings, isReadOnly: boolean, nativeReadOnly: boolean): SchemeExecutor[] {
@@ -367,12 +381,7 @@ const enabledExecutors = (settings: RoutingSettings): SchemeExecutor[] => {
     if (exec.off) continue
     const src = settings.sources.get(exec.source)
     if (!src || src.off) continue
-    if (!isSupportedAgent(exec.agent) || isUnsupportedSource(exec, src)) continue
-    const usesGateway = isGatewayLocalExecutor(exec, src)
-    if (usesGateway && !gatewayUrl) continue
-    // A native Claude step inherits the leader's signed-in account.
-    if (exec.agent === 'claude-code' && !usesGateway &&
-        settings.claudeSource && exec.source !== settings.claudeSource) continue
+    if (!isSupportedAgent(exec.agent) || nativeSkip(exec, src, settings)) continue
     result.push(exec)
   }
   return result
@@ -423,7 +432,7 @@ const codexLevelsFor = (settings: RoutingSettings, sourceId?: string) => {
 const GEMINI_EFFORT_SUFFIX = /^(gemini-[a-z0-9.-]+)-(low|medium|high|xhigh)$/i
 
 const mapGeminiEffort = (level: string) => {
-  if (level === 'low' || level === 'minimal') return 'low'
+  if (level === 'low' || level === 'minimal' || level === 'none') return 'low'
   if (level === 'medium') return 'medium'
   if (['xhigh', 'max', 'ultra'].includes(level)) return 'xhigh'
   return 'high'
@@ -492,8 +501,8 @@ const isKnownCodexModel = (slug: string, settings = routingSettings, sourceId?: 
 
 const resolveClaudeAlias = (slug: string): string | undefined => {
   const lower = slug.toLowerCase()
-  if (!(lower in CLAUDE_ALIAS_DEFAULTS)) return undefined
-  return chainEntry(lower) ?? CLAUDE_ALIAS_DEFAULTS[lower]
+  if (!Object.hasOwn(CLAUDE_ALIAS_DEFAULTS, lower)) return undefined
+  return CLAUDE_ALIAS_DEFAULTS[lower]
 }
 
 // A model the Claude Code loop answers itself: a Claude model, or the local
@@ -535,6 +544,7 @@ const matchExecutorModel = (
       if (candLower === reqLower) return candidate
       if (claudeAlias && candLower === claudeAlias.toLowerCase()) return candidate
     }
+    if (claudeAlias && exec.agent === 'claude-code' && !local) return exec.models.find(id => id.toLowerCase().startsWith(`claude-${reqLower}-`))
     return undefined
   }
   if (exec.agent === 'codex') {
@@ -659,6 +669,7 @@ const warnUnknownModel = ($: EngineInterface, slug: string, agent?: Routed) => {
 }
 
 const fitEffort = (level: string, model: string, settings = routingSettings, sourceId?: string) => {
+  if (settings.fromScheme && sourceId && !settings.sources.get(sourceId)?.home) return level
   const levels = codexLevelsFor(settings, sourceId).get(model.toLowerCase())
   if (!levels?.length || levels.includes(level)) return level
   const rank = EFFORT_LEVELS.indexOf(level)
@@ -675,7 +686,7 @@ const effortOf = (r?: RoutingOverrides) => {
     const suffix = GEMINI_EFFORT_SUFFIX.exec(modelOf(r))
     if (suffix) return suffix[2]!.toLowerCase()
     if (level) return mapGeminiEffort(level)
-    return exec?.model ? '' : 'high'
+    return 'high'
   }
   if (harness === 'copilot' || harness === 'local') return level === 'ultra' ? 'max' : level
   return level ? fitEffort(level, modelOf(r), settings, sourceIdOf(r, exec)) : ''
@@ -696,18 +707,16 @@ const readCopilotModels = async ($: EngineInterface, home: string | undefined) =
     const providers = new Set<string>()
     for (const provider of registry.providers) {
       if (typeof provider?.name !== 'string' || !provider.name || providers.has(provider.name) ||
-          typeof provider.baseUrl !== 'string' || !provider.baseUrl) return names
+          typeof provider.baseUrl !== 'string' || !provider.baseUrl) continue
       providers.add(provider.name)
-    }
-    for (const model of registry.models) {
-      if (typeof model?.id !== 'string' || !model.id ||
-          typeof model.provider !== 'string' || !providers.has(model.provider)) return names
     }
     const index = (tag: string, canonical: string) => {
       const key = tag.toLowerCase()
       names.set(key, !names.has(key) || names.get(key) === canonical ? canonical : null)
     }
-    for (const { id, provider } of registry.models) {
+    for (const model of registry.models) {
+      if (typeof model?.id !== 'string' || !model.provider || !providers.has(model.provider)) continue
+      const { id, provider } = model
       const canonical = `${provider}/${id}`
       if (id && COPILOT_MODEL_SLUG.test(canonical)) {
         index(canonical, canonical)
@@ -788,7 +797,8 @@ const definitionIsReadOnly = (source: string) => {
   const writable = fields.has('tools') && !allowed.includes('*') ? WRITE_TOOLS.filter(t => allowed.includes(t)) : WRITE_TOOLS
   return {
     name: scalar('name'),
-    readOnly: ambiguous || unsupported || /^[&*!{\[]/.test(scalar('permissionMode')) || scalar('permissionMode') === 'plan' || !writable.some(t => !denied.has(t) && !denied.has('*')),
+    readOnly: ambiguous || unsupported || /^[&*!{\[]/.test(scalar('permissionMode')) ? 'uncertain' as const
+      : scalar('permissionMode') === 'plan' || !writable.some(t => !denied.has(t) && !denied.has('*')) ? 'enforced' as const : false as const,
   }
 }
 
@@ -797,7 +807,7 @@ const definitionReadOnly = ($: EngineInterface, type: string) => {
   if (cached) return cached
   cached = (async () => {
     const list = async (dir: string) => { try { return await $.fs.list(dir) } catch { return [] } }
-    const find = async (dir: string, name: string): Promise<boolean | undefined> => {
+    const find = async (dir: string, name: string): Promise<ReadRestriction | undefined> => {
       const entries = await list(dir)
       const files = entries.filter(e => e.kind === 'file' && e.name.endsWith('.md')).map(e => `${dir}/${e.name}`)
       for (const entry of entries.filter(e => e.kind === 'dir')) {
@@ -928,9 +938,15 @@ let reportDir: string | undefined
 let tasksDir: string | undefined
 const reportWrites = new Map<string, Promise<void>>()
 
-function writeReport($: EngineInterface, path: string, lines: string[]) {
+function writeReport($: EngineInterface, path: string, lines?: string[]) {
   const pending = (reportWrites.get(path) ?? Promise.resolve())
-    .then(() => $.fs.write(path, lines.join('\n') + '\n')).catch(() => {})
+    .then(async () => {
+      if (lines) return writeAtomic($, path, lines.join('\n') + '\n')
+      const current = await $.fs.read(path)
+      if (/^- Status: running$/m.test(current.split('\n## Task', 1)[0] ?? '')) {
+        await writeAtomic($, path, current.replace(/^- Updated: .+$/m, '- Updated: ' + new Date().toISOString()))
+      }
+    }).catch(() => {})
   reportWrites.set(path, pending)
   return pending.then(() => {
     if (reportWrites.get(path) === pending) reportWrites.delete(path)
@@ -974,6 +990,7 @@ const saveReport = ($: EngineInterface, r: Routed, status: 'running' | 'complete
   if (r.level !== undefined) lines.push(`- Level: ${r.level}`)
   if (r.nativeReadOnly) lines.push('- Native read only: true')
   if (r.routing) lines.push(routingHeader(r.routing))
+  else if (r.levelEvents?.events.length) lines.push(routingHeader(r.levelEvents))
   if (r.profile === undefined) lines.push('- Profile source: working directory')
   if (r.harness === 'codex' && r.account) lines.push(`- Account: ${line(r.account)}`)
   if (r.fallback) {
@@ -1005,7 +1022,8 @@ const saveReport = ($: EngineInterface, r: Routed, status: 'running' | 'complete
 
 const NATIVE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
 const nativeStep = <T extends { model: string; effort?: unknown }>(e: T, route: NativeRoute): T => {
-  const effort = route.effort === 'ultra' ? 'max' : route.effort
+  const effort = route.effort === 'ultra' ? 'max'
+    : route.effort === 'none' || route.effort === 'minimal' ? 'low' : route.effort
   return route.model !== GATEWAY_LOCAL_MODEL && effort && NATIVE_EFFORTS.includes(effort)
     ? { ...e, model: route.model, effort } : { ...e, model: route.model }
 }
@@ -1022,7 +1040,7 @@ const chainEntry = (model: string) => {
   return claudeChain.find(entry => entry === base || entry.includes(`-${base}-`) || entry.endsWith(`-${base}`))
 }
 // The key a model's limit is kept under: its chain entry, so an alias and the full id share it.
-const limitKey = (model: string) => chainEntry(model) ?? claudeBase(model)
+const limitKey = (model: string) => canonicalModel(chainEntry(model) ?? claudeBase(model)).toLowerCase()
 const claudeName = (model: string) => {
   const match = /^claude-([a-z]+)-(\d+)-(\d+)/.exec(claudeBase(model))
   if (!match) return model
@@ -1050,13 +1068,15 @@ async function refreshClaudeLimits($: EngineInterface) {
   }
 }
 
-async function markModelExhausted($: EngineInterface, key: string, until: number) {
+async function markModelExhausted($: EngineInterface, key: string, until: number, estimated = false) {
   const now = Date.now()
   const apply = (data: UsageFile) => {
     for (const [name, entry] of Object.entries(data.models)) {
       if (entry.exhaustedUntil <= now) delete data.models[name]
     }
-    data.models[key] = { exhaustedUntil: Math.max(until, data.models[key]?.exhaustedUntil ?? 0) }
+    if ((data.models[key]?.exhaustedUntil ?? 0) < until || !estimated && data.models[key]?.exhaustedUntil === until) {
+      data.models[key] = { exhaustedUntil: until, ...(estimated ? { estimated: true } : {}) }
+    }
     return true
   }
   if (!await updateUsage($, apply)) {
@@ -1066,7 +1086,7 @@ async function markModelExhausted($: EngineInterface, key: string, until: number
 }
 
 const markClaudeLimit = ($: EngineInterface, model: string) =>
-  markModelExhausted($, limitKey(model), Date.now() + CLAUDE_LIMIT_RECHECK_MS)
+  markModelExhausted($, limitKey(model), Date.now() + CLAUDE_LIMIT_RECHECK_MS, true)
 const isClaudeSpent = (model: string) => (modelExhaustion.get(limitKey(model)) ?? 0) > Date.now()
 
 // The models a step tries in turn: the one it names unless spent, then the free
@@ -1131,11 +1151,12 @@ async function* claudeStep($: EngineInterface, e: StepInput, next: StepNext): As
           .find(candidate => !attempted.some(previous => limitKey(previous) === limitKey(candidate)))
       }
     }
-    if (following === undefined || next.signal.aborted || !await isClaudeLimit($, model)) {
+    const limited = isRefused && !!claudeChain.length && !next.signal.aborted && await isClaudeLimit($, model)
+    if (limited) await markClaudeLimit($, model)
+    if (following === undefined || !limited) {
       if (!isStreaming) for (const chunk of held) yield chunk
       return result
     }
-    await markClaudeLimit($, model)
     debug($, { ev: 'claude.limit', agentId: e.agentId, model, next: following })
     $.ui.toast(`${claudeName(model)} usage is spent: ${e.agentId ? 'this agent goes on' : 'going on'} with ${claudeName(following)}.`)
     model = following
@@ -1143,7 +1164,7 @@ async function* claudeStep($: EngineInterface, e: StepInput, next: StepNext): As
 }
 
 // An explicitly chosen native route must not inherit the main session's model chain.
-// Only a refused first step can be retried on another executor without replaying tools.
+// Only a refusal before streaming is safe to hand to another card.
 async function* plannedNativeStep(
   $: EngineInterface, id: string, route: NativeRoute, e: StepInput, next: StepNext,
 ): AsyncGenerator<TurnStepChunk, TurnStepResult | undefined> {
@@ -1169,18 +1190,25 @@ async function* plannedNativeStep(
   const refused = !streaming && result.stopReason === null && !result.usage && !result.answer && !result.toolUses.length
   if (!next.signal.aborted && refused && isClaudeModel(route.model) && await isClaudeLimit($, route.model)) {
     await markClaudeLimit($, route.model)
-    if (routedAgent && route.executorId && e.index === 0 && !route.startedExecution) {
+    if (routedAgent && route.executorId) {
       const executor = routedAgent.settings.executors.find(exec => exec.id === route.executorId)
       if (executor) {
-        addRoutingEvent(route.routing, 'fallback', { exec: executor, explicitModel: route.model, isSubstitution: false }, 'model-exhausted')
+        const record = route.routing ?? (routedAgent.levelEvents ??= { selection: { mode: 'priority' }, events: [] })
+        addRoutingEvent(record, 'fallback', { exec: executor, explicitModel: route.model, isSubstitution: false }, 'model-exhausted')
         const excluded = routedAgent.excludedExecutors ??= new Set()
         excluded.add(executor.id)
+        if (route.startedExecution || e.index > 0) {
+          routedAgent.threadId = undefined
+          routedAgent.nativeContinuation = continuationPrompt(routedAgent, routedAgent.lastAnswer,
+            'Continue from the last step. Check completed work before repeating any action.', 'claude-code')
+        }
         native.delete(id)
         routed.set(id, routedAgent)
         return undefined
       }
     }
   }
+  if (routedAgent && result.answer) routedAgent.lastAnswer = result.answer
   route.startedExecution ||= streaming || !!result.usage || !!result.answer || !!result.toolUses.length
   if (!streaming) for (const chunk of held) yield chunk
   if (routedAgent) {
@@ -1318,14 +1346,15 @@ const restoreFromReport = async ($: EngineInterface, id: string, settings = rout
     sourceId,
     level,
     startedAt,
-    routing,
+    routing: settings.rules?.selection ? routing : undefined,
+    levelEvents: settings.rules?.selection ? undefined : routing,
     requestedModel: routing?.selection.requestedModel,
     directEnvCopilot,
     settings,
     description: field('Task') ?? '',
     agentType,
     isReadOnly: field('Read only') === 'true' || READ_ONLY_TYPES.has(agentType) || settings.writeMode === 'read-only' ||
-      !sandbox || sandbox === 'read-only' || await definitionReadOnly($, agentType),
+      !sandbox || sandbox === 'read-only' || !!await definitionReadOnly($, agentType),
     nativeReadOnly: field('Native read only') === 'true' || READ_ONLY_TYPES.has(agentType),
     isWorkflow: agentType === 'workflow-agent',
     cwd,
@@ -1530,12 +1559,14 @@ async function codexFeatureArgs($: EngineInterface, source: SchemeSource, hasPro
 }
 
 type ResetAttempt = { at: number; outcome: string }
-type AccountState = { exhaustedUntil?: number; lastResetAttempt?: ResetAttempt }
+type AccountState = { exhaustedUntil?: number; estimated?: boolean; lastResetAttempt?: ResetAttempt }
 type UsageFile = {
   sources: Record<string, AccountState & Record<string, unknown>>
-  models: Record<string, { exhaustedUntil: number }>
+  models: Record<string, { exhaustedUntil: number; estimated?: boolean }>
   extra?: Record<string, unknown>
 }
+const resetMs = (at: number) => at < 1e12 ? at * 1000 : at
+
 type RateLimits = {
   rateLimits?: {
     primary?: { usedPercent?: number; resetsAt?: number }
@@ -1551,7 +1582,7 @@ const RESET_COOLDOWN_MS = 600_000
 const EXHAUSTION_FALLBACK_MS = 1_800_000
 const USAGE_LOCK_STALE_MS = 10_000
 const USAGE_LOCK_RETRY_MS = 50
-const USAGE_LOCK_ATTEMPTS = 80
+const USAGE_LOCK_ATTEMPTS = 240
 const RESET_METHOD = 'account/rateLimitResetCredit/consume'
 let inheritedCodexHome: string | undefined
 let accountState = new Map<string, AccountState>()
@@ -1690,7 +1721,7 @@ async function readUsageFile($: EngineInterface, path: string): Promise<{ data: 
   }
   const raw = JSON.parse(text.replace(/^\uFEFF/, '')) as Record<string, unknown>
   const sources: Record<string, AccountState & Record<string, unknown>> = {}
-  const models: Record<string, { exhaustedUntil: number }> = {}
+  const models: Record<string, { exhaustedUntil: number; estimated?: boolean }> = {}
   const extra: Record<string, unknown> = {}
   if (isSettingsObject(raw)) {
     for (const [k, v] of Object.entries(raw)) {
@@ -1698,15 +1729,18 @@ async function readUsageFile($: EngineInterface, path: string): Promise<{ data: 
     }
     if (isSettingsObject(raw.sources)) {
       for (const [id, value] of Object.entries(raw.sources)) {
-        const clean = sanitizeSourceEntry(value)
+        const clean = sanitizeSourceEntry(typeof value === 'number' ? { exhaustedUntil: value } : value)
         if (clean) sources[id] = clean
       }
     }
     if (isSettingsObject(raw.models)) {
       for (const [model, value] of Object.entries(raw.models)) {
-        const until = isSettingsObject(value) ? value.exhaustedUntil : undefined
+        const until = isSettingsObject(value) ? value.exhaustedUntil : value
         if (typeof until === 'number' && Number.isFinite(until) && Math.abs(until) <= 8.64e15) {
-          models[model] = { exhaustedUntil: until }
+          const key = isClaudeModel(model) ? canonicalModel(claudeBase(model)).toLowerCase() : model
+          if (!Object.hasOwn(models, key) || models[key]!.exhaustedUntil < until) {
+            models[key] = { exhaustedUntil: until, ...(isSettingsObject(value) && value.estimated === true ? { estimated: true } : {}) }
+          }
         }
       }
     }
@@ -1718,6 +1752,7 @@ const applyUsageSnapshot = (data: UsageFile) => {
   const now = Date.now()
   accountState = new Map(Object.entries(data.sources).map(([id, entry]) => [id, {
     exhaustedUntil: entry.exhaustedUntil,
+    estimated: entry.estimated,
     lastResetAttempt: entry.lastResetAttempt,
   }]))
   modelExhaustion = new Map(Object.entries(data.models).flatMap(([model, entry]) =>
@@ -1868,25 +1903,47 @@ async function writeClaudeUsage($: EngineInterface, rateLimits: readonly Session
       ...(limit.resetsAt ? { resetsAt: limit.resetsAt } : {}),
     }]
   })
-  if (!windows.length) return
+  if (!windows.length) {
+    usageHeartbeat?.cancel()
+    lastClaudeUsage = undefined
+    return
+  }
   const key = JSON.stringify(windows)
+  const path = claudeUsagePath
+  const observedAt = new Date().toISOString()
   if (key === lastClaudeUsage) return
   lastClaudeUsage = key
-  try {
-    await writeAtomic($, claudeUsagePath, JSON.stringify({ at: new Date().toISOString(), windows }, null, 2) + '\n')
-  } catch (error) {
-    lastClaudeUsage = undefined
-    debug($, { ev: 'claude.usage.writeFailed', error: clip(String(error)) })
+  usageHeartbeat?.cancel()
+  const persist = async (heartbeat: boolean) => {
+    try {
+      await withUsageLock($, path, async () => {
+        let timestamp = observedAt
+        if (heartbeat) {
+          const saved = parseJson(await $.fs.read(path))
+          if (!isSettingsObject(saved) || JSON.stringify(saved.windows) !== key) return
+          if (typeof saved.observedAt === 'string' && saved.observedAt > timestamp) timestamp = saved.observedAt
+        }
+        await writeAtomic($, path, JSON.stringify({ at: new Date().toISOString(), observedAt: timestamp, windows }, null, 2) + '\n')
+      })
+    } catch (error) {
+      if (!heartbeat) lastClaudeUsage = undefined
+      debug($, { ev: 'claude.usage.writeFailed', error: clip(String(error)) })
+    }
   }
+  const schedule = () => {
+    usageHeartbeat = $.clock.after(60_000, async () => {
+      schedule()
+      await persist(true)
+    })
+  }
+  schedule()
+  await persist(false)
 }
 
 const sourceExhaustedUntil = (sourceId: string, saved = accountState) =>
   saved.get(sourceId)?.exhaustedUntil ?? 0
 const isSourceExhausted = (sourceId: string, saved = accountState) =>
   sourceExhaustedUntil(sourceId, saved) > Date.now()
-
-// Sources signed into one account, by the last reserve snapshot that named them.
-let reserveAliases = new Map<string, string[]>()
 
 const SHARED_SUBSCRIPTION_VENDORS = new Set(['anthropic', 'google', 'github'])
 const sharedSubscription = (src: SchemeSource | undefined) =>
@@ -1895,7 +1952,7 @@ const sharedSubscription = (src: SchemeSource | undefined) =>
 // The sources one account spends from: a confirmed shared Codex login or subscriptions of one
 // vendor, as core groups them. One mark blocks them all.
 function accountSourcesOf(sourceId: string, settings: RoutingSettings) {
-  const ids = new Set([sourceId, ...reserveAliases.get(sourceId) ?? []])
+  const ids = new Set([sourceId])
   const src = settings.sources.get(sourceId)
   const accountId = src?.accountId?.toLowerCase()
   for (const other of settings.sources.values()) {
@@ -1920,43 +1977,19 @@ type ReserveSnapshot = Record<string, ReserveObservation>
 const RESERVE_FRESH_MS = 120_000
 
 async function readReserve($: EngineInterface, settings: RoutingSettings): Promise<ReserveSnapshot> {
-  const aliases = new Map<string, string[]>()
-  try {
-    return await readReserveSnapshot($, settings, aliases)
-  } finally {
-    reserveAliases = aliases
-  }
-}
-
-async function readReserveSnapshot(
-  $: EngineInterface, settings: RoutingSettings, aliases: Map<string, string[]>,
-): Promise<ReserveSnapshot> {
   if (!reservePath || !settings.rules?.selection &&
       ![...settings.sources.values()].some(src => (src.reservePercent ?? 0) > 0)) return {}
   try {
     const raw = parseJson((await $.fs.read(reservePath)).replace(/^\uFEFF/, ''))
     if (!isSettingsObject(raw) || raw.version !== 1 || !isSettingsObject(raw.sources)) return {}
-    const snapshot = raw.sources as ReserveSnapshot
-    for (const [id, entry] of Object.entries(snapshot)) {
-      const named = isSettingsObject(entry) && Array.isArray(entry.accountSources) ? entry.accountSources : []
-      aliases.set(id, named.filter((alias): alias is string => typeof alias === 'string'))
-    }
-    return snapshot
+    return raw.sources as ReserveSnapshot
   } catch {
     return {}
   }
 }
 
-function reserveThreshold(src: SchemeSource, settings: RoutingSettings, observed?: ReserveObservation) {
-  const aliases = Array.isArray(observed?.accountSources) ? observed.accountSources : []
-  let threshold = src.reservePercent ?? 0
-  for (const other of settings.sources.values()) {
-    if (aliases.includes(other.id) || src.accountId &&
-        src.accountId.toLowerCase() === other.accountId?.toLowerCase()) {
-      threshold = Math.max(threshold, other.reservePercent ?? 0)
-    }
-  }
-  return threshold
+function reserveThreshold(src: SchemeSource, settings: RoutingSettings) {
+  return Math.max(...accountSourcesOf(src.id, settings).map(id => settings.sources.get(id)?.reservePercent ?? 0))
 }
 
 const isOpenAIAccess = (src: SchemeSource) =>
@@ -1977,7 +2010,7 @@ async function reserveRejection(
   const identity = snapshot[src.id] ? await reserveIdentity(src).catch(() => undefined) : undefined
   const entry = snapshot[src.id]
   const observed = identity && entry?.identityKnown !== false && entry?.identity === identity ? entry : undefined
-  const threshold = reserveThreshold(src, settings, observed)
+  const threshold = reserveThreshold(src, settings)
   if (isOpenAIAccess(src) && [...settings.sources.values()].some(other => isOpenAIAccess(other) &&
       (other.reservePercent ?? 0) > 0 && (!src.accountId || !other.accountId))) return 'reserve-unknown'
   const now = Date.now()
@@ -1999,7 +2032,7 @@ async function reserveRejection(
     const limits = await readRateLimits($, src).catch(() => undefined)
     const windows = [limits?.rateLimits?.primary, limits?.rateLimits?.secondary].filter(window => window !== undefined)
     live = windows.map(window => typeof window.usedPercent === 'number' && Number.isFinite(window.usedPercent) &&
-      (window.resetsAt === undefined || window.resetsAt * 1000 > now) ? 100 - window.usedPercent : null)
+      (window.resetsAt == null || resetMs(window.resetsAt) > now) ? 100 - window.usedPercent : null)
   } else if (isAnthropicSource(src) && (!settings.claudeSource || src.id === settings.claudeSource)) {
     const usage = await $.session.usage().catch(() => undefined)
     const windows = (usage?.rateLimits ?? []).filter(limit => limit.kind === 'five_hour' || limit.kind === 'seven_day')
@@ -2052,7 +2085,7 @@ async function readCodexAccountId($: EngineInterface, home: string | undefined):
 const isMainNamed = (source: SchemeSource) =>
   source.name.trim().toLowerCase() === 'main' ||
   source.id.trim().toLowerCase() === 'main' ||
-  (!source.hasExplicitName && source.id.trim().toLowerCase() === 'openai-main')
+  (!source.hasExplicitName && /(?:^|-)main$/i.test(source.id.trim()))
 
 const isMainSource = (source: SchemeSource, settings: RoutingSettings) =>
   isMainNamed(source) || (!!source.accountId && settings.mainAccountIds.has(source.accountId))
@@ -2142,15 +2175,19 @@ function readRateLimits($: EngineInterface, source: SchemeSource) {
   return result
 }
 
-async function markSourceExhausted($: EngineInterface, sourceId: string, until: number, debugEvent?: Record<string, unknown>) {
+async function markSourceExhausted($: EngineInterface, sourceId: string, until: number, debugEvent?: Record<string, unknown>, estimated = false) {
+  const merge = (prev: AccountState = {}) => {
+    if ((prev.exhaustedUntil ?? 0) > until || estimated && prev.exhaustedUntil === until) return prev
+    return { ...prev, exhaustedUntil: until, estimated: estimated || undefined }
+  }
   const mark = (data: UsageFile) => {
     const prev = data.sources[sourceId]
-    data.sources[sourceId] = { ...prev, exhaustedUntil: Math.max(until, prev?.exhaustedUntil ?? 0) }
+    data.sources[sourceId] = merge(prev)
     return true
   }
   if (!await updateUsage($, mark)) {
     const prev = accountState.get(sourceId)
-    accountState.set(sourceId, { ...prev, exhaustedUntil: Math.max(until, prev?.exhaustedUntil ?? 0) })
+    accountState.set(sourceId, merge(prev))
   }
   if (debugEvent) debug($, { ...debugEvent, source: sourceId, until: new Date(sourceExhaustedUntil(sourceId)).toISOString() })
 }
@@ -2159,19 +2196,12 @@ async function markCodexExhausted($: EngineInterface, source: SchemeSource) {
   const limits = await readRateLimits($, source)
   const now = Date.now()
   const windows = [limits?.rateLimits?.primary, limits?.rateLimits?.secondary].flatMap(window =>
-    typeof window?.resetsAt === 'number' && window.resetsAt * 1000 > now && window.resetsAt * 1000 <= 8.64e15
-      ? [{ until: window.resetsAt * 1000, full: (window.usedPercent ?? 0) >= 100 }]
+    typeof window?.resetsAt === 'number' && resetMs(window.resetsAt) > now && resetMs(window.resetsAt) <= 8.64e15
+      ? [{ until: resetMs(window.resetsAt), full: (window.usedPercent ?? 0) >= 100 }]
       : [])
   const full = windows.filter(window => window.full).map(window => window.until)
   const until = full.length ? Math.max(...full) : windows.length ? Math.min(...windows.map(window => window.until)) : now + EXHAUSTION_FALLBACK_MS
-  const mark = (data: UsageFile) => {
-    data.sources[source.id] = { ...data.sources[source.id], exhaustedUntil: until }
-    return true
-  }
-  if (!await updateUsage($, mark)) {
-    accountState.set(source.id, { ...accountState.get(source.id), exhaustedUntil: until })
-  }
-  debug($, { ev: 'account.exhausted', account: source.name || source.id, source: source.id, until: new Date(until).toISOString() })
+  await markSourceExhausted($, source.id, until, { ev: 'account.exhausted', account: source.name || source.id }, !windows.length)
 }
 
 // Limits reset ahead of schedule leave a saved mark behind. Marks are set at the end of a
@@ -2183,8 +2213,8 @@ const LIFT_CHECK_EVERY_MS = 600_000
 const liftChecks = new Map<string, { until: number; at: number }>()
 function codexMarkLifted(until: number, limits: RateLimits | undefined) {
   const windows = [limits?.rateLimits?.primary, limits?.rateLimits?.secondary].flatMap(window => window ? [window] : [])
-  if (!windows.length || windows.some(window => (window.usedPercent ?? 0) >= LIFTED_BELOW_PERCENT)) return false
-  return !windows.some(window => typeof window.resetsAt === 'number' && Math.abs(window.resetsAt * 1000 - until) <= 60_000)
+  if (!windows.length || windows.some(window => !Number.isFinite(window.usedPercent) || window.usedPercent! >= LIFTED_BELOW_PERCENT)) return false
+  return !windows.some(window => typeof window.resetsAt === 'number' && Math.abs(resetMs(window.resetsAt) - until) <= 60_000)
 }
 
 async function liftCodexMarks($: EngineInterface, codexSources: readonly SchemeSource[]) {
@@ -2201,7 +2231,7 @@ async function liftCodexMarks($: EngineInterface, codexSources: readonly SchemeS
     const lift = (data: UsageFile) => {
       const entry = data.sources[source.id]
       if (entry?.exhaustedUntil !== until) return false
-      const { exhaustedUntil: _lifted, ...rest } = entry
+      const { exhaustedUntil: _lifted, estimated: _estimated, ...rest } = entry
       if (Object.keys(rest).length) data.sources[source.id] = rest
       else delete data.sources[source.id]
       return true
@@ -2221,7 +2251,7 @@ async function isUsedUp($: EngineInterface, source: SchemeSource) {
   const now = Date.now()
   return [limits?.rateLimits?.primary, limits?.rateLimits?.secondary].some(window =>
     window && (window.usedPercent ?? 0) >= 100 &&
-    (window.resetsAt === undefined || window.resetsAt * 1000 > now),
+    (window.resetsAt == null || resetMs(window.resetsAt) > now),
   )
 }
 
@@ -2308,7 +2338,7 @@ async function redeemReset($: EngineInterface, r: Routed, codexSources: readonly
       const current = data.sources[source.id]
       if (current?.lastResetAttempt?.at !== at) return false
       const nextEntry = { ...current, lastResetAttempt: { at, outcome } }
-      if (cleared) delete nextEntry.exhaustedUntil
+      if (cleared) { delete nextEntry.exhaustedUntil; delete nextEntry.estimated }
       data.sources[source.id] = nextEntry
       return true
     }
@@ -2337,6 +2367,29 @@ class SwitchToNative {
 
 // The harness CLI did not start at all: missing, or not an executable.
 class LaunchFailed extends Error {}
+const binaryChecks = new Map<string, { at: number; missing: boolean }>()
+async function binaryMissing($: EngineInterface, exec: SchemeExecutor) {
+  if (exec.agent === 'claude-code') return false
+  const bin = exec.agent === 'codex' ? codexBin[0]! : exec.agent === 'antigravity' ? antigravityBin : copilotBin
+  const cached = binaryChecks.get(bin)
+  if (cached && Date.now() - cached.at < 15_000) return cached.missing
+  try {
+    let missing: boolean
+    if (/^(?:[a-z]:)?[\\/]/i.test(bin)) missing = !await $.fs.exists(bin)
+    else {
+      if (!await $.env.get('PATH')) return false
+      const found = await $.process.run([isWindows ? 'where.exe' : 'which', bin], { timeoutMs: 2000 })
+      missing = found.exitCode === 1 && !found.stdout.trim()
+    }
+    binaryChecks.set(bin, { at: Date.now(), missing })
+    return missing
+  } catch {
+    return false
+  }
+}
+
+const missingCli = (error: unknown) => error instanceof LaunchFailed &&
+  /ENOENT|executable file not found|command not found|cannot find the file|CLI not found/i.test(error.message)
 class StrataUnavailable extends Error {}
 
 const CODEX_DISABLED = 'Codex is turned off in the settings'
@@ -2388,9 +2441,9 @@ function buildExhaustionSummary(
   return settings.fromScheme ? 'No eligible executor is enabled in the orchestration scheme.' : CODEX_DISABLED + '.'
 }
 
-function continuationPrompt(r: Routed, previousAnswer: string, message: string, source: Harness = 'codex') {
+function continuationPrompt(r: Routed, previousAnswer: string, message: string, source: Harness | 'claude-code' = 'codex') {
   return [
-    'This continues earlier work from another ' + harnessName(source) + ' session.',
+    'This continues earlier work from another ' + (source === 'claude-code' ? 'Claude Code' : harnessName(source)) + ' session.',
     'Original task:\n' + r.prompt,
     'Last answer so far:\n' + (previousAnswer || '(No answer yet.)'),
     'New message:\n' + message,
@@ -2417,14 +2470,45 @@ function resetTime(text: string, now: number) {
     const value = text.slice(match.index! + match[0].length)
     const iso = /^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d)/i.exec(value)?.[0]
     if (iso) return [Date.parse(iso)]
-    const number = /^(\d+)(?:\s*(ms|milliseconds?|s|seconds?|m|minutes?|h|hours?))?(?=$|[\s"',.}])/i.exec(value)
-    if (!number?.[1]) return []
+    const clock = /^(\d{1,2})(?::([0-5]\d))?\s*(am|pm)?\b(?:\s*\(([^)]+)\))?/i.exec(value)
+    if (clock && (clock[2] || clock[3])) {
+      const hour = Number(clock[1])
+      if (clock[3] ? hour < 1 || hour > 12 : hour > 23) return []
+      const h = clock[3] ? hour % 12 + (clock[3].toLowerCase() === 'pm' ? 12 : 0) : hour
+      const minute = Number(clock[2] ?? 0)
+      const date = new Date(now)
+      if (clock[4]) {
+        try {
+          const format = new Intl.DateTimeFormat('en-GB', { timeZone: clock[4], hour: '2-digit', minute: '2-digit' })
+          const start = now - now % 60_000
+          let at = start
+          for (let i = 0; i < 3; i++) {
+            const [hh, mm] = format.format(new Date(at)).split(':')
+            if (at > now && Number(hh) === h && Number(mm) === minute) return [at]
+            at += ((h - Number(hh)) * 60 + minute - Number(mm)) * 60_000
+            if (at <= now) at += 86_400_000
+          }
+        } catch {}
+        return []
+      }
+      date.setHours(h, minute, 0, 0)
+      if (date.getTime() <= now) date.setDate(date.getDate() + 1)
+      return [date.getTime()]
+    }
+    const duration = /(\d+)\s*(milliseconds?|ms|seconds?|s|minutes?|m|hours?|h|days?|d|weeks?|w)(?![a-z])\s*/iy
+    let total = 0
+    for (let part = duration.exec(value); part; part = duration.exec(value)) {
+      const unit = part[2]!.toLowerCase()
+      const scale = unit === 'ms' || unit.startsWith('millisecond') ? 1 :
+        unit.startsWith('w') ? 604_800_000 : unit.startsWith('d') ? 86_400_000 :
+          unit.startsWith('h') ? 3_600_000 : unit.startsWith('m') ? 60_000 : 1000
+      total += Number(part[1]) * scale
+    }
+    if (total) return [now + total]
+    const number = /^(\d+)(?=\s*(?:$|["',.}]))/.exec(value)
+    if (!number) return []
     const amount = Number(number[1])
-    if (amount >= 1e12) return [amount]
-    if (amount >= 1e9) return [amount * 1000]
-    const unit = number[2]?.toLowerCase() || 's'
-    const factor = unit === 'ms' || unit.startsWith('millisecond') ? 1 : unit.startsWith('m') ? 60_000 : unit.startsWith('h') ? 3_600_000 : 1000
-    return [now + amount * factor]
+    return [amount >= 1e9 ? resetMs(amount) : now + amount * 1000]
   })
   const future = times.filter(at => at > now && at <= 8.64e15)
   return future.length ? Math.max(...future) : undefined
@@ -2444,9 +2528,10 @@ async function antigravityExhaustion($: EngineInterface, model: string) {
       const [group, window, remaining, reset] = line.split('\t').map(part => part.trim())
       if (group !== targetGroup || !window?.endsWith('Limit Remaining') || !/^0(?:\.0+)?%$/.test(remaining ?? '')) return []
       const until = Date.parse(reset ?? '')
-      return Number.isNaN(until) ? [now + EXHAUSTION_FALLBACK_MS] : until > now ? [until] : []
+      return Number.isNaN(until) ? [{ until: now + EXHAUSTION_FALLBACK_MS, estimated: true }]
+        : until > now ? [{ until, estimated: false }] : []
     })
-    return resets.length ? Math.max(...resets) : undefined
+    return resets.sort((a, b) => b.until - a.until)[0]
   } catch {
     return undefined
   }
@@ -2475,6 +2560,23 @@ function addRoutingEvent(routing: RoutingRecord | undefined, kind: RouteEvent['k
       last.model === event.model && last.reason === event.reason) return
   routing.events.push(event)
   if (routing.events.length > 8) routing.events.shift()
+}
+
+function recordNativeSkips(r: Routed) {
+  const settings = r.settings
+  if (settings.fromScheme) {
+    for (const exec of settings.executors) {
+      const src = settings.sources.get(exec.source)
+      if (!src || src.off || exec.off || exec.agent !== 'claude-code') continue
+      const reason = nativeSkip(exec, src, settings) ?? (r.isReadOnly && !r.nativeReadOnly ? 'read-only' : undefined)
+      if (reason) recordSkip(r, { exec, isSubstitution: false }, reason)
+    }
+  }
+}
+
+function recordSkip(r: Routed, attempt: Attempt, reason: string) {
+  const record = r.routing ?? (r.levelEvents ??= { selection: { mode: 'priority' }, events: [] })
+  addRoutingEvent(record, 'skipped', attempt, reason)
 }
 
 function routingHeader(routing: RoutingRecord) {
@@ -2591,17 +2693,23 @@ async function* runWithExecutors(
     return yield* runCopilotTurn($, r, undefined, undefined, task, signal, onThread)
   }
   const settings = r.settings
+  recordNativeSkips(r)
   const eligible = eligibleExecutors(settings, r.isReadOnly, !!r.nativeReadOnly)
   if (!eligible.length && !r.routing) {
     throw new AccountsExhausted(buildExhaustionSummary(settings, [], new Map()), r.lastAnswer)
   }
-  const attempts = buildAttempts(r, eligible)
+  const attempts: Attempt[] = []
+  for (const attempt of buildAttempts(r, eligible)) {
+    if (r.excludedExecutors?.has(attempt.exec.id)) continue
+    if (settings.fromScheme && await binaryMissing($, attempt.exec)) recordSkip(r, attempt, 'agent-missing')
+    else attempts.push(attempt)
+  }
   if (!attempts.length) throw new AccountsExhausted(
     r.routing?.selection.mode === 'explicit' ? 'No permitted executor offers the requested model.' :
       'No permitted executor is available.',
     r.lastAnswer,
   )
-  const codexSources = codexSourcesOf(r.routing ? attempts.map(attempt => attempt.exec) : eligible, settings)
+  const codexSources = codexSourcesOf(settings.fromScheme ? attempts.map(attempt => attempt.exec) : eligible, settings)
   const original = {
     harness: r.harness,
     model: r.model,
@@ -2695,7 +2803,7 @@ async function* runWithExecutors(
         const until = await antigravityExhaustion($, candidateModel)
         signal.throwIfAborted()
         if (until !== undefined) {
-          await markModelExhausted($, agyQuotaKey(candidateModel), until)
+          await markModelExhausted($, agyQuotaKey(candidateModel), until.until, until.estimated)
           addRoutingEvent(r.routing, 'skipped', attempt, 'model-exhausted')
           skippedExhausted = true
           continue
@@ -2753,10 +2861,19 @@ async function* runWithExecutors(
       await onThread()
 
       const needContinuation = (!!original.threadId && !sameSession) || (!original.threadId && !!previousAnswer)
-      const input = needContinuation && !r.threadId ? continuationPrompt(r, previousAnswer, task, prevHarness) : task
+      const input = needContinuation && !r.threadId && !r.nativeContinuation ? continuationPrompt(r, previousAnswer, task, prevHarness) : task
 
       if (exec.agent === 'codex') {
-        const run = yield* runCodex($, r, exec, src, codexSources, input, signal, onThread)
+        let run: HarnessRun
+        try {
+          run = yield* runCodex($, r, exec, src, codexSources, input, signal, onThread)
+        } catch (error) {
+          signal.throwIfAborted()
+          if (!settings.fromScheme || !missingCli(error)) throw error
+          recordSkip(r, attempt, 'agent-missing')
+          failures.set(exec.id, String(error))
+          continue
+        }
         const isUsageLimit = run.usageLimitEvent || run.usageLimitCode || (run.usageLimitEvent === undefined && run.usageLimitStderr)
         if (signal.aborted || !isUsageLimit) {
           keepRoute = true
@@ -2785,12 +2902,13 @@ async function* runWithExecutors(
         }
         if (quotaError) {
           const now = Date.now()
-          const until = resetTime(quotaError, now) ?? now + EXHAUSTION_FALLBACK_MS
+          const parsedReset = resetTime(quotaError, now)
+          const until = parsedReset ?? now + EXHAUSTION_FALLBACK_MS
           if (exec.agent === 'antigravity') {
             const reset = await antigravityExhaustion($, modelOf(r))
-            await markModelExhausted($, agyQuotaKey(modelOf(r)), reset ?? until)
+            await markModelExhausted($, agyQuotaKey(modelOf(r)), reset?.until ?? until, reset?.estimated ?? !parsedReset)
           } else if (harness !== 'local' && !isStrataSource(src)) {
-            await markSourceExhausted($, src.id, until, { ev: 'fallback.exhausted', harness })
+            await markSourceExhausted($, src.id, until, { ev: 'fallback.exhausted', harness }, !parsedReset)
           }
           skippedExhausted = true
           addRoutingEvent(r.routing, 'fallback', attempt, exec.agent === 'antigravity' ? 'model-exhausted' : 'source-exhausted')
@@ -2804,6 +2922,11 @@ async function* runWithExecutors(
         }
       } catch (error) {
         signal.throwIfAborted()
+        if (settings.fromScheme && missingCli(error)) {
+          recordSkip(r, attempt, 'agent-missing')
+          failures.set(exec.id, String(error))
+          continue
+        }
         const strataUnavailable = error instanceof StrataUnavailable && !!r.routing &&
           r.routing.selection.mode !== 'explicit'
         if (!inFallback && !strataUnavailable) throw error
@@ -3216,7 +3339,8 @@ async function* runCopilotTurn(
       const quotaError = quotaErrorOf('local', run)
       const now = Date.now()
       if (quotaError) {
-        await markSourceExhausted($, src.id, resetTime(quotaError, now) ?? now + EXHAUSTION_FALLBACK_MS, { ev: 'fallback.exhausted', harness: 'local' })
+        const reset = resetTime(quotaError, now)
+        await markSourceExhausted($, src.id, reset ?? now + EXHAUSTION_FALLBACK_MS, { ev: 'fallback.exhausted', harness: 'local' }, !reset)
       }
     }
     return run
@@ -3576,7 +3700,8 @@ function parseSchemeFile($: EngineInterface, path: string, text: string | undefi
     if (!Array.isArray(raw.sources)) return fail('Invalid sources list.')
     for (const entry of raw.sources) {
       if (!isSettingsObject(entry) || !isNonEmptyString(entry.id) || hasLineBreak(entry.id)) {
-        return fail('Invalid source entry.')
+        fail('Invalid source entry.')
+        continue
       }
       if (!isOptionalString(entry.kind) || !isOptionalString(entry.vendor) || !isOptionalString(entry.name) ||
           !isOptionalString(entry.home) || !isOptionalString(entry.url) || !isOptionalString(entry.keyEnv) ||
@@ -3584,13 +3709,15 @@ function parseSchemeFile($: EngineInterface, path: string, text: string | undefi
           (entry.reservePercent !== undefined &&
             (typeof entry.reservePercent !== 'number' || !Number.isInteger(entry.reservePercent) ||
               entry.reservePercent < 0 || entry.reservePercent > 100))) {
-        return fail(`Invalid fields on source ${JSON.stringify(entry.id)}.`)
+        fail(`Invalid fields on source ${JSON.stringify(entry.id)}.`)
+        continue
       }
       if (entry.name !== undefined && hasLineBreak(entry.name)) {
-        return fail(`Invalid name on source ${JSON.stringify(entry.id)}.`)
+        fail(`Invalid name on source ${JSON.stringify(entry.id)}.`)
+        continue
       }
       const id = entry.id.trim()
-      if (sources.has(id)) return fail(`Duplicate source id ${JSON.stringify(id)}.`)
+      if (sources.has(id)) { fail(`Duplicate source id ${JSON.stringify(id)}.`); continue }
       const hasExplicitName = entry.name !== undefined && entry.name.trim().length > 0
       sources.set(id, {
         id,
@@ -3613,21 +3740,24 @@ function parseSchemeFile($: EngineInterface, path: string, text: string | undefi
   let claudeOff = false
   if (raw.orchestrators !== undefined) {
     if (!Array.isArray(raw.orchestrators)) return fail('Invalid orchestrators list.')
-    for (const orch of raw.orchestrators) {
+    orchestration: for (const orch of raw.orchestrators) {
       if (!isSettingsObject(orch) || !isNonEmptyString(orch.id) || !isNonEmptyString(orch.agent) || !isNonEmptyString(orch.source) ||
           !isOptionalBoolean(orch.off)) {
-        return fail('Invalid orchestrator entry.')
+        fail('Invalid orchestrator entry.')
+        continue orchestration
       }
       if (orch.models !== undefined) {
-        if (!Array.isArray(orch.models)) return fail(`Invalid models on orchestrator ${JSON.stringify(orch.id)}.`)
+        if (!Array.isArray(orch.models)) { fail(`Invalid models on orchestrator ${JSON.stringify(orch.id)}.`); continue orchestration }
         for (const item of orch.models) {
           if (!isSettingsObject(item) || !isNonEmptyString(item.model) || !isOptionalString(item.effort) || !isOptionalBoolean(item.off)) {
-            return fail(`Invalid model entry on orchestrator ${JSON.stringify(orch.id)}.`)
+            fail(`Invalid model entry on orchestrator ${JSON.stringify(orch.id)}.`)
+            continue orchestration
           }
         }
       }
-      if (orch.agent.trim() === 'claude-code' && schemeClaudeChain === undefined) {
+      if (orch.agent.trim() === 'claude-code' && (schemeClaudeChain === undefined || claudeOff && !orch.off)) {
         claudeSource = orch.source.trim()
+        claudeOff = false
         if (orch.off === true) {
           claudeOff = true
           schemeClaudeChain = []
@@ -3660,39 +3790,42 @@ function parseSchemeFile($: EngineInterface, path: string, text: string | undefi
     if (sub.levels !== undefined) {
       if (!Array.isArray(sub.levels)) return fail('Invalid subagents.levels.')
       for (const [levelIdx, level] of sub.levels.entries()) {
-        if (!isSettingsObject(level) || !isNonEmptyString(level.id)) return fail('Invalid level entry.')
+        if (!isSettingsObject(level) || !isNonEmptyString(level.id)) { fail('Invalid level entry.'); continue }
         if (level.executors === undefined) continue
-        if (!Array.isArray(level.executors)) return fail(`Invalid executors on level ${JSON.stringify(level.id)}.`)
+        if (!Array.isArray(level.executors)) { fail(`Invalid executors on level ${JSON.stringify(level.id)}.`); continue }
         for (const item of level.executors) {
           if (!isSettingsObject(item) || !isNonEmptyString(item.id) || hasLineBreak(item.id) ||
               !isNonEmptyString(item.agent) || !isNonEmptyString(item.source) ||
               !isNonEmptyString(item.model) || hasLineBreak(item.model) ||
               !isOptionalString(item.effort) || !isOptionalBoolean(item.clean) || !isOptionalBoolean(item.off)) {
-            return fail(`Invalid executor entry on level ${JSON.stringify(level.id)}.`)
+            fail(`Invalid executor entry on level ${JSON.stringify(level.id)}.`)
+            continue
           }
           const execId = item.id.trim()
-          if (seenExecutors.has(execId)) return fail(`Duplicate executor id ${JSON.stringify(execId)}.`)
+          if (seenExecutors.has(execId)) { fail(`Duplicate executor id ${JSON.stringify(execId)}.`); continue }
           const sourceId = item.source.trim()
-          if (!sources.has(sourceId)) return fail(`Executor ${JSON.stringify(execId)} references unknown source ${JSON.stringify(sourceId)}.`)
+          if (!sources.has(sourceId)) { fail(`Executor ${JSON.stringify(execId)} references unknown source ${JSON.stringify(sourceId)}.`); continue }
           let effort: string | undefined
           if (item.effort !== undefined) {
             const trimmed = item.effort.trim().toLowerCase()
             if (trimmed && trimmed !== 'config') {
-              if (!EFFORT_LEVELS.includes(trimmed)) return fail(`Invalid effort on executor ${JSON.stringify(execId)}.`)
+              if (!EFFORT_LEVELS.includes(trimmed)) { fail(`Invalid effort on executor ${JSON.stringify(execId)}.`); continue }
               effort = trimmed
             }
           }
           let models: string[] | undefined
           if (item.models !== undefined) {
             if (!Array.isArray(item.models) || !item.models.every(m => isNonEmptyString(m) && !hasLineBreak(m))) {
-              return fail(`Invalid models list on executor ${JSON.stringify(execId)}.`)
+              fail(`Invalid models list on executor ${JSON.stringify(execId)}.`)
+              continue
             }
             models = item.models.map(m => m.trim())
           }
           let tasks: TaskFilter = 'all'
           if (item.tasks !== undefined) {
             if (item.tasks !== 'all' && item.tasks !== 'writers' && item.tasks !== 'read-only') {
-              return fail(`Invalid tasks filter on executor ${JSON.stringify(execId)}.`)
+              fail(`Invalid tasks filter on executor ${JSON.stringify(execId)}.`)
+              continue
             }
             tasks = item.tasks
           }
@@ -3862,6 +3995,11 @@ async function synthesiseEnvScheme($: EngineInterface) {
 async function applySettings($: EngineInterface, path: string, text: string | undefined) {
   const killSwitchOff = (await $.env.get('CODEX_SUBAGENTS')) === 'off'
   const parsed = parseSchemeFile($, path, text)
+  if (!parsed && text !== undefined) {
+    isEnabled = false
+    claudeChain = []
+    return
+  }
   let fromScheme: boolean
   let sources: Map<string, SchemeSource>
   let executors: SchemeExecutor[]
@@ -3911,7 +4049,7 @@ async function applySettings($: EngineInterface, path: string, text: string | un
     if (src) src.accountId = accountId
   }
   const inheritedSources = [...sources.values()].filter(src => !src.home && isOpenAIAccess(src))
-  if (inheritedSources.length && (rules?.selection || inheritedSources.some(src => (src.reservePercent ?? 0) > 0))) {
+  if (inheritedSources.length) {
     const accountId = await readCodexAccountId($, inheritedCodexHome)
     for (const src of inheritedSources) src.accountId = accountId
   }
@@ -3969,11 +4107,18 @@ function refreshSettings($: EngineInterface, initial = false) {
       catch (error) {
         if (!/ENOENT|not found/i.test(String(error))) {
           debug($, { ev: 'settings.readFailed', path, error: clip(String(error)) })
-          if (!initial) return
+          text = ''
         }
       }
     }
-    if (!initial && text === settingsText) return
+    const previousGateway = gatewayUrl
+    if (!initial && gatewayCheckedAt + 15_000 <= Date.now()) {
+      gatewayCheckedAt = Date.now()
+      gatewayUrl = await detectGateway($)
+    }
+    if (!initial && text === settingsText && previousGateway === gatewayUrl &&
+        (!routingSettings.fromScheme || Date.now() - accountsCheckedAt < 30_000)) return
+    accountsCheckedAt = Date.now()
     await applySettings($, path, text)
     settingsText = text
     if (!initial) {
@@ -3996,7 +4141,7 @@ type InitialRoute =
 // it and moves on. Without a scheme a spent model falls to the leader's chain, as before.
 function startsNative(settings: RoutingSettings, exec: SchemeExecutor, model: string) {
   const src = settings.sources.get(exec.source)
-  return !isAccountExhausted(exec.source, settings) && !(src?.reservePercent ?? 0) &&
+  return !!src && !isAccountExhausted(exec.source, settings) && !reserveThreshold(src, settings) &&
     !(settings.fromScheme && isAnthropicSource(src) && isClaudeSpent(model))
 }
 
@@ -4183,12 +4328,14 @@ export const register: Register = on => {
     sessionCwd = started.cwd
     configDir = (await $.env.get('CLAUDE_CONFIG_DIR')) ?? (home ? `${home}/.claude` : '')
     orchestrationHome = orchEnv || (home ? `${home}/.orchestration` : '')
+    binaryChecks.clear()
     definitionCache.clear()
     unknownModels.clear()
     profileWarnings.clear()
     warnedSettingsFiles.clear()
     warnedSandboxModes.clear()
     warnedUnsupportedAgents.clear()
+    usageHeartbeat?.cancel()
     lastClaudeUsage = undefined
     const gapSetting = (await $.env.get('CODEX_SUBAGENTS_PROGRESS_MS'))?.trim()
     const gap = gapSetting ? Number(gapSetting) : NaN
@@ -4203,6 +4350,7 @@ export const register: Register = on => {
     claudeUsagePath = orchestrationHome ? `${orchestrationHome}/claude-usage.json` : undefined
     codexBin = await resolveCodex($)
     copilotBin = await resolveCopilot($)
+    gatewayCheckedAt = Date.now()
     gatewayUrl = await detectGateway($)
     localAppData = await $.env.get('LOCALAPPDATA')
     userHome = home
@@ -4251,13 +4399,14 @@ export const register: Register = on => {
     try {
       // Resolve restrictions before starting the loop. Its first step can run
       // concurrently with next(e), before the spawn has returned its id.
-      const definitionReader = await definitionReadOnly($, e.subagentType)
+      const restriction = await definitionReadOnly($, e.subagentType)
+      const definitionReader = !!restriction
       if (resumed && definitionReader) {
         resumed.isReadOnly = true
         $.ui.invalidate('ui.render')
       }
       // The engine pins the agent's permission mode before the mod sees the spawn.
-      const nativeReadOnly = READ_ONLY_TYPES.has(e.subagentType) || e.permissionMode === 'plan'
+      const nativeReadOnly = READ_ONLY_TYPES.has(e.subagentType) || e.permissionMode === 'plan' || restriction === 'enforced'
       const isReadOnly = nativeReadOnly || settings.writeMode === 'read-only' || definitionReader
       const tagged = readRoutingTags(e.prompt)
       let selection: InitialRoute = { kind: 'none' }
@@ -4289,11 +4438,22 @@ export const register: Register = on => {
         const route: NativeRoute = {
           model: directNative.model,
           effort: tagged.effort ?? callEffort ?? directNative.exec?.effort,
+          routedAgent: settings.fromScheme && directNative.exec ? {
+            id, settings, startedAt, isReadOnly, nativeReadOnly,
+            description: e.description, agentType: e.subagentType, isWorkflow: !!e.workflow,
+            cwd: e.cwd ?? await $.session.cwd(), isolation: agentCallIsolation.get(e.tool_use_id),
+            harness: 'codex', requestedModel: tagged.model, effort: tagged.effort ?? callEffort,
+            prompt: tagged.text, lastAnswer: '', corrections: 0, noTool: new Set(),
+          } : undefined,
           executorId: directNative.exec?.id,
           sourceId: directNative.exec?.source,
           level: directNative.exec?.level,
           startedAt,
           isReadOnly,
+        }
+        if (route.routedAgent) {
+          recordNativeSkips(route.routedAgent)
+          route.routing = route.routedAgent.levelEvents
         }
         native.set(id, route)
         if (e.workflow) {
@@ -4303,7 +4463,7 @@ export const register: Register = on => {
           agentsByCall.set(e.tool_use_id, id)
         }
         $.ui.invalidate('ui.render')
-        await saveNativeReport($, id, route, e.description, e.subagentType, e.cwd ?? await $.session.cwd(), tagged.text.trimStart())
+        await saveNativeReport($, id, route, e.description, e.subagentType, e.cwd ?? await $.session.cwd(), tagged.text.trimStart(), undefined, route.routedAgent ? 'running' : 'native')
         debug($, { ev: 'agent.spawn.native', id, executor: route.executorId, model: route.model, effort: route.effort })
         agentCallIsolation.delete(e.tool_use_id)
         agentCallEffort.delete(e.tool_use_id)
@@ -4411,349 +4571,367 @@ export const register: Register = on => {
   })
 
   on('turn.step', async function* ($, e, next) {
-    const id = e.agentId
-    if (!id && e.effort !== undefined) sessionEffort = String(e.effort)
-    if (!id) return yield* claudeStep($, e, next)
-    if (!routed.has(id) && inFlight.size) await Promise.all([...inFlight])
-    if (!isEnabled && !routed.has(id) && !native.has(id)) return yield* claudeStep($, e, next)
-    const nativeRoute = native.get(id) ?? (!routed.has(id) && !notCodex.has(id) && await restoreNative($, id) ? native.get(id) : undefined)
-    if (nativeRoute) {
-      if (!nativeRoute.routing) return yield* claudeStep($, nativeStep(e, nativeRoute), next)
-      const step = yield* plannedNativeStep($, id, nativeRoute, e, next)
-      if (step) return step
+    const path = reportDir && e.agentId && `${reportDir}/${e.agentId}.md`
+    let timer: { cancel(): void } | undefined
+    const beat = () => {
+      if (!path || next.signal.aborted) return
+      timer = $.clock.after(50_000, () => {
+        beat()
+        if (routed.has(e.agentId!) || native.has(e.agentId!)) return writeReport($, path)
+      })
     }
-    if (!routed.has(id) && !notCodex.has(id)) {
-      // An agent whose state this copy of the mod lost (a reload) has its
-      // report, written at spawn. A loop with none was never routed here: the
-      // engine's own forks, skills with context: fork, an agent from before the
-      // mod was on. Those pass through.
-      try {
-        const restored = await restoreFromReport($, id)
-        if (restored) routed.set(id, restored)
-        else notCodex.add(id)
-      } catch (error) {
-        // A report that exists but cannot be read must not send a routed agent to Claude.
-        routed.set(id, {
-          id, harness: 'codex', settings: routingSettings, description: id, agentType: 'general-purpose', isReadOnly: true,
-          isWorkflow: false, cwd: sessionCwd, startedAt: new Date().toISOString(), prompt: '', lastAnswer: '', profile: STANDARD_PROFILE,
-          corrections: 0, noTool: new Set(), initializationError: String(error),
-        })
+    beat()
+    try {
+      const id = e.agentId
+      if (!id && e.effort !== undefined) sessionEffort = String(e.effort)
+      if (!id) return yield* claudeStep($, e, next)
+      if (!routed.has(id) && inFlight.size) await Promise.all([...inFlight])
+      if (!isEnabled && !routed.has(id) && !native.has(id)) return yield* claudeStep($, e, next)
+      const nativeRoute = native.get(id) ?? (!routed.has(id) && !notCodex.has(id) && await restoreNative($, id) ? native.get(id) : undefined)
+      if (nativeRoute) {
+        if (!nativeRoute.routedAgent && !nativeRoute.routing) return yield* claudeStep($, nativeStep(e, nativeRoute), next)
+        const step = yield* plannedNativeStep($, id, nativeRoute, e, next)
+        if (step) return step
       }
-    }
-    const r = routed.get(id)
-    if (!r) {
-      debug($, { ev: 'turn.step.passthrough', agentId: id, index: e.index })
-      return yield* claudeStep($, e, next)
-    }
-    debug($, { ev: 'turn.step', agentId: id, index: e.index, turnId: e.turnId, effort: e.effort, sessionEffort, pending: r.pending })
-
-    // Progress streams as one thinking block (shown, not recorded);
-    // the answer or delivery call follows it as the next block.
-    let block = 0
-    const execute = async function* (task: string): AsyncGenerator<TurnStepChunk, string, void> {
-      if (r.initializationError) throw new Error(r.initializationError)
-      r.fallbackFailure = undefined
-      // Check at the point of creating a thread, including late engine nudges
-      // and retries of an agent whose previous attempt never started the CLI.
-      if (!r.threadId && !r.isWorkflow) {
-        const found = await worktreeOf($, id)
-        // Isolation asked for a separate checkout: only a linked worktree counts.
-        const worktree = found && (r.isolation !== 'worktree' || await isLinkedWorktree($, found)) ? found : undefined
-        if (worktree) r.cwd = worktree
-        if (!worktree && r.isolation === 'worktree') {
-          throw new Error('The requested git worktree was not found. The mod will not run this agent in the main checkout.')
+      if (!routed.has(id) && !notCodex.has(id)) {
+        // An agent whose state this copy of the mod lost (a reload) has its
+        // report, written at spawn. A loop with none was never routed here: the
+        // engine's own forks, skills with context: fork, an agent from before the
+        // mod was on. Those pass through.
+        try {
+          const restored = await restoreFromReport($, id)
+          if (restored) routed.set(id, restored)
+          else notCodex.add(id)
+        } catch (error) {
+          // A report that exists but cannot be read must not send a routed agent to Claude.
+          routed.set(id, {
+            id, harness: 'codex', settings: routingSettings, description: id, agentType: 'general-purpose', isReadOnly: true,
+            isWorkflow: false, cwd: sessionCwd, startedAt: new Date().toISOString(), prompt: '', lastAnswer: '', profile: STANDARD_PROFILE,
+            corrections: 0, noTool: new Set(), initializationError: String(error),
+          })
         }
-        debug($, { ev: 'workdir', cwd: r.cwd, worktree })
       }
-      // The engine can provide the actual working directory after spawn.
-      r.profile ??= await profileFromDirectory($, r.cwd)
-      $.ui.invalidate('ui.render')
-      saveReport($, r, 'running')
-      const onThread = () => saveReport($, r, 'running')
-      const run = runWithExecutors($, r, task, next.signal, onThread, e.index === 0)
-      try {
-        while (true) {
-          const step = await run.next()
-          if (step.done) {
-            if (next.signal.aborted) {
-              await saveReport($, r, 'cut off', step.value.answer, step.value.files)
-              return ''
-            }
-            const answer = formatAnswer(r, step.value)
-            await saveReport($, r, step.value.answer ? step.value.isComplete ? 'completed' : 'cut off' : 'failed', answer, step.value.files)
-            return answer
+      const r = routed.get(id)
+      if (!r) {
+        debug($, { ev: 'turn.step.passthrough', agentId: id, index: e.index })
+        return yield* claudeStep($, e, next)
+      }
+      debug($, { ev: 'turn.step', agentId: id, index: e.index, turnId: e.turnId, effort: e.effort, sessionEffort, pending: r.pending })
+
+      // Progress streams as one thinking block (shown, not recorded);
+      // the answer or delivery call follows it as the next block.
+      let block = 0
+      const execute = async function* (task: string): AsyncGenerator<TurnStepChunk, string, void> {
+        if (r.initializationError) throw new Error(r.initializationError)
+        r.fallbackFailure = undefined
+        // Check at the point of creating a thread, including late engine nudges
+        // and retries of an agent whose previous attempt never started the CLI.
+        if (!r.threadId && !r.isWorkflow) {
+          const found = await worktreeOf($, id)
+          // Isolation asked for a separate checkout: only a linked worktree counts.
+          const worktree = found && (r.isolation !== 'worktree' || await isLinkedWorktree($, found)) ? found : undefined
+          if (worktree) r.cwd = worktree
+          if (!worktree && r.isolation === 'worktree') {
+            throw new Error('The requested git worktree was not found. The mod will not run this agent in the main checkout.')
           }
-          block = 1
-          yield { kind: 'thinking', index: 0, text: `${step.value}\n` }
+          debug($, { ev: 'workdir', cwd: r.cwd, worktree })
         }
-      } finally {
-        await run.return(undefined as never)
-      }
-    }
-    const text = (answer: string): Plan => ({ kind: 'text', answer })
-    const call = (tool: DeliveryTool, input: unknown): Plan => ({ kind: 'tool', tool, input })
-    const rememberJson = (answer: string) => {
-      const json = parseJson(answer)
-      if (json !== undefined) r.lastJson = json
-      return json
-    }
-
-    // How the result reaches the engine: by the tool it expects, else as text.
-    const deliver = (answer: string): Plan => {
-      r.lastAnswer = answer
-      if (r.isWorkflow) {
-        const json = rememberJson(answer)
-        return json !== undefined && !r.noTool.has('StructuredOutput') ? call('StructuredOutput', json) : text(answer)
-      }
-      return r.noTool.has('SubagentHandback') ? text(answer) : call('SubagentHandback', { message: answer })
-    }
-
-    let plan: Plan
-    while (true) {
-      try {
-        if (e.index === 0) {
-          // A new turn: the spawn's task, or the message that woke the agent.
-          r.pending = undefined
-          r.corrections = 0
-          r.lastJson = undefined
-          // A workflow agent() with its own `effort` runs at a level other than
-          // the session's; one without inherits the session's and keeps the default.
-          if (r.isWorkflow && !r.threadId && r.effort === undefined && e.effort !== undefined && sessionEffort !== undefined && String(e.effort) !== sessionEffort) {
-            const level = String(e.effort)
-            if (EFFORT_LEVELS.includes(level)) r.effort = level
-          }
-          // A later message can change model and effort within the same harness.
-          const started = turnText.get(e.turnId)
-          const woke = r.threadId || r.fallback || r.isWorkflow && started?.trim() ? started : undefined
-          const tagged = woke ? readRoutingTags(woke) : undefined
-          if (tagged?.profile !== undefined) {
-            if (r.threadId || r.fallback) {
-              $.ui.toast(`Ignoring [profile: …] on a follow-up; keeping profile ${r.profile ?? STANDARD_PROFILE}`)
-            } else {
-              r.profile = selectProfile($, tagged.profile)
-            }
-          }
-          if (r.routing && !r.threadId && !r.fallback && !r.routing.events.length &&
-              (r.isWorkflow || r.routing.selection.mode === 'local')) {
-            const currentTask = tagged ?? readRoutingTags(r.prompt)
-            const stored = r.routing.selection
-            const storedTags = {
-              ...currentTask,
-              model: currentTask.model ?? (stored.mode === 'explicit' ? stored.requestedModel : undefined),
-              routeModel: currentTask.routeModel ?? (stored.mode === 'lead' && stored.reason !== 'no-match' && stored.reason !== 'model-not-on-scheme' ? stored.requestedModel : undefined),
-              routeTags: currentTask.routeTags ?? stored.tags,
-              routeReason: currentTask.routeReason ?? stored.reason,
-            }
-            r.routing = await routeDecision($, r.settings, r.isReadOnly, storedTags, !!r.nativeReadOnly)
-            r.requestedModel = r.routing?.selection.requestedModel
-          }
-          if (tagged?.model && r.routing) {
-            if (isOnScheme(r.settings, tagged.model)) {
-              r.routing.selection = { mode: 'explicit', requestedModel: tagged.model }
-              r.requestedModel = tagged.model
-            } else {
-              warnUnknownModel($, tagged.model)
-            }
-          }
-          if (tagged?.model && !r.routing) {
-            if (!r.threadId && !r.fallback) {
-              await refreshUsage($)
-              const selection = selectInitialRoute(r.settings, r.isReadOnly, !!r.nativeReadOnly, tagged.model)
-              if (selection.unknownModel) {
-                warnUnknownModel($, tagged.model)
-                r.requestedModel = undefined
-                r.model = undefined
-                r.directEnvCopilot = false
-              } else if (selection.kind === 'native') {
-                const route: NativeRoute = {
-                  model: selection.model,
-                  effort: tagged.effort ?? r.effort ?? selection.exec?.effort,
-                  executorId: selection.exec?.id,
-                  sourceId: selection.exec?.source,
-                  level: selection.exec?.level,
-                  startedAt: r.startedAt,
-                  isReadOnly: r.isReadOnly,
-                }
-                routed.delete(id)
-                native.set(id, route)
-                await saveNativeReport($, id, route, r.description, r.agentType, r.cwd, tagged.text)
-                $.ui.invalidate('ui.render')
-                return yield* claudeStep($, nativeStep(e, route), next)
-              } else if (selection.kind === 'direct-copilot') {
-                r.harness = 'copilot'
-                r.model = selection.model
-                r.directEnvCopilot = true
-                r.executorId = undefined
-                r.sourceId = undefined
-                r.level = undefined
-                r.requestedModel = undefined
-              } else if (selection.kind === 'cli') {
-                const cliExec = selection.exec
-                const cliSrc = r.settings.sources.get(cliExec.source)
-                r.directEnvCopilot = false
-                r.requestedModel = selection.requestedModel
-                if (cliExec.agent !== 'claude-code') {
-                  r.harness = harnessOf(cliExec)
-                  r.executorId = cliExec.id
-                  r.sourceId = cliExec.source
-                  r.level = cliExec.level
-                  r.account = cliExec.agent === 'codex' ? (cliSrc?.name || undefined) : undefined
-                  r.model = selection.model ?? (cliExec.agent === 'codex' ? undefined : cliExec.agent === 'copilot' ? qualifyCopilotModel(cliExec.model, cliSrc) : (cliExec.model || undefined))
-                } else {
-                  // A native card that cannot start now: the executor loop checks it and moves on.
-                  Object.assign(r, { harness: 'codex', executorId: undefined, sourceId: undefined, level: undefined, account: undefined, model: undefined })
-                }
+        // The engine can provide the actual working directory after spawn.
+        r.profile ??= await profileFromDirectory($, r.cwd)
+        $.ui.invalidate('ui.render')
+        saveReport($, r, 'running')
+        const onThread = () => saveReport($, r, 'running')
+        const run = runWithExecutors($, r, task, next.signal, onThread, e.index === 0 || !!r.excludedExecutors?.size)
+        try {
+          while (true) {
+            const step = await run.next()
+            if (step.done) {
+              if (next.signal.aborted) {
+                await saveReport($, r, 'cut off', step.value.answer, step.value.files)
+                return ''
               }
-            } else if (r.fallback) {
-              const model = modelOf(r) || 'Codex config'
-              $.ui.toast(`Cannot replace the fallback model mid-session; keeping ${model}.`)
-              debug($, { ev: 'harness.switch.ignored', id, harness: r.harness, requested: tagged.model, model })
-            } else {
-              const eligible = eligibleExecutors(r.settings, r.isReadOnly, !!r.nativeReadOnly)
-              const offered = findOfferingExecutors(eligible, tagged.model, r.settings)
-              const directEnv = !offered.length ? findDirectEnvTag(tagged.model, r.settings) : undefined
-              let targetHarness: Harness | 'claude-code' | undefined
-              let targetModel: string | undefined
-              let otherCard = false
-              if (offered.length) {
-                // A running session stays on its executor: only a model that card runs can replace its own.
-                const own = offered.find(m => r.executorId ? m.exec.id === r.executorId
-                  : m.exec.agent !== 'claude-code' && harnessOf(m.exec) === r.harness)
-                const chosen = own ?? offered[0]!
-                targetHarness = chosen.exec.agent === 'claude-code' ? 'claude-code' : harnessOf(chosen.exec)
-                targetModel = chosen.model
-                otherCard = !own && targetHarness === r.harness
-              } else if (directEnv?.kind === 'copilot') {
-                targetHarness = 'copilot'
-                targetModel = directEnv.model
-              } else if (directEnv?.kind === 'native') {
-                targetHarness = 'claude-code'
-                targetModel = directEnv.model
-              }
-              if (targetHarness && targetModel) {
-                if (otherCard) {
-                  const model = modelOf(r) || 'Codex config'
-                  $.ui.toast(`This agent's executor does not run ${tagged.model}; keeping ${model}.`)
-                  debug($, { ev: 'model.switch.ignored', id, executor: r.executorId, requested: tagged.model, model })
-                } else if (targetHarness !== r.harness) {
-                  const model = modelOf(r) || 'Codex config'
-                  const warning = (r.harness === 'codex' || r.harness === 'copilot') && (targetHarness === 'codex' || targetHarness === 'copilot')
-                    ? 'Cannot switch an agent between Codex and Copilot mid-session'
-                    : 'Cannot switch an agent harness mid-session'
-                  $.ui.toast(`${warning}; keeping ${model}.`)
-                  debug($, { ev: 'harness.switch.ignored', id, harness: r.harness, requested: targetHarness, model })
-                } else {
-                  r.model = targetModel
-                }
+              const answer = formatAnswer(r, step.value)
+              await saveReport($, r, step.value.answer ? step.value.isComplete ? 'completed' : 'cut off' : 'failed', answer, step.value.files)
+              return answer
+            }
+            block = 1
+            yield { kind: 'thinking', index: 0, text: `${step.value}\n` }
+          }
+        } finally {
+          await run.return(undefined as never)
+        }
+      }
+      const text = (answer: string): Plan => ({ kind: 'text', answer })
+      const call = (tool: DeliveryTool, input: unknown): Plan => ({ kind: 'tool', tool, input })
+      const rememberJson = (answer: string) => {
+        const json = parseJson(answer)
+        if (json !== undefined) r.lastJson = json
+        return json
+      }
+
+      // How the result reaches the engine: by the tool it expects, else as text.
+      const deliver = (answer: string): Plan => {
+        r.lastAnswer = answer
+        if (r.isWorkflow) {
+          const json = rememberJson(answer)
+          return json !== undefined && !r.noTool.has('StructuredOutput') ? call('StructuredOutput', json) : text(answer)
+        }
+        return r.noTool.has('SubagentHandback') ? text(answer) : call('SubagentHandback', { message: answer })
+      }
+
+      let plan: Plan
+      while (true) {
+        try {
+          if (r.nativeContinuation) {
+            const continuation = r.nativeContinuation
+            plan = deliver(yield* execute(continuation))
+            r.nativeContinuation = undefined
+          } else if (e.index === 0) {
+            // A new turn: the spawn's task, or the message that woke the agent.
+            r.pending = undefined
+            r.corrections = 0
+            r.lastJson = undefined
+            // A workflow agent() with its own `effort` runs at a level other than
+            // the session's; one without inherits the session's and keeps the default.
+            if (r.isWorkflow && !r.threadId && r.effort === undefined && e.effort !== undefined && sessionEffort !== undefined && String(e.effort) !== sessionEffort) {
+              const level = String(e.effort)
+              if (EFFORT_LEVELS.includes(level)) r.effort = level
+            }
+            // A later message can change model and effort within the same harness.
+            const started = turnText.get(e.turnId)
+            const woke = r.threadId || r.fallback || r.isWorkflow && started?.trim() ? started : undefined
+            const tagged = woke ? readRoutingTags(woke) : undefined
+            if (tagged?.profile !== undefined) {
+              if (r.threadId || r.fallback) {
+                $.ui.toast(`Ignoring [profile: …] on a follow-up; keeping profile ${r.profile ?? STANDARD_PROFILE}`)
               } else {
-                warnUnknownModel($, tagged.model, r)
-                if (r.harness === 'codex') r.model = undefined
+                r.profile = selectProfile($, tagged.profile)
               }
             }
-          }
-          if (tagged?.effort) r.effort = tagged.effort
-          $.ui.invalidate('ui.render')
-          if (!r.threadId && !r.fallback && r.isWorkflow && tagged) r.prompt = tagged.text
-          plan = deliver(yield* execute(tagged ? tagged.text : r.prompt))
-        } else if (r.pending) {
-          // The step after one of our delivery calls: how did it go?
-          const p = r.pending
-          r.pending = undefined
-          const outcome = outcomes.get(p.id) ?? (await readToolResult($, id, p.id))
-          outcomes.delete(p.id)
-          debug($, { ev: 'tool.outcome', tool: p.tool, outcome: outcome && { ...outcome, text: clip(outcome.text, 800) } })
-          if (outcome && !outcome.isError) {
-            plan = text(r.fallbackFailure ?? r.lastAnswer)
-          } else if (!outcome || /no such tool|not available|unknown tool/i.test(outcome.text)) {
-            r.noTool.add(p.tool)
-            plan = text(r.fallbackFailure ?? r.lastAnswer)
-          } else if (p.tool === 'StructuredOutput' && r.corrections < MAX_SCHEMA_CORRECTIONS) {
-            r.corrections++
-            const fixed = yield* execute(schemaCorrection(outcome.text))
-            r.lastAnswer = fixed
-            const json = rememberJson(fixed)
-            plan = json !== undefined ? call('StructuredOutput', json) : text(fixed)
-          } else {
-            plan = text(r.lastAnswer)
-          }
-        } else {
-          // The engine appended a message of its own, such as a nudge to deliver.
-          const nudge = await lastUserText($, id)
-          debug($, { ev: 'nudge', text: clip(nudge, 300) })
-          if (nudge === undefined || /StructuredOutput/.test(nudge)) {
-            r.noTool.delete('StructuredOutput')
-            let json = rememberJson(r.lastAnswer) ?? (r.corrections >= MAX_SCHEMA_CORRECTIONS ? r.lastJson : undefined)
-            if (json === undefined && r.corrections < MAX_SCHEMA_CORRECTIONS) {
-              r.corrections++
-              r.lastAnswer = yield* execute('Return the result of your work as a single JSON object only, nothing else.')
-              json = rememberJson(r.lastAnswer)
+            if (r.routing && !r.threadId && !r.fallback && !r.routing.events.length &&
+                (r.isWorkflow || r.routing.selection.mode === 'local')) {
+              const currentTask = tagged ?? readRoutingTags(r.prompt)
+              const stored = r.routing.selection
+              const storedTags = {
+                ...currentTask,
+                model: currentTask.model ?? (stored.mode === 'explicit' ? stored.requestedModel : undefined),
+                routeModel: currentTask.routeModel ?? (stored.mode === 'lead' && stored.reason !== 'no-match' && stored.reason !== 'model-not-on-scheme' ? stored.requestedModel : undefined),
+                routeTags: currentTask.routeTags ?? stored.tags,
+                routeReason: currentTask.routeReason ?? stored.reason,
+              }
+              r.routing = await routeDecision($, r.settings, r.isReadOnly, storedTags, !!r.nativeReadOnly)
+              r.requestedModel = r.routing?.selection.requestedModel
             }
-            plan = json !== undefined ? call('StructuredOutput', json) : text(r.lastAnswer)
-          } else if (/SubagentHandback/.test(nudge)) {
-            r.noTool.delete('SubagentHandback')
-            plan = call('SubagentHandback', { message: r.fallbackFailure ?? r.lastAnswer })
+            if (tagged?.model && r.routing) {
+              if (isOnScheme(r.settings, tagged.model)) {
+                r.routing.selection = { mode: 'explicit', requestedModel: tagged.model }
+                r.requestedModel = tagged.model
+              } else {
+                warnUnknownModel($, tagged.model)
+              }
+            }
+            if (tagged?.model && !r.routing) {
+              if (!r.threadId && !r.fallback) {
+                await refreshUsage($)
+                const selection = selectInitialRoute(r.settings, r.isReadOnly, !!r.nativeReadOnly, tagged.model)
+                if (selection.unknownModel) {
+                  warnUnknownModel($, tagged.model)
+                  r.requestedModel = undefined
+                  r.model = undefined
+                  r.directEnvCopilot = false
+                } else if (selection.kind === 'native' && r.settings.fromScheme) {
+                  r.requestedModel = tagged.model
+                } else if (selection.kind === 'native') {
+                  const route: NativeRoute = {
+                    model: selection.model,
+                    effort: tagged.effort ?? r.effort ?? selection.exec?.effort,
+                    executorId: selection.exec?.id,
+                    sourceId: selection.exec?.source,
+                    level: selection.exec?.level,
+                    startedAt: r.startedAt,
+                    isReadOnly: r.isReadOnly,
+                  }
+                  routed.delete(id)
+                  native.set(id, route)
+                  await saveNativeReport($, id, route, r.description, r.agentType, r.cwd, tagged.text)
+                  $.ui.invalidate('ui.render')
+                  return yield* claudeStep($, nativeStep(e, route), next)
+                } else if (selection.kind === 'direct-copilot') {
+                  r.harness = 'copilot'
+                  r.model = selection.model
+                  r.directEnvCopilot = true
+                  r.executorId = undefined
+                  r.sourceId = undefined
+                  r.level = undefined
+                  r.requestedModel = undefined
+                } else if (selection.kind === 'cli') {
+                  const cliExec = selection.exec
+                  const cliSrc = r.settings.sources.get(cliExec.source)
+                  r.directEnvCopilot = false
+                  r.requestedModel = selection.requestedModel
+                  if (cliExec.agent !== 'claude-code') {
+                    r.harness = harnessOf(cliExec)
+                    r.executorId = cliExec.id
+                    r.sourceId = cliExec.source
+                    r.level = cliExec.level
+                    r.account = cliExec.agent === 'codex' ? (cliSrc?.name || undefined) : undefined
+                    r.model = selection.model ?? (cliExec.agent === 'codex' ? undefined : cliExec.agent === 'copilot' ? qualifyCopilotModel(cliExec.model, cliSrc) : (cliExec.model || undefined))
+                  } else {
+                    // A native card that cannot start now: the executor loop checks it and moves on.
+                    Object.assign(r, { harness: 'codex', executorId: undefined, sourceId: undefined, level: undefined, account: undefined, model: undefined })
+                  }
+                }
+              } else if (r.fallback) {
+                const model = modelOf(r) || 'Codex config'
+                $.ui.toast(`Cannot replace the fallback model mid-session; keeping ${model}.`)
+                debug($, { ev: 'harness.switch.ignored', id, harness: r.harness, requested: tagged.model, model })
+              } else {
+                const eligible = eligibleExecutors(r.settings, r.isReadOnly, !!r.nativeReadOnly)
+                const offered = findOfferingExecutors(eligible, tagged.model, r.settings)
+                const directEnv = !offered.length ? findDirectEnvTag(tagged.model, r.settings) : undefined
+                let targetHarness: Harness | 'claude-code' | undefined
+                let targetModel: string | undefined
+                let otherCard = false
+                if (offered.length) {
+                  // A running session stays on its executor: only a model that card runs can replace its own.
+                  const own = offered.find(m => r.executorId ? m.exec.id === r.executorId
+                    : m.exec.agent !== 'claude-code' && harnessOf(m.exec) === r.harness)
+                  const chosen = own ?? offered[0]!
+                  targetHarness = chosen.exec.agent === 'claude-code' ? 'claude-code' : harnessOf(chosen.exec)
+                  targetModel = chosen.model
+                  otherCard = !own && targetHarness === r.harness
+                } else if (directEnv?.kind === 'copilot') {
+                  targetHarness = 'copilot'
+                  targetModel = directEnv.model
+                } else if (directEnv?.kind === 'native') {
+                  targetHarness = 'claude-code'
+                  targetModel = directEnv.model
+                }
+                if (targetHarness && targetModel) {
+                  if (otherCard) {
+                    const model = modelOf(r) || 'Codex config'
+                    $.ui.toast(`This agent's executor does not run ${tagged.model}; keeping ${model}.`)
+                    debug($, { ev: 'model.switch.ignored', id, executor: r.executorId, requested: tagged.model, model })
+                  } else if (targetHarness !== r.harness) {
+                    const model = modelOf(r) || 'Codex config'
+                    const warning = (r.harness === 'codex' || r.harness === 'copilot') && (targetHarness === 'codex' || targetHarness === 'copilot')
+                      ? 'Cannot switch an agent between Codex and Copilot mid-session'
+                      : 'Cannot switch an agent harness mid-session'
+                    $.ui.toast(`${warning}; keeping ${model}.`)
+                    debug($, { ev: 'harness.switch.ignored', id, harness: r.harness, requested: targetHarness, model })
+                  } else {
+                    r.model = targetModel
+                  }
+                } else {
+                  warnUnknownModel($, tagged.model, r)
+                  if (r.harness === 'codex') r.model = undefined
+                }
+              }
+            }
+            if (tagged?.effort) r.effort = tagged.effort
+            $.ui.invalidate('ui.render')
+            if (!r.threadId && !r.fallback && r.isWorkflow && tagged) r.prompt = tagged.text
+            plan = deliver(yield* execute(tagged ? tagged.text : r.prompt))
+          } else if (r.pending) {
+            // The step after one of our delivery calls: how did it go?
+            const p = r.pending
+            r.pending = undefined
+            const outcome = outcomes.get(p.id) ?? (await readToolResult($, id, p.id))
+            outcomes.delete(p.id)
+            debug($, { ev: 'tool.outcome', tool: p.tool, outcome: outcome && { ...outcome, text: clip(outcome.text, 800) } })
+            if (outcome && !outcome.isError) {
+              plan = text(r.fallbackFailure ?? r.lastAnswer)
+            } else if (!outcome || /no such tool|not available|unknown tool/i.test(outcome.text)) {
+              r.noTool.add(p.tool)
+              plan = text(r.fallbackFailure ?? r.lastAnswer)
+            } else if (p.tool === 'StructuredOutput' && r.corrections < MAX_SCHEMA_CORRECTIONS) {
+              r.corrections++
+              const fixed = yield* execute(schemaCorrection(outcome.text))
+              r.lastAnswer = fixed
+              const json = rememberJson(fixed)
+              plan = json !== undefined ? call('StructuredOutput', json) : text(fixed)
+            } else {
+              plan = text(r.lastAnswer)
+            }
           } else {
-            plan = deliver(yield* execute(nudge))
+            // The engine appended a message of its own, such as a nudge to deliver.
+            const nudge = await lastUserText($, id)
+            debug($, { ev: 'nudge', text: clip(nudge, 300) })
+            if (nudge === undefined || /StructuredOutput/.test(nudge)) {
+              r.noTool.delete('StructuredOutput')
+              let json = rememberJson(r.lastAnswer) ?? (r.corrections >= MAX_SCHEMA_CORRECTIONS ? r.lastJson : undefined)
+              if (json === undefined && r.corrections < MAX_SCHEMA_CORRECTIONS) {
+                r.corrections++
+                r.lastAnswer = yield* execute('Return the result of your work as a single JSON object only, nothing else.')
+                json = rememberJson(r.lastAnswer)
+              }
+              plan = json !== undefined ? call('StructuredOutput', json) : text(r.lastAnswer)
+            } else if (/SubagentHandback/.test(nudge)) {
+              r.noTool.delete('SubagentHandback')
+              plan = call('SubagentHandback', { message: r.fallbackFailure ?? r.lastAnswer })
+            } else {
+              plan = deliver(yield* execute(nudge))
+            }
+          }
+        } catch (error) {
+          if (next.signal.aborted) return
+          if (error instanceof SwitchToNative) {
+            const route: NativeRoute = {
+              model: error.model,
+              effort: r.effort ?? error.exec.effort,
+              executorId: error.exec.id,
+              sourceId: error.exec.source,
+              level: error.exec.level,
+              startedAt: r.startedAt,
+              isReadOnly: r.isReadOnly,
+              routing: r.routing ?? r.levelEvents,
+              routedAgent: r.routing || r.settings.fromScheme ? r : undefined,
+            }
+            routed.delete(id)
+            native.set(id, route)
+            await saveNativeReport($, id, route, r.description, r.agentType, r.cwd, r.prompt, error.reason, route.routedAgent ? 'running' : 'native')
+            debug($, { ev: 'native.fallback', id, executor: error.exec.id, model: route.model, why: clip(error.reason) })
+            $.ui.invalidate('ui.render')
+            if (!route.routedAgent) return yield* claudeStep($, nativeStep(e, route), next)
+            const step = yield* plannedNativeStep($, id, route, e, next)
+            if (step) return step
+            continue
+          }
+          const why = error instanceof Error ? error.message : String(error)
+          addRoutingEvent(r.routing, 'failed', undefined, error instanceof AccountsExhausted ? 'no-available-executor' : 'executor-failed')
+          const answer = error instanceof AccountsExhausted || r.settings.accountConfigError === why ? `Codex subagent failed: ${why}`
+            : !(error instanceof LaunchFailed) ? `${harnessName(r.harness)} subagent failed: ${why}`
+              : r.harness === 'copilot' ? `Copilot subagent failed: ${why}\nInstall GitHub Copilot CLI or set CODEX_SUBAGENTS_COPILOT_BIN to its executable.`
+                : r.harness === 'codex' ? `Codex subagent failed: ${why}\nInstall the Codex CLI and run \`codex login\`, or set CODEX_SUBAGENTS_BIN to its executable.`
+                  : `${harnessName(r.harness)} subagent failed: ${why}`
+          debug($, { ev: `${r.harness}.failure`, id, error: why })
+          if (error instanceof AccountsExhausted) {
+            r.lastAnswer = error.previousAnswer ?? r.lastAnswer
+            r.fallbackFailure = answer
+            await saveReport($, r, 'failed')
+            plan = r.isWorkflow || r.noTool.has('SubagentHandback') ? text(answer) : call('SubagentHandback', { message: answer })
+          } else {
+            await saveReport($, r, 'failed', answer)
+            plan = deliver(answer)
           }
         }
-      } catch (error) {
-        if (next.signal.aborted) return
-        if (error instanceof SwitchToNative) {
-          const route: NativeRoute = {
-            model: error.model,
-            effort: r.effort ?? error.exec.effort,
-            executorId: error.exec.id,
-            sourceId: error.exec.source,
-            level: error.exec.level,
-            startedAt: r.startedAt,
-            isReadOnly: r.isReadOnly,
-            routing: r.routing,
-            routedAgent: r.routing ? r : undefined,
-          }
-          routed.delete(id)
-          native.set(id, route)
-          await saveNativeReport($, id, route, r.description, r.agentType, r.cwd, r.prompt, error.reason, r.routing ? 'running' : 'native')
-          debug($, { ev: 'native.fallback', id, executor: error.exec.id, model: route.model, why: clip(error.reason) })
-          $.ui.invalidate('ui.render')
-          if (!r.routing) return yield* claudeStep($, nativeStep(e, route), next)
-          const step = yield* plannedNativeStep($, id, route, e, next)
-          if (step) return step
-          continue
-        }
-        const why = error instanceof Error ? error.message : String(error)
-        addRoutingEvent(r.routing, 'failed', undefined, error instanceof AccountsExhausted ? 'no-available-executor' : 'executor-failed')
-        const answer = error instanceof AccountsExhausted || r.settings.accountConfigError === why ? `Codex subagent failed: ${why}`
-          : !(error instanceof LaunchFailed) ? `${harnessName(r.harness)} subagent failed: ${why}`
-            : r.harness === 'copilot' ? `Copilot subagent failed: ${why}\nInstall GitHub Copilot CLI or set CODEX_SUBAGENTS_COPILOT_BIN to its executable.`
-              : r.harness === 'codex' ? `Codex subagent failed: ${why}\nInstall the Codex CLI and run \`codex login\`, or set CODEX_SUBAGENTS_BIN to its executable.`
-                : `${harnessName(r.harness)} subagent failed: ${why}`
-        debug($, { ev: `${r.harness}.failure`, id, error: why })
-        if (error instanceof AccountsExhausted) {
-          r.lastAnswer = error.previousAnswer ?? r.lastAnswer
-          r.fallbackFailure = answer
-          await saveReport($, r, 'failed')
-          plan = r.isWorkflow || r.noTool.has('SubagentHandback') ? text(answer) : call('SubagentHandback', { message: answer })
-        } else {
-          await saveReport($, r, 'failed', answer)
-          plan = deliver(answer)
-        }
+        break
       }
-      break
-    }
-    if (next.signal.aborted) return
+      if (next.signal.aborted) return
 
-    if (plan.kind === 'text') {
-      yield { kind: 'text', index: block, text: plan.answer }
-      yield { kind: 'stop', stopReason: 'end_turn', usage: null }
-      return { turnId: e.turnId, index: e.index, answer: plan.answer, toolUses: [], stopReason: 'end_turn', usage: null }
-    }
-    const toolUseId = TOOL_ID_PREFIX + crypto.randomUUID().replace(/-/g, '')
-    r.pending = { tool: plan.tool, id: toolUseId }
-    debug($, { ev: 'deliver', tool: plan.tool, id: toolUseId, input: clip(plan.input, 300) })
-    yield { kind: 'tool', index: block, id: toolUseId, name: plan.tool }
-    yield { kind: 'input', index: block, json: JSON.stringify(plan.input) }
-    yield { kind: 'stop', stopReason: 'tool_use', usage: null }
-    return { turnId: e.turnId, index: e.index, answer: '', toolUses: [{ name: plan.tool, input: plan.input }], stopReason: 'tool_use', usage: null }
+      if (plan.kind === 'text') {
+        yield { kind: 'text', index: block, text: plan.answer }
+        yield { kind: 'stop', stopReason: 'end_turn', usage: null }
+        return { turnId: e.turnId, index: e.index, answer: plan.answer, toolUses: [], stopReason: 'end_turn', usage: null }
+      }
+      const toolUseId = TOOL_ID_PREFIX + crypto.randomUUID().replace(/-/g, '')
+      r.pending = { tool: plan.tool, id: toolUseId }
+      debug($, { ev: 'deliver', tool: plan.tool, id: toolUseId, input: clip(plan.input, 300) })
+      yield { kind: 'tool', index: block, id: toolUseId, name: plan.tool }
+      yield { kind: 'input', index: block, json: JSON.stringify(plan.input) }
+      yield { kind: 'stop', stopReason: 'tool_use', usage: null }
+      return { turnId: e.turnId, index: e.index, answer: '', toolUses: [{ name: plan.tool, input: plan.input }], stopReason: 'tool_use', usage: null }
+    } finally { timer?.cancel() }
   })
 
   on('tool.call', async ($, e, next) => {
