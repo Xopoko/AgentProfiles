@@ -12,6 +12,30 @@ const details = (page) => page.getByRole('complementary', { name: 'Настро�
 const savedSource = (page, id) => lastSaved(page).then((scheme) => scheme?.sources.find((source) => source.id === id) ?? null);
 const saveCount = (page) => page.evaluate(() => window.__savedCalls.length);
 
+test('estimated limits show a check time and known resets keep their deadline', async ({ page }) => {
+  const data = structuredClone(fixture);
+  const exhaustedUntil = new Date(Date.parse(data.status.at) + 30 * 60_000).toISOString();
+  const mark = { exhaustedUntil, estimated: true };
+  Object.assign(data.status.sources['openai-second'], { exhaustedUntil, exhaustedEstimated: true, quotaGroups: { gemini: {} } });
+  Object.assign(data.status.sources['openai-main'], {
+    exhaustedUntil,
+    quotaGroups: { gemini: mark },
+    models: { 'claude-opus-4-6': mark, sonnet: { exhaustedUntil } },
+  });
+  await openAccounts(page, data);
+  const row = page.getByTestId('source-row-openai-second');
+  await expect(row.locator('.accounts-state')).toHaveText(/^Исчерпан · проверю в \d\d:\d\d$/);
+  await row.click();
+  const panel = details(page);
+  await expect(panel.locator('.accounts-message')).toHaveText(/^Лимит исчерпан · проверю в \d\d:\d\d$/);
+
+  const known = page.getByTestId('source-row-openai-main');
+  await expect(known.locator('.accounts-state')).toHaveText(/^Исчерпан до /);
+  await known.click();
+  await expect(panel.locator('.accounts-message')).toHaveText([/^Лимит исчерпан до /, /Gemini · лимит исчерпан · проверю в /]);
+  await expect(panel.locator('.accounts-model-limit')).toHaveText([/Лимит исчерпан · проверю в /, /До /]);
+});
+
 test('auto reset left on for a locked account stays visible and can only be turned off', async ({ page }) => {
   const data = structuredClone(fixture);
   data.scheme.sources.find((source) => source.id === 'openai-own').resets = true;

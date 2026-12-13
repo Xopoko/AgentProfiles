@@ -4,7 +4,7 @@ import { SOURCE_KINDS, agentLabel, defaultModelFor, getMainLockState, modelLabel
 import {
   accountStatus, accountReserve, formatShortDate, formatShortDateTime, formatTimeHM, getSourceUsage, pluralRu,
 } from '../domain/format.js';
-import { leftTone, quotaView } from '../domain/limits.js';
+import { isEstimatedMark, leftTone, quotaView } from '../domain/limits.js';
 import { queueOrder } from '../domain/queue.js';
 import { RUNNERS, addBinding, availableBindings } from '../domain/selection.js';
 import { LimitBars } from './LimitBars.jsx';
@@ -66,12 +66,23 @@ function quotaReading(source, reading, usage, reserve, quotaGroups) {
   return { label: 'Нет данных', tone: 'muted' };
 }
 
+function checkTime(until) {
+  return `проверю в ${formatTimeHM(until)}`;
+}
+
+function limitTime(until, estimated) {
+  return estimated ? `· ${checkTime(until)}` : `до ${formatShortDateTime(until)}`;
+}
+
 // One word on whether subagents can use the account now; the bars show how much is left.
-function accountState(source, balance, reset, reading) {
+function accountState(source, balance, reset, reading, checkAt) {
   if (source.off === true) return { tone: 'muted', label: 'Выключен' };
   if (source.kind === 'local') return { tone: balance.tone, label: balance.label };
   if (balance.partial) return { tone: 'warn', label: 'Не все группы доступны' };
-  if (balance.label === 'Исчерпан') return { tone: 'danger', label: reset ? `Исчерпан до ${reset}` : 'Исчерпан' };
+  if (balance.label === 'Исчерпан') {
+    if (checkAt) return { tone: 'danger', label: `Исчерпан · ${checkTime(checkAt)}` };
+    return { tone: 'danger', label: reset ? `Исчерпан до ${reset}` : 'Исчерпан' };
+  }
   if (balance.label === 'В резерве') return { tone: 'warn', label: 'В резерве', title: 'Остаток оставлен для личной работы' };
   if (balance.label === 'Нет свежих данных') return { tone: 'warn', label: 'Нет свежих данных' };
   if (balance.remaining !== undefined || balance.label === 'Без лимита') return { tone: 'ok', label: 'Доступен' };
@@ -234,12 +245,12 @@ function QuotaDetails({ source, reading, usage, balance, now, catalog, reserve, 
       </div>
       {until && (
         <p className="accounts-message" data-tone="danger">
-          Лимит исчерпан до {formatShortDateTime(until)}
+          Лимит исчерпан {limitTime(until, quota.estimated)}
         </p>
       )}
-      {quotaGroups.map(({ key, exhaustedUntil }) => exhaustedUntil && (
+      {quotaGroups.map(({ key, exhaustedUntil, estimated }) => exhaustedUntil && (
         <p className="accounts-message" key={key} data-tone="danger">
-          {key === 'gemini' ? 'Gemini' : 'Claude и GPT'} · лимит исчерпан до {formatShortDateTime(exhaustedUntil)}
+          {key === 'gemini' ? 'Gemini' : 'Claude и GPT'} · лимит исчерпан {limitTime(exhaustedUntil, estimated)}
         </p>
       ))}
       {(quota.rows?.length > 0 || !until) && <LimitBars quota={quota} size="regular" className="accounts-limits" />}
@@ -255,7 +266,11 @@ function QuotaDetails({ source, reading, usage, balance, now, catalog, reserve, 
         .map(([model, state]) => (
           <div className="ap-row accounts-between accounts-model-limit" key={model}>
             <span>{modelLabel(model, catalog)}</span>
-            <span data-tone="warn">До {formatShortDateTime(state.exhaustedUntil)}</span>
+            <span data-tone="warn">
+              {isEstimatedMark(state)
+                ? `Лимит исчерпан · ${checkTime(state.exhaustedUntil)}`
+                : `До ${formatShortDateTime(state.exhaustedUntil)}`}
+            </span>
           </div>
         ))}
       {aliases.length > 0 && (
@@ -522,7 +537,8 @@ export function accountRows(scheme, catalog, status, nowMs) {
       const exhausted = observed.exhausted || observed.percent === 100 || policy?.reason === 'exhausted';
       const blocked = exhausted || Boolean(policy?.blocked);
       const available = !blocked && (observed.percent !== null || observed.windows.some((window) => window.unlimited));
-      return { key, exhausted, blocked, available, exhaustedUntil: observed.exhaustedUntil };
+      const exhaustedUntil = group.exhaustedUntil ? observed.exhaustedUntil : null;
+      return { key, exhausted, blocked, available, exhaustedUntil, estimated: isEstimatedMark(group) };
     });
     const cards = order.flatMap((executor, index) => (executor.source === source.id ? [{ executor, position: index + 1 }] : []));
     const leads = (scheme?.orchestrators || []).filter((lead) => lead.source === source.id);
@@ -535,7 +551,7 @@ export function accountRows(scheme, catalog, status, nowMs) {
     return {
       source, reading, usage, agents, cards, leads, reserve, quotaGroups, balance, reset, quota, problem,
       resetTitle: formatShortDateTime(resetAt) || undefined,
-      state: problem || accountState(source, balance, reset, reading),
+      state: problem || accountState(source, balance, reset, reading, quota.estimated && resetAt),
     };
   });
 }

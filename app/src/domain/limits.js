@@ -58,7 +58,7 @@ export const SOURCE_PROBLEMS = {
   'usage-not-reported': { label: 'Остаток не сообщается', tone: 'muted' },
 };
 
-const guessed = (entry) => entry?.exhaustedEstimated === true || entry?.estimated === true;
+export const isEstimatedMark = (entry) => entry?.exhaustedEstimated === true || entry?.estimated === true;
 
 // Whether the mark ending at `until` is the runners' 30-minute guess, not a known reset.
 // The mark may come from the source, another source of its account, a Claude model or an
@@ -72,7 +72,7 @@ export function estimatedMark(until, source, statuses, model) {
     entries.push(reading.models?.[String(model).toLowerCase()] ?? reading.models?.[model]);
     entries.push(reading.quotaGroups?.[/^(?:claude|gpt)/i.test(model) ? 'claude-gpt' : 'gemini']);
   }
-  return entries.some((entry) => guessed(entry) && ms(entry.exhaustedUntil) === until);
+  return entries.some((entry) => isEstimatedMark(entry) && ms(entry.exhaustedUntil) === until);
 }
 
 const bareModel = (id) => String(id || '').toLowerCase().replace(/^[^/]+\//, '').replace(/:latest$/, '');

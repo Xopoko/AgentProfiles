@@ -131,6 +131,7 @@
 
 .accounts-state {
   display: inline-flex;
+  text-wrap: balance;
   align-items: center;
   gap: 7px;
   font-size: 14px;
@@ -197,7 +198,7 @@ button.accounts-identity {
 .accounts-limits { margin-top: 16px; }
 .accounts-view .accounts-message { font-size: 13px; }
 .accounts-model-limit { margin-top: 10px; }
-.accounts-model-limit span:last-child { white-space: nowrap; }
+.accounts-model-limit span:last-child { text-align: right; text-wrap: balance; }
 
 .accounts-view .accounts-value {
   color: var(--accent);
