@@ -30,6 +30,12 @@ export function resetText(value, nowMs) {
   return new Date(nowMs).toDateString() === new Date(at).toDateString() ? formatTimeHM(at) : formatShortDate(at);
 }
 
+// A guessed reset is the runners' next check, minutes away: always a time, even past midnight.
+export function checkText(value, nowMs) {
+  const at = ms(value);
+  return Number.isFinite(at) && at > nowMs ? formatTimeHM(at) : '';
+}
+
 // A reset from resetText inside a sentence: «в 13:30» for a time, «17 дек» for a date.
 export function resetAt(reset) {
   return reset.includes(':') ? `в ${reset}` : reset;
@@ -128,12 +134,13 @@ export function quotaView(executor, source, statuses, nowMs) {
   const until = ms(reading.exhaustedUntil);
   if (until > nowMs || reserve?.reason === 'exhausted') {
     const at = until > nowMs ? until : reserve.resetsAt;
+    const estimated = until > nowMs && isEstimatedMark(reading);
     return {
       kind: 'exhausted',
       label: 'Лимит исчерпан',
-      reset: resetText(at, nowMs),
+      reset: (estimated ? checkText : resetText)(at, nowMs),
       resetTitle: formatShortDateTime(at),
-      estimated: until > nowMs && isEstimatedMark(reading),
+      estimated,
       rows,
       reservePercent,
     };

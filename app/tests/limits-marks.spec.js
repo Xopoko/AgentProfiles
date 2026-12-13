@@ -60,6 +60,15 @@ test('Claude cards use the account mark on ties and only a later model mark over
   await expect(card(page, 'later-guess').locator('.lb-text')).toHaveText('Лимит исчерпан · проверю в ' + time(31));
 });
 
+test('a guessed check past midnight still reads as a time, a known reset as a date', () => {
+  const source = fixture.scheme.sources.find((item) => item.id === 'strata');
+  const night = new Date(2026, 11, 11, 23, 50).getTime();
+  const reading = { ok: true, exhaustedUntil: new Date(night + 30 * 60_000).toISOString() };
+  const quota = (exhaustedEstimated) => quotaView({ model: 'qwen4' }, source, { strata: { ...reading, exhaustedEstimated } }, night);
+  expect(quota(true)).toMatchObject({ kind: 'exhausted', estimated: true, reset: '00:20' });
+  expect(quota(false)).toMatchObject({ kind: 'exhausted', estimated: false, reset: '12 дек' });
+});
+
 test('local cards and accounts show checks, deadlines and normal availability', async ({ page }) => {
   const data = structuredClone(fixture);
   const local = data.scheme.sources.find((source) => source.id === 'strata');

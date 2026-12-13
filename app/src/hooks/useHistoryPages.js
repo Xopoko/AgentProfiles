@@ -37,7 +37,7 @@ export async function readHistoryRange(api, days, previous, background) {
     runs = next;
     offset += page.length;
     if (!runs.length || page.length < limit || offset >= first.total) break;
-    if (previous.length <= HISTORY_PAGE) break;
+    if (!previous.length) break;
     // The overlap must reach at least the last run we need to refresh.
     const overlap = previous.findIndex((run) => run.id === runs.at(-1).id);
     if (overlap >= 0 && overlap >= end - 1) break;
@@ -47,10 +47,10 @@ export async function readHistoryRange(api, days, previous, background) {
   return { ...first, recentRuns: runs };
 }
 
-// Keep the untouched tail, including pages loaded while the refresh was in flight.
+// Keep the untouched tail: runs new ones pushed past the read and pages loaded while it was in flight.
 export function joinHistory(current, fresh) {
   const runs = fresh.recentRuns;
-  if (current.days !== fresh.days || current.recentRuns.length <= HISTORY_PAGE || !runs.length || runs.length >= fresh.total) return fresh;
+  if (current.days !== fresh.days || !runs.length || runs.length >= fresh.total) return fresh;
   const last = current.recentRuns.findIndex((run) => run.id === runs.at(-1).id);
   if (last < 0 || last === current.recentRuns.length - 1) return fresh;
   return { ...fresh, recentRuns: appendRuns(runs, current.recentRuns.slice(last + 1)).slice(0, fresh.total) };

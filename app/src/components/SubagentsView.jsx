@@ -5,7 +5,7 @@ import {
 import { TASK_SCOPES, agentLabel, effortName, modelLabel, sameModel } from '../domain/catalog.js';
 import { executorStatus } from '../domain/executorStatus.js';
 import { formatElapsed, formatShortDateTime, formatTimeHM } from '../domain/format.js';
-import { quotaView, resetText } from '../domain/limits.js';
+import { checkText, quotaView, resetText } from '../domain/limits.js';
 import {
   applyQueueOrder, moveCardTo, queueOrder, routeMode, setCardOff, setRouteMode, stepCard,
 } from '../domain/queue.js';
@@ -352,7 +352,7 @@ export function SubagentsView({
   const tagsOf = (model) => profiles.find((profile) => sameModel(profile?.model, model))?.tags || [];
   const runningBy = new Map();
   for (const run of status.running || []) if (run.executor) runningBy.set(run.executor, (runningBy.get(run.executor) || 0) + 1);
-  const resetOf = (value) => resetText(value, nowMs);
+  const resetOf = (value, estimated = false) => (estimated ? checkText : resetText)(value, nowMs);
   // Rules by model reach the lead only in «По порядку»; the tag modes replace them.
   const ruleCount = (scheme.rules?.models || []).filter((rule) => typeof rule?.model === 'string' && rule.model).length;
 

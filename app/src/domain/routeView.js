@@ -98,7 +98,8 @@ function previewProblem(skips, resetOf) {
   let worst = null;
   for (const skip of skips) {
     if (skip.reason === 'tasks-mismatch') continue;
-    const found = problem(skip.reason, { reset: resetOf(skip.resetsAt), estimated: skip.estimated === true });
+    const estimated = skip.estimated === true;
+    const found = problem(skip.reason, { reset: resetOf(skip.resetsAt, estimated), estimated });
     if (found && (!worst || found.rank < worst.rank)) worst = found;
   }
   return worst;

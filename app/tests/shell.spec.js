@@ -293,6 +293,30 @@ for (const background of [false, true]) {
   });
 }
 
+// Only the first page is loaded and a new run pushes its last run onto the next page.
+for (const [name, background, running] of [
+  ['a manual refresh rereads', false, true], ['a poll rereads', true, true], ['a poll keeps', true, false],
+]) {
+  test(`${name} the run a new one pushes off a full first page`, async () => {
+    const rows = Array.from({ length: 130 }, (_, id) => ({ id, status: 'completed' }));
+    const previous = rows.slice(0, 100).map((run) => ({ ...run }));
+    if (running) {
+      previous[99].status = 'running';
+      rows[99].summary = 'Done';
+    }
+    rows.unshift({ id: 'new', status: 'running' });
+    const calls = [];
+    const api = { history: async (request) => {
+      const { offset = 0, limit = 100 } = typeof request === 'object' ? request : {};
+      calls.push([offset, limit]);
+      return { total: rows.length, recentRuns: rows.slice(offset, offset + limit) };
+    } };
+    const fresh = await readHistoryRange(api, 7, previous, background);
+    expect(joinHistory({ days: 7, recentRuns: previous }, fresh).recentRuns).toEqual(rows.slice(0, 101));
+    expect(calls).toEqual(running ? [[0, 100], [100, 1]] : [[0, 100]]);
+  });
+}
+
 test('history refresh stops retrying when pages keep overlapping at the same total', async () => {
   const rows = Array.from({ length: 600 }, (_, id) => ({ id }));
   let calls = 0;
