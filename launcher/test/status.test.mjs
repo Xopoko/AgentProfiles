@@ -393,12 +393,22 @@ describe('status probes, mapping, and running agents', () => {
       assert.match(missing.error, /gh.*не установлен/);
     }
     const failed = (stderr) => probe(async () => ({ exitCode: 1, stderr, stdout: '' }));
-    const loggedOut = await failed('HTTP 401');
-    assert.equal(loggedOut.problem, 'usage-not-reported');
-    assert.match(loggedOut.error, /gh auth login/);
-    const unavailable = await failed('HTTP 500');
-    assert.equal(unavailable.problem, undefined);
-    assert.equal(unavailable.error, 'HTTP 500');
+    for (const stderr of ['HTTP 401', 'HTTP 401: Bad credentials', 'Bad credentials', 'not logged in', 'authentication required', 'gh auth login']) {
+      const loggedOut = await failed(stderr);
+      assert.equal(loggedOut.problem, 'usage-not-reported');
+      assert.match(loggedOut.error, /gh auth login/);
+    }
+    for (const stderr of ['HTTP 500', 'failed after 401 bytes']) {
+      const unavailable = await failed(stderr);
+      assert.equal(unavailable.problem, undefined);
+      assert.equal(unavailable.error, stderr);
+    }
+
+    const stdout = ' '.repeat(400) + '{!';
+    const broken = await probe(async () => ({ exitCode: 0, stdout, stderr: '' }));
+    assert.match(broken.error, /position 401/);
+    assert.doesNotMatch(broken.error, /gh auth login/);
+    assert.equal(broken.problem, undefined);
   });
 
   it('reads claude-usage.json and usage.json overrides, and isolates failed probes', async () => {

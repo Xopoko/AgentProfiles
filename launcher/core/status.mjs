@@ -490,7 +490,7 @@ function copilotQuotaError(error, code) {
   if (code === 'ENOENT' || /spawn gh(?:\.exe)? ENOENT/i.test(error)) {
     return { ok: false, problem: 'usage-not-reported', error: 'Остаток Copilot читается через GitHub CLI (gh), а он не установлен' };
   }
-  if (/gh auth login|\b401\b|not logged in|authentication|unauthorized/i.test(error)) {
+  if (/\b(?:gh auth login|HTTP 401|not logged in|authentication required|bad credentials)\b/i.test(error)) {
     return { ok: false, problem: 'usage-not-reported', error: 'Остаток Copilot читается через GitHub CLI (gh): войдите командой gh auth login' };
   }
   return { ok: false, error };
@@ -498,18 +498,23 @@ function copilotQuotaError(error, code) {
 
 async function probeCopilotQuota(ctx) {
   return quotaProbe(ctx, 'github:copilot', async () => {
+    let res;
     try {
-      const res = await ctx.runCommand('gh', ['api', 'copilot_internal/user'], {
+      res = await ctx.runCommand('gh', ['api', 'copilot_internal/user'], {
         env: { ...ctx.env, ...HIDDEN_ENV },
         timeoutMs: PROBE_TIMEOUT_MS,
       });
-      if (res.exitCode === null) return { ok: false, problem: 'timeout', error: 'Не ответил вовремя' };
-      if (res.exitCode !== 0) {
-        return copilotQuotaError(res.stderr.trim() || `gh api вернул код ${res.exitCode}`);
-      }
-      return parseCopilotUserQuota(JSON.parse(res.stdout));
     } catch (err) {
       return copilotQuotaError(err?.message ?? String(err), err?.code);
+    }
+    if (res.exitCode === null) return { ok: false, problem: 'timeout', error: 'Не ответил вовремя' };
+    if (res.exitCode !== 0) {
+      return copilotQuotaError(res.stderr.trim() || `gh api вернул код ${res.exitCode}`);
+    }
+    try {
+      return parseCopilotUserQuota(JSON.parse(res.stdout));
+    } catch (err) {
+      return { ok: false, error: err?.message ?? String(err) };
     }
   });
 }
@@ -729,6 +734,8 @@ function sourceProblem(src, reading) {
   const error = reading.error || '';
   if (/timeout|timed out|таймаут|aborted|ETIMEDOUT/i.test(error)) return 'timeout';
   if (reading.problem) return reading.problem;
+  // The Copilot probe already classified gh errors. JSON offsets can look like HTTP codes.
+  if (src.vendor === 'github' && !reading.ok) return;
   if (/ENOENT|CLI не найден/i.test(error)) return 'not-installed';
   if (/log.?in|logged out|not logged|sign.?in|authenticat|unauthorized|401|авториз|войдите/i.test(error)) return 'not-logged-in';
   if (src.kind !== 'local' && reading.ok && !reading.windows?.some((w) =>
