@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Minus, Plus, X } from 'lucide-react';
 import { modelLabel, sameModel } from '../domain/catalog.js';
 import { buildProfiles, suggestedTags, updateModelProfile } from '../domain/selection.js';
@@ -9,40 +9,57 @@ const MAX_TAG_LENGTH = 64;
 const MAX_NOTE_LENGTH = 2000;
 const tagKey = (value) => String(value).trim().toLowerCase();
 
-function NoteField({ value = '', label, field, icon: Icon, placeholder, onSave }) {
+// A text field keeps a draft and writes it once: on blur, before the window saves or closes,
+// and when the field goes away. A write per keystroke would be an undo step and a save each.
+export function DraftTextarea({ value = '', onSave, ...props }) {
   const [draft, setDraft] = useState(value);
   const changed = useRef(false);
+  const latest = useRef(null);
+  latest.current = { draft, value, onSave };
   useEffect(() => {
     if (!changed.current) setDraft(value);
   }, [value]);
 
-  function commit() {
+  const commit = useCallback(() => {
     if (!changed.current) return;
     changed.current = false;
-    if (draft !== value) onSave(draft);
-  }
+    const { draft: text, value: saved, onSave: save } = latest.current;
+    if (text !== saved) save(text);
+  }, []);
 
   // Closing an inactive native window does not always dispatch a blur event.
   useEffect(() => {
-    if (!changed.current) return undefined;
     window.addEventListener('orch:commit-fields', commit);
-    return () => window.removeEventListener('orch:commit-fields', commit);
-  });
+    return () => {
+      window.removeEventListener('orch:commit-fields', commit);
+      commit();
+    };
+  }, [commit]);
 
+  return (
+    <textarea
+      {...props}
+      value={draft}
+      onChange={(event) => {
+        changed.current = true;
+        setDraft(event.target.value);
+      }}
+      onBlur={commit}
+    />
+  );
+}
+
+function NoteField({ value = '', label, field, icon: Icon, placeholder, onSave }) {
   return (
     <label className={`mn-note mn-note-${field}`}>
       <span><Icon size={15} aria-hidden="true" /> {label}</span>
-      <textarea
+      <DraftTextarea
         data-testid={`model-${field}`}
         rows={3}
         maxLength={MAX_NOTE_LENGTH}
         placeholder={placeholder}
-        value={draft}
-        onChange={(event) => {
-          changed.current = true;
-          setDraft(event.target.value);
-        }}
-        onBlur={commit}
+        value={value}
+        onSave={onSave}
       />
     </label>
   );

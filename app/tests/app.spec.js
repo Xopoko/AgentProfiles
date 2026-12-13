@@ -315,7 +315,9 @@ test('serializes overlapping saves using the version returned by the first write
   await page.waitForTimeout(500);
   await page.evaluate(() => window.finishFirst());
   await expect.poll(() => page.evaluate(() => window.__savedCalls.map((item) => item.etag))).toEqual(['etag-1', 'etag-2']);
-  expect(await page.evaluate(() => window.__savedCalls.at(-1).scheme.rules.selection.mode)).toBe('priority');
+  const rules = await page.evaluate(() => window.__savedCalls.at(-1).scheme.rules);
+  expect(rules.selection).toBeUndefined();
+  expect(rules.savedSelection.mode).toBe('lead');
 });
 
 test('closing the window commits a focused note before it exits', async ({ page }) => {

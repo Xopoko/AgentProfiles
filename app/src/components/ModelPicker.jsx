@@ -41,7 +41,8 @@ export function modelChoices(scheme, executor, catalog) {
     const result = retargetExecutor(structuredClone(scheme), executor.id, model.id, catalog);
     if (!result.ok) return { ...base, disabled: true };
     const target = sources.get(result.source);
-    return { ...base, agent: result.agent, via: `${agentLabel(result.agent, catalog)} · ${target?.name || result.source}` };
+    const account = `${target?.name || result.source}${target?.off ? ' (выключен)' : ''}`;
+    return { ...base, agent: result.agent, via: `${agentLabel(result.agent, catalog)} · ${account}` };
   });
 }
 

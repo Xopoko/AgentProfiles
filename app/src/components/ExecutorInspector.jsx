@@ -1,14 +1,16 @@
-import React, { useId, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { AlertCircle, ChevronDown, Copy, Trash2, X } from 'lucide-react';
 import {
   EFFORTS,
   TASK_SCOPES,
   agentLabel,
+  checkModelCompatibility,
   compatibleModelsFor,
   compatibleSourcesFor,
   defaultEffortFor,
   defaultModelFor,
   defaultSourceForAgent,
+  effortLabel,
   executorDisplayTitle,
   hasEffortSuffix,
   modelEfforts,
@@ -29,7 +31,15 @@ function takesAnyModel(executor, src) {
   return false;
 }
 
-const TASK_NAMES = { all: 'Все', writers: 'Пишущие', 'read-only': 'Чтение' };
+// Arrow keys, Home and End inside a radio group, as in the APG pattern: the index of the
+// radio to pick, or -1 for any other key.
+export function radioKey(event, index, count) {
+  const keys = { ArrowLeft: index - 1, ArrowUp: index - 1, ArrowRight: index + 1, ArrowDown: index + 1, Home: 0, End: count - 1 };
+  if (!(event.key in keys) || count < 1) return -1;
+  event.preventDefault();
+  return (keys[event.key] + count) % count;
+}
+
 const TASK_HINTS = {
   all: 'Берёт любые поручения',
   writers: 'Только поручения, которые меняют файлы',
@@ -69,8 +79,11 @@ export function ExecutorInspector({
   onDuplicate,
   onDelete,
   extra,
+  running = 0,
+  headingId,
 }) {
   const uid = useId();
+  const headingRef = useRef(null);
   const [note, setNote] = useState('');
   const [picker, setPicker] = useState(null);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -80,6 +93,8 @@ export function ExecutorInspector({
     ? compatSources
     : [src, ...compatSources].filter(Boolean);
   const agentList = (catalog?.agents || []).filter((a) => RUNNERS.has(a.id) || a.id === executor.agent);
+  // Until the catalog has found an agent, «not installed» only means «not checked yet».
+  const catalogKnown = (catalog?.agents || []).some((a) => a.installed);
   const supported = isRoutablePair(executor.agent, src, catalog);
   const compatModels = compatibleModelsFor(executor.agent, src, catalog);
   const quota = quotaView(executor, src, statuses, nowMs);
@@ -97,6 +112,11 @@ export function ExecutorInspector({
     routing: scheme.subagents?.enabled !== false,
     position: queueOrder(scheme).findIndex((e) => e.id === executor.id) + 1,
   });
+
+  // The panel opens on its heading, so the keyboard lands in the card that was opened.
+  useEffect(() => {
+    headingRef.current?.focus({ preventScroll: true });
+  }, []);
 
   const updateExecutor = (label, patchFn) => {
     onMutate(label, (draft) => {
@@ -116,10 +136,15 @@ export function ExecutorInspector({
     const nextSrc =
       compatibleSourcesFor(nextAgent, sources, catalog).find((s) => s.id === executor.source) ||
       defaultSourceForAgent(nextAgent, sources, catalog);
-    const nextModel = defaultModelFor(nextAgent, nextSrc, catalog);
-    const nextEffort = defaultEffortFor(nextModel, nextAgent, catalog);
+    // A model the new agent also runs stays; only one it cannot run is replaced.
+    const keep = Boolean(executor.model) && checkModelCompatibility(nextAgent, executor.model, nextSrc, catalog).ok;
+    const nextModel = keep ? executor.model : defaultModelFor(nextAgent, nextSrc, catalog);
+    const nextEffort = keep ? executor.effort : defaultEffortFor(nextModel, nextAgent, catalog);
+    const label = keep || !nextModel
+      ? `Агент: ${agentLabel(nextAgent, catalog)}`
+      : `Агент: ${agentLabel(nextAgent, catalog)}, модель: ${modelLabel(nextModel, catalog)}`;
     setNote('');
-    updateExecutor(`Агент: ${agentLabel(nextAgent, catalog)}`, (ex) => {
+    updateExecutor(label, (ex) => {
       ex.agent = nextAgent;
       if (nextSrc) ex.source = nextSrc.id;
       ex.model = nextModel;
@@ -181,12 +206,10 @@ export function ExecutorInspector({
   };
 
   const scopeKeyDown = (event) => {
-    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-    event.preventDefault();
-    const at = Math.max(0, TASK_SCOPES.findIndex((t) => t.id === scope));
-    const step = event.key === 'ArrowRight' ? 1 : TASK_SCOPES.length - 1;
+    const next = radioKey(event, Math.max(0, TASK_SCOPES.findIndex((t) => t.id === scope)), TASK_SCOPES.length);
+    if (next < 0) return;
     const group = event.currentTarget.parentElement;
-    pickScope(TASK_SCOPES[(at + step) % TASK_SCOPES.length].id);
+    pickScope(TASK_SCOPES[next].id);
     requestAnimationFrame(() => group?.querySelector('[aria-checked="true"]')?.focus());
   };
 
@@ -210,7 +233,7 @@ export function ExecutorInspector({
     <div className="insp-body insp-card">
       <div className="panel-head">
         <ModelGlyph modelId={executor.model} agentId={executor.agent} size={22} catalog={catalog} />
-        <h2 title={executor.id}>{modelName}</h2>
+        <h2 id={headingId} ref={headingRef} tabIndex={-1} title={executor.id}>{modelName}</h2>
         <button type="button" className="icon-btn" onClick={onClose} aria-label="Закрыть карточку">
           <X size={15} />
         </button>
@@ -220,7 +243,10 @@ export function ExecutorInspector({
         <div className="insp-section">
           <div className="switch-row">
             <div className="insp-state" id={`${uid}-state`}>
-              <span className="insp-pill" data-tone={state.tone}>{state.label}</span>
+              <span className="insp-state-row">
+                <span className="insp-pill" data-tone={state.tone}>{state.label}</span>
+                {running > 0 && <span className="insp-running">{running > 1 ? `В работе · ${running}` : 'В работе'}</span>}
+              </span>
               {state.title && <p className="insp-state-why">{state.title}</p>}
             </div>
             <button
@@ -268,11 +294,16 @@ export function ExecutorInspector({
 
           <label className="field">
             <span>Агент</span>
-            <select value={executor.agent} onChange={(e) => handleAgentChange(e.target.value)}>
+            <select value={executor.agent || ''} onChange={(e) => handleAgentChange(e.target.value)}>
+              {!agentList.some((a) => a.id === executor.agent) && (
+                <option value={executor.agent || ''} disabled>
+                  {executor.agent ? `Агент не найден: ${executor.agent}` : 'Агент не выбран'}
+                </option>
+              )}
               {agentList.map((a) => (
                 <option key={a.id} value={a.id} disabled={!RUNNERS.has(a.id)}>
                   {a.name}
-                  {!RUNNERS.has(a.id) ? ' (не поддерживается)' : !a.installed ? ' (не установлен)' : ''}
+                  {!RUNNERS.has(a.id) ? ' (не поддерживается)' : !a.installed && catalogKnown ? ' (не установлен)' : ''}
                 </option>
               ))}
             </select>
@@ -282,7 +313,7 @@ export function ExecutorInspector({
               <AlertCircle size={15} />
               <span>
                 {!RUNNERS.has(executor.agent)
-                  ? 'Маршрутизатор пропускает этого агента. Выберите другой.'
+                  ? 'Очередь пропускает этого агента. Выберите другой.'
                   : 'Этот агент не работает с выбранным аккаунтом.'}
               </span>
             </div>
@@ -291,11 +322,16 @@ export function ExecutorInspector({
           <div className="insp-account">
             <label className="field">
               <span>Аккаунт</span>
-              <select value={executor.source} onChange={(e) => handleSourceChange(e.target.value)}>
+              <select value={executor.source || ''} onChange={(e) => handleSourceChange(e.target.value)}>
+                {!src && (
+                  <option value={executor.source || ''} disabled>
+                    {executor.source ? `Аккаунт не найден: ${executor.source}` : 'Аккаунт не выбран'}
+                  </option>
+                )}
                 {sourceList.map((s) => (
                   <option key={s.id} value={s.id}>
                     {s.name}
-                    {s.off ? ' (выкл)' : ''}
+                    {s.off ? ' (выключен)' : ''}
                   </option>
                 ))}
               </select>
@@ -320,7 +356,7 @@ export function ExecutorInspector({
                 value={executor.effort || ''}
                 onChange={(e) => {
                   const val = e.target.value;
-                  updateExecutor(`Effort: ${val || 'по умолчанию'}`, (ex) => {
+                  updateExecutor(`Рассуждение: ${val ? effortLabel(val).toLowerCase() : 'по умолчанию'}`, (ex) => {
                     if (val) ex.effort = val;
                     else delete ex.effort;
                   });
@@ -329,7 +365,7 @@ export function ExecutorInspector({
                 <option value="">По умолчанию</option>
                 {(efforts.length ? efforts : EFFORTS).map((ef) => (
                   <option key={ef} value={ef}>
-                    {ef}
+                    {effortLabel(ef)}
                   </option>
                 ))}
               </select>
@@ -351,11 +387,11 @@ export function ExecutorInspector({
                 type="button"
                 role="radio"
                 aria-checked={scope === t.id}
-                tabIndex={scope === t.id || !TASK_NAMES[scope] ? 0 : -1}
+                tabIndex={scope === t.id || !TASK_SCOPES.some((item) => item.id === scope) ? 0 : -1}
                 onClick={() => pickScope(t.id)}
                 onKeyDown={scopeKeyDown}
               >
-                {TASK_NAMES[t.id]}
+                {t.short}
               </button>
             ))}
           </div>

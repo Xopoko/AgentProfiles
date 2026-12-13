@@ -1,15 +1,30 @@
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 
+const EFFORT_NAMES = {
+  low: 'низкое', medium: 'среднее', high: 'высокое', xhigh: 'очень высокое', max: 'максимальное', ultra: 'предельное',
+};
+
+export function effortName(effort) {
+  return EFFORT_NAMES[effort] || String(effort || '');
+}
+
+// In a list the effort id stays visible: it is what the CLI and the docs call it.
+export function effortLabel(effort) {
+  const name = EFFORT_NAMES[effort];
+  return name ? `${name[0].toUpperCase()}${name.slice(1)} (${effort})` : String(effort || '');
+}
+
 export const SANDBOX_MODES = [
   { id: 'workspace-write', label: 'Песочница', hint: 'Правят файлы, не коммитят' },
   { id: 'full-access', label: 'Полный доступ', hint: 'Без песочницы' },
   { id: 'read-only', label: 'Только чтение', hint: 'Все субагенты только читают' },
 ];
 
+// Words of the queue headline: пишущие задачи and задачи на чтение. «Только чтение» is the file access.
 export const TASK_SCOPES = [
-  { id: 'all', label: 'Все задачи', badge: '' },
-  { id: 'writers', label: 'Только пишущие', badge: 'только пишущие' },
-  { id: 'read-only', label: 'Только чтение', badge: 'только чтение' },
+  { id: 'all', label: 'Все задачи', short: 'Все' },
+  { id: 'writers', label: 'Только пишущие', short: 'Пишущие' },
+  { id: 'read-only', label: 'Только на чтение', short: 'На чтение' },
 ];
 
 export const SOURCE_KINDS = {
@@ -39,7 +54,7 @@ export const AGENT_META = {
     label: 'Claude Code',
     family: 'claude',
     defaultEfforts: ['low', 'medium', 'high', 'max'],
-    vendors: ['anthropic', 'strata', 'ollama', 'openrouter'],
+    vendors: ['anthropic', 'strata', 'ollama'],
   },
   antigravity: {
     id: 'antigravity',
@@ -249,11 +264,23 @@ export function modelEfforts(modelId, agentId, catalog) {
   return [];
 }
 
-export function checkSourceCompatibility(agentId, source, catalog) {
-  if (!source) return { ok: false, reason: 'Источник не найден' };
-  if (agentId === 'codex' && source.kind !== 'subscription') {
+// Pairs both routers skip whatever the catalog says: Codex outside a subscription, and Claude
+// Code outside the Claude subscription or a local server, where it would spend the lead's plan.
+export function routerSourceRule(agentId, source) {
+  if (agentId === 'codex' && source?.kind !== undefined && source.kind !== 'subscription') {
     return { ok: false, reason: 'Codex работает только с подпиской OpenAI' };
   }
+  if (agentId === 'claude-code' && source && !(source.kind === 'local' || source.vendor === 'strata'
+    || (source.vendor === 'anthropic' && source.kind !== 'api'))) {
+    return { ok: false, reason: 'Claude Code работает только с подпиской Claude или локальным сервером' };
+  }
+  return { ok: true };
+}
+
+export function checkSourceCompatibility(agentId, source, catalog) {
+  if (!source) return { ok: false, reason: 'Аккаунт не найден' };
+  const rule = routerSourceRule(agentId, source);
+  if (!rule.ok) return rule;
   const agentCat = catalog?.agents?.find((a) => a.id === agentId);
   const vendor = source.vendor || (source.kind === 'local' ? 'local' : 'other');
   if (Array.isArray(agentCat?.vendors) && agentCat.vendors.length) {
@@ -266,19 +293,16 @@ export function checkSourceCompatibility(agentId, source, catalog) {
   if (agentId === 'opencode') return { ok: true };
   if (agentId === 'codex') {
     if (vendor === 'openai') return { ok: true };
-    return { ok: false, reason: `Codex не работает с источником «${source.name}»` };
+    return { ok: false, reason: `Codex не работает с аккаунтом «${source.name}»` };
   }
-  if (agentId === 'claude-code') {
-    if (['anthropic', 'strata', 'ollama', 'openrouter'].includes(vendor) || source.kind === 'local') return { ok: true };
-    return { ok: false, reason: `Claude Code не работает с источником «${source.name}»` };
-  }
+  if (agentId === 'claude-code') return { ok: true };
   if (agentId === 'antigravity') {
     if (vendor === 'google') return { ok: true };
     return { ok: false, reason: `Antigravity работает только с Google AI` };
   }
   if (agentId === 'copilot') {
     if (['github', 'strata', 'ollama'].includes(vendor) || source.kind === 'local') return { ok: true };
-    return { ok: false, reason: `Copilot не работает с источником «${source.name}»` };
+    return { ok: false, reason: `Copilot не работает с аккаунтом «${source.name}»` };
   }
   return { ok: true };
 }
@@ -310,10 +334,10 @@ export function checkModelCompatibility(agentId, modelId, source, catalog) {
   if (agentId === 'claude-code') {
     if (source?.kind === 'local') {
       if (modelId === 'local') return { ok: true };
-      return { ok: false, reason: `На локальном источнике Claude Code запускает только локальную модель` };
+      return { ok: false, reason: 'На локальном сервере Claude Code запускает только локальную модель' };
     }
     if (mVendor === 'anthropic') return { ok: true };
-    if (modelId === 'local') return { ok: false, reason: 'Локальная модель запускается только на локальном источнике' };
+    if (modelId === 'local') return { ok: false, reason: 'Локальная модель запускается только на локальном сервере' };
     return { ok: false, reason: `Claude Code не запускает ${vendorHumanName(mVendor)}` };
   }
   if (agentId === 'antigravity') {

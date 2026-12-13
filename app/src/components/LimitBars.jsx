@@ -1,9 +1,23 @@
 import React from 'react';
+import { resetAt } from '../domain/limits.js';
 import './LimitBars.css';
 
 const QUIET_TONES = {
   local: 'plain', unlimited: 'plain', off: 'muted', none: 'danger', unknown: 'muted', exhausted: 'danger', offline: 'danger',
 };
+
+function quietText(quota) {
+  if (quota.kind !== 'exhausted' || !quota.reset) return quota.label;
+  // A guessed reset is only when the limit is checked again.
+  return quota.estimated ? `${quota.label} · проверю ${resetAt(quota.reset)}` : `${quota.label} · до ${quota.reset}`;
+}
+
+function quietTitle(quota) {
+  if (quota.kind === 'exhausted' && quota.estimated) {
+    return quota.reset ? `Время сброса неизвестно, проверю ${resetAt(quota.reset)}` : 'Время сброса неизвестно';
+  }
+  return quota.title || (quota.resetTitle ? `Сброс ${quota.resetTitle}` : undefined);
+}
 
 /** What is left of every quota window of a card's account, from quotaView. */
 export function LimitBars({ quota, size = 'compact', className = '' }) {
@@ -18,15 +32,15 @@ export function LimitBars({ quota, size = 'compact', className = '' }) {
   }
   const rows = quota.rows || [];
   if (!rows.length) {
-    const text = quota.kind === 'exhausted' && quota.reset ? `${quota.label} · до ${quota.reset}` : quota.label;
     return (
       <span
         className={`lb-text ${className}`.trim()}
-        data-tone={QUIET_TONES[quota.kind] || 'muted'}
-        title={quota.title || (quota.resetTitle ? `Сброс ${quota.resetTitle}` : undefined)}
+        data-tone={quota.tone || QUIET_TONES[quota.kind] || 'muted'}
+        title={quietTitle(quota)}
       >
         {quota.kind === 'unknown' && <span className="lb-dash" aria-hidden="true" />}
-        {text}
+        {(quota.kind === 'local' || quota.kind === 'unlimited') && <span className="lb-mark" aria-hidden="true">∞</span>}
+        {quietText(quota)}
       </span>
     );
   }
@@ -55,6 +69,7 @@ export function LimitBars({ quota, size = 'compact', className = '' }) {
           </div>
         );
       })}
+      {quota.note && <span className="lb-note" data-tone={quota.noteTone || 'muted'} title={quota.title}>{quota.note}</span>}
     </div>
   );
 }

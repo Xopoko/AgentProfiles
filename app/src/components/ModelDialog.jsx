@@ -24,10 +24,17 @@ export function ModelDialog({ dialog, scheme, catalog, onCancel, onAdd, onTag })
     if (!pairKey && firstKey) setPairKey(firstKey);
   }, [pairKey, firstKey]);
   const blocked = tagging ? !tag || duplicate || tags.length >= 32 : !pair;
+  // The dialog opens on its first field and gives focus back to the button that opened it.
+  // A card that was added opens its panel, which then takes focus itself.
   useEffect(() => {
     const modal = ref.current;
+    const opener = document.activeElement;
     modal.showModal();
-    return () => modal.close();
+    modal.querySelector('[data-autofocus]')?.focus();
+    return () => {
+      modal.close();
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
+    };
   }, []);
   return (
     <dialog ref={ref} className="profile-dialog" aria-label={tagging ? 'Добавить тег' : 'Новая карточка'} onCancel={onCancel}>
@@ -43,12 +50,12 @@ export function ModelDialog({ dialog, scheme, catalog, onCancel, onAdd, onTag })
         </div>
         {tagging ? (
           <label className="field"><span>Новый тег</span>
-            <input autoFocus value={input} onChange={(e) => setInput(e.target.value)} maxLength={64} placeholder="Например, разбор ошибок" />
+            <input data-autofocus="" value={input} onChange={(e) => setInput(e.target.value)} maxLength={64} placeholder="Например, разбор ошибок" />
             <small>{duplicate ? 'Такой тег уже есть' : tags.length >= 32 ? 'У модели уже 32 тега' : !scheme.rules?.selection ? 'Первый тег включает выбор ведущим агентом.' : ''}</small>
           </label>
         ) : <>
           <label className="field"><span>Модель</span>
-            <select autoFocus value={model} onChange={(e) => { setModel(e.target.value); setPairKey(''); }}>
+            <select data-autofocus="" value={model} onChange={(e) => { setModel(e.target.value); setPairKey(''); }}>
               <option value="" disabled>Выберите модель</option>
               {model && !choices.some((m) => m.id === model) && <option value={model}>{model}</option>}
               {choices.map((m) => <option key={m.id} value={m.id}>{modelLabel(m.id, catalog)}{modelLabel(m.id, catalog) !== m.id && ' · ' + m.id}</option>)}
@@ -61,7 +68,7 @@ export function ModelDialog({ dialog, scheme, catalog, onCancel, onAdd, onTag })
               {pairs.map((p) => <option key={keyOf(p)} value={keyOf(p)}>{agentLabel(p.agent, catalog)} · {p.source.name}</option>)}
             </select>
           </label>
-          <label className="field"><span>Допустимые задачи</span>
+          <label className="field"><span>Задачи</span>
             <select value={tasks} onChange={(e) => setTasks(e.target.value)}>
               {TASK_SCOPES.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
             </select>

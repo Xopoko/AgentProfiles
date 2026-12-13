@@ -122,6 +122,31 @@
 }
 
 .lb-text[data-tone="danger"] { color: var(--danger); font-weight: 560; }
+.lb-text[data-tone="warn"] { color: var(--warn); font-weight: 560; }
+
+.lb-text:has(.lb-mark) {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+/* No limit is a full answer, not a missing one. */
+.lb-mark {
+  color: var(--text-2);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+/* Rows the core kept from an older reading, with the reason below them. */
+.lb-note {
+  grid-column: 1 / -1;
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.lb-note[data-tone="warn"] { color: var(--warn); }
+.lb-note[data-tone="danger"] { color: var(--danger); }
 
 @media (prefers-reduced-motion: reduce) {
   .lb-fill { transition: none; }

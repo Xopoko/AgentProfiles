@@ -1,0 +1,147 @@
+import { test, expect } from '@playwright/test';
+import { fixture, STORED, installFakeApi, open, shownOrder, lastSaved, card, savedCard, openCard } from './support.js';
+
+const withStatus = (patch) => ({ ...fixture, status: { ...fixture.status, ...patch } });
+const clock = (iso) => {
+  const time = new Date(iso);
+  return `${String(time.getHours()).padStart(2, '0')}:${String(time.getMinutes()).padStart(2, '0')}`;
+};
+
+test('the headline says who takes over, and a guessed reset reads as a check', async ({ page }) => {
+  const guess = { executor: 'codex-second', reason: 'source-exhausted', model: 'gpt-6.2-sol', resetsAt: '2026-12-11T12:30:00.000Z', estimated: true };
+  const plan = {
+    ok: true, executor: 'codex-main', source: 'openai-main', model: 'gpt-6.2-sol', substituted: false, skipped: [guess],
+    next: { ok: true, executor: 'agy', source: 'google', model: 'gemini-4-neon-high' },
+  };
+  await installFakeApi(page, fixture, { routePreview: { at: fixture.status.at, writers: plan, readOnly: plan } });
+  await open(page);
+  const status = page.getByTestId('queue-status');
+  await expect(status).toContainText('Когда у Main кончится лимит, задачи возьмёт Gemini 4 Neon · Google AI.');
+  await expect(status).toContainText(`Sol 6.2 · Second — лимит исчерпан, проверю в ${clock(guess.resetsAt)}`);
+  await expect(card(page, 'codex-second').locator('.sa-pill')).toHaveText('Лимит исчерпан');
+  await expect(card(page, 'codex-second').locator('.sa-role-note')).toHaveText(`проверю в ${clock(guess.resetsAt)}`);
+  await expect(card(page, 'agy').locator('.sa-pill')).toHaveText('Следующая');
+});
+
+test('a lead without the subagent mod and quiet subagents are named', async ({ page }) => {
+  const [first, second] = fixture.status.running;
+  await installFakeApi(page, withStatus({
+    services: { ...fixture.status.services, claudeMod: { installed: false, enabled: false } },
+    running: [{ ...first, quietMs: 4 * 60_000 }, { ...second, quietMs: 45 * 60_000 }],
+  }));
+  await open(page);
+  // The Codex lead is off, so nothing reaches the queue.
+  await expect(page.getByTestId('queue-status'))
+    .toHaveText('В Claude Code не установлен мод субагентов: Claude Code выполняет поручения сам.');
+  const list = page.getByTestId('running-list');
+  await expect(list).toContainText('нет вестей 4 мин');
+  await expect(list).toContainText('похоже, прервался');
+});
+
+test('cards say why they will not take tasks: a missing agent, writers under read-only access', async ({ page }) => {
+  const data = structuredClone(fixture);
+  data.catalog.agents.find((agent) => agent.id === 'antigravity').installed = false;
+  data.scheme.subagents.sandbox = 'read-only';
+  await installFakeApi(page, data);
+  await open(page);
+  await expect(card(page, 'agy').locator('.sa-pill')).toHaveText('Не установлен');
+  await expect(card(page, 'claude-writers').locator('.sa-pill')).toHaveText('Не берёт задачи');
+});
+
+test('the card panel opens on its heading, Escape and delete leave focus in the queue', async ({ page }) => {
+  await installFakeApi(page);
+  await open(page);
+  const opener = card(page, 'agy').locator('.sa-open');
+  await opener.focus();
+  await page.keyboard.press('Enter');
+  const inspector = page.getByTestId('inspector');
+  await expect(inspector.getByRole('heading', { level: 2 })).toBeFocused();
+  await expect(page.getByRole('complementary', { name: 'Gemini 4 Neon' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(inspector).toHaveCount(0);
+  await expect(opener).toBeFocused();
+
+  await openCard(page, 'agy');
+  await inspector.getByRole('button', { name: 'Удалить', exact: true }).click();
+  await expect(card(page, 'copilot').locator('.sa-open')).toBeFocused();
+});
+
+test('Home and End move a card to the ends; arrows, Home and End pick a mode', async ({ page }) => {
+  await installFakeApi(page);
+  await open(page);
+  const rest = STORED.filter((id) => id !== 'qwen');
+  await card(page, 'qwen').locator('.sa-grip').press('Home');
+  await expect.poll(() => shownOrder(page)).toEqual(['qwen', ...rest]);
+  await card(page, 'qwen').locator('.sa-grip').press('End');
+  await expect.poll(() => shownOrder(page)).toEqual([...rest, 'qwen']);
+
+  await page.getByRole('radio', { name: 'По порядку' }).focus();
+  await page.keyboard.press('Home');
+  const tags = page.getByRole('radio', { name: 'По тегам' });
+  await expect(tags).toBeFocused();
+  await expect(tags).toHaveAttribute('aria-checked', 'true');
+  await expect(page.getByTestId('toast')).toContainText('Правила по моделям (2) в этом режиме не действуют');
+  await expect(page.locator('.sa-mode-gap')).toContainText('Тегов нет ни у одной модели');
+  await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('radio', { name: 'Локальной моделью' })).toHaveAttribute('aria-checked', 'true');
+  await expect.poll(() => lastSaved(page).then((scheme) => scheme?.rules.selection?.mode)).toBe('local');
+});
+
+test('order mode tells about rules by model and frees rules a tag choice left blocked', async ({ page }) => {
+  const data = structuredClone(fixture);
+  data.scheme.rules.selection = { mode: 'priority', models: [] };
+  await installFakeApi(page, data);
+  await open(page);
+  const hint = page.locator('.sa-mode-hint');
+  await expect(hint).toContainText('Правила по моделям сейчас не доходят до ведущего');
+  await page.getByRole('radio', { name: 'По порядку' }).click();
+  await expect.poll(() => lastSaved(page).then((scheme) => scheme && 'selection' in scheme.rules)).toBe(false);
+  await expect(hint).toContainText('Ведущий может сам назвать модель по правилам в «Указаниях ведущему» (2).');
+});
+
+test('the new card dialog opens on the model field and gives focus back when cancelled', async ({ page }) => {
+  await installFakeApi(page);
+  await open(page);
+  const add = page.getByTestId('add-card');
+  await add.click();
+  const dialog = page.getByRole('dialog', { name: 'Новая карточка' });
+  await expect(dialog.getByRole('combobox', { name: /^Модель/ })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(add).toBeFocused();
+});
+
+test('a new agent keeps a model it runs, and a missing account is named instead of a wrong one', async ({ page }) => {
+  const data = structuredClone(fixture);
+  data.scheme.subagents.levels[0].executors[1].source = 'gone';
+  await installFakeApi(page, data);
+  await open(page);
+  let inspector = await openCard(page, 'codex-main');
+  const account = inspector.getByRole('combobox', { name: /^Аккаунт/ });
+  await expect(account).toHaveValue('gone');
+  await expect(account.locator('option:checked')).toHaveText('Аккаунт не найден: gone');
+
+  inspector = await openCard(page, 'codex-second');
+  const agent = inspector.getByRole('combobox', { name: /^Агент/ });
+  await agent.selectOption('copilot');
+  await expect.poll(() => lastSaved(page).then((scheme) => savedCard(scheme, 'codex-second')))
+    .toMatchObject({ agent: 'copilot', source: 'github', model: 'gpt-6.2-sol' });
+  await agent.selectOption('claude-code');
+  await expect(page.getByTestId('toast')).toContainText('модель: Sonnet 5.5');
+});
+
+test('rule text is written once when the field is left, not on every key', async ({ page }) => {
+  await installFakeApi(page);
+  await open(page);
+  await page.getByTestId('open-settings').click();
+  await page.getByTestId('rules-card').click();
+  const guide = page.getByTestId('settings-drawer').getByRole('textbox', { name: 'Общие указания (Markdown)' });
+  await guide.focus();
+  await page.keyboard.press('Control+End');
+  await guide.pressSequentially(' Проверяй тесты.');
+  await page.waitForTimeout(600);
+  expect(await page.evaluate(() => window.__savedCalls.length)).toBe(0);
+  await guide.blur();
+  await expect.poll(() => lastSaved(page).then((scheme) => scheme?.rules.guide)).toBe(`${fixture.scheme.rules.guide} Проверяй тесты.`);
+  expect(await page.evaluate(() => window.__savedCalls.length)).toBe(1);
+});

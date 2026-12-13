@@ -72,7 +72,9 @@
 .sa-route[aria-busy="true"] .sa-route-text { color: var(--text-3); }
 .sa-route[data-tone="warn"] :is(.sa-route-text, .sa-route-gap) { color: var(--warn); }
 .sa-route[data-tone="danger"] :is(.sa-route-text, .sa-route-gap) { color: var(--danger); font-weight: 560; }
+.sa-route-next,
 .sa-route-skipped { color: var(--text-2); }
+.sa-route-warning { color: var(--warn); }
 .sa-route-note { color: var(--text-3); font-size: 13.5px; }
 
 .sa-lead {
@@ -143,12 +145,16 @@
 }
 
 .sa-mode-hint {
+  display: grid;
   flex: 1;
+  gap: 4px;
   max-width: 78ch;
   color: var(--text-3);
   font-size: 13.5px;
   line-height: 1.5;
 }
+
+.sa-mode-gap { color: var(--warn); }
 
 .sa-notes {
   display: inline-flex;
@@ -200,6 +206,22 @@
 }
 
 .sa-card.is-follower::before { left: var(--sa-names); }
+
+/* Cards of one model are joined by a thin line between their glyphs. */
+.sa-card.is-follower .sa-identity::before,
+.sa-card:has(+ .sa-card.is-follower) .sa-names::before {
+  content: "";
+  position: absolute;
+  left: 96px;
+  border-left: 2px solid var(--line-strong);
+  pointer-events: none;
+}
+
+.sa-card.is-follower .sa-identity::before { top: 0; height: calc(50% - 19px); }
+.sa-card:has(+ .sa-card.is-follower) .sa-names::before { top: calc(50% + 19px); bottom: 0; }
+.sa-card.is-dragging :is(.sa-names, .sa-identity)::before,
+.sa-card.is-dragging + .sa-card .sa-identity::before,
+.sa-card:has(+ .sa-card.is-dragging) .sa-names::before { display: none; }
 .sa-card:hover { background: light-dark(#fafbfd, #23242b); }
 .sa-card.is-selected { background: color-mix(in srgb, var(--accent) 7%, var(--ap-card)); }
 .sa-card.is-dragging {
@@ -213,7 +235,10 @@
 .sa-card.is-dragging + .sa-card::before { border-color: transparent; }
 
 .sa-card { cursor: default; }
-.sa-card.is-off :is(.sa-identity, .sa-limits, .sa-rank) { opacity: .5; }
+/* A switched-off card stays readable: only the glyph and the bars fade, the text turns grey. */
+.sa-card.is-off :is(.sa-identity .agent-glyph, .lb-bar) { opacity: .5; }
+.sa-card.is-off :is(.sa-rank, .sa-model strong, .lb-value) { color: var(--text-2); }
+.sa-card.is-off :is(.sa-open, .lb-label, .lb-reset, .lb-text) { color: var(--text-3); }
 
 .sa-grip {
   display: grid;
@@ -309,23 +334,15 @@
   white-space: nowrap;
 }
 
+/* Effort and task type come last, so a narrow row cuts them before the account. */
 .sa-via { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.sa-details { color: var(--text-3); }
 .sa-open:hover { background: var(--inset); color: var(--text); }
 .sa-open[aria-pressed="true"] { color: var(--accent); }
 .sa-open-mark { color: var(--text-3); opacity: 0; transition: opacity 150ms var(--ease); }
 .sa-card:hover .sa-open-mark,
 .sa-open:focus-visible .sa-open-mark,
 .sa-open[aria-pressed="true"] .sa-open-mark { opacity: 1; }
-
-.sa-chip {
-  flex: none;
-  padding: 1px 7px;
-  border-radius: 6px;
-  background: var(--inset);
-  color: var(--text-2);
-  font-size: 12px;
-  font-weight: 530;
-}
 
 .sa-tags {
   display: flex;
@@ -338,6 +355,7 @@
 
 .sa-tags .ap-tag { height: 22px; padding: 0 8px; font-size: 12.5px; }
 .sa-more { color: var(--text-3); font-size: 12.5px; }
+.sa-more-narrow { display: none; }
 
 .sa-limits { min-width: 0; }
 
@@ -367,11 +385,20 @@
 .sa-pill[data-tone="danger"] { background: var(--danger-soft); color: var(--danger); }
 .sa-pill[data-tone="muted"] { background: none; padding-left: 0; color: var(--text-3); font-weight: 500; box-shadow: none; }
 
+.sa-role-note {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 12.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .sa-running-count {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: var(--accent);
+  color: var(--ok);
   font-size: 12.5px;
   font-weight: 560;
   white-space: nowrap;
@@ -396,11 +423,16 @@
 
 .sa-card .switch { justify-self: end; }
 
-.sa-foot {
+.sa-foot,
+.sa-keys {
   margin-top: 12px;
   color: var(--text-3);
   font-size: 13px;
 }
+
+/* The keys of the grip show up while a grip has keyboard focus. */
+.sa-keys { display: none; }
+.sa-queue:has(.sa-grip:focus-visible) ~ .sa-keys { display: block; }
 
 .sa-empty-queue {
   display: grid;
@@ -443,6 +475,8 @@
 }
 
 .sa-running strong { font-size: 14px; font-weight: 560; }
+.sa-running .sa-quiet { color: var(--warn); }
+.sa-running .sa-quiet[data-tone="danger"] { color: var(--danger); }
 .sa-running small,
 .sa-events small { color: var(--text-2); font-size: 12.5px; }
 .sa-running time,
@@ -467,5 +501,7 @@
 
 @media (max-width: 1360px) {
   .sa-card { grid-template-columns: 28px 26px minmax(200px, 1.2fr) minmax(180px, 1fr) 136px 36px; }
-  .sa-tags .ap-tag:nth-child(n + 2) { display: none; }
+  .sa-tags .ap-tag:nth-child(n + 2),
+  .sa-more-wide { display: none; }
+  .sa-more-narrow { display: inline; }
 }

@@ -30,6 +30,11 @@ export function resetText(value, nowMs) {
   return new Date(nowMs).toDateString() === new Date(at).toDateString() ? formatTimeHM(at) : formatShortDate(at);
 }
 
+// A reset from resetText inside a sentence: «в 13:30» for a time, «17 дек» for a date.
+export function resetAt(reset) {
+  return reset.includes(':') ? `в ${reset}` : reset;
+}
+
 export function leftTone(left) {
   if (left == null) return 'muted';
   return left <= 10 ? 'danger' : left <= 25 ? 'warn' : 'ok';
@@ -40,20 +45,73 @@ function groupName(group) {
   return /claude/i.test(group) ? 'Claude/GPT' : group;
 }
 
+// What the core says went wrong with a reading (`status.sources[id].problem`).
+// Blocking problems stop the card from running; the rest only hide what is left.
+export const SOURCE_PROBLEMS = {
+  'not-installed': { label: 'Не установлен', tone: 'danger', blocking: true },
+  'not-logged-in': { label: 'Нужен вход', tone: 'danger', blocking: true },
+  'home-missing': { label: 'Нет папки аккаунта', tone: 'danger', blocking: true },
+  'key-missing': { label: 'Нет ключа', tone: 'danger', blocking: true },
+  timeout: { label: 'Не ответил вовремя', tone: 'warn' },
+  stale: { label: 'Данные устарели', tone: 'warn' },
+  'no-usage-yet': { label: 'Появится после первого запуска', tone: 'muted' },
+  'usage-not-reported': { label: 'Остаток не сообщается', tone: 'muted' },
+};
+
+const guessed = (entry) => entry?.exhaustedEstimated === true || entry?.estimated === true;
+
+// Whether the mark ending at `until` is the runners' 30-minute guess, not a known reset.
+// The mark may come from the source, another source of its account, a Claude model or an
+// Antigravity quota group.
+export function estimatedMark(until, source, statuses, model) {
+  const reading = statuses?.[source?.id];
+  if (!Number.isFinite(until) || !reading) return false;
+  const shared = Array.isArray(reading.reserve?.accountSources) ? reading.reserve.accountSources : [];
+  const entries = [reading, ...shared.map((id) => statuses[id])];
+  if (model) {
+    entries.push(reading.models?.[String(model).toLowerCase()] ?? reading.models?.[model]);
+    entries.push(reading.quotaGroups?.[/^(?:claude|gpt)/i.test(model) ? 'claude-gpt' : 'gemini']);
+  }
+  return entries.some((entry) => guessed(entry) && ms(entry.exhaustedUntil) === until);
+}
+
+const bareModel = (id) => String(id || '').toLowerCase().replace(/^[^/]+\//, '').replace(/:latest$/, '');
+
+// The model a local server has loaded when it is not the card's: Strata serves one family
+// (its `model` is the wire name, not the card's id), Ollama a list. Claude Code on a local
+// source runs whatever the gateway serves.
+export function otherLocalModel(executor, source, reading) {
+  if (!executor?.model || executor.agent === 'claude-code' || reading?.ok !== true) return '';
+  const want = bareModel(executor.model);
+  if (source?.vendor === 'strata') {
+    return reading.family && bareModel(reading.family) !== want ? String(reading.model || reading.family) : '';
+  }
+  if (Array.isArray(reading.models) && reading.models.length) {
+    return reading.models.some((name) => bareModel(name) === want) ? '' : reading.models.join(', ');
+  }
+  return '';
+}
+
 /**
  * The limits a card runs on (or, without a card, the whole account): one row per quota
  * window, what is left of it and when it resets.
- * kind: windows | exhausted | unlimited | local | off | none | unknown.
+ * kind: windows | exhausted | unlimited | local | other-model | offline | problem | off | none | unknown.
+ * `tone` is set where the kind alone does not decide it; `problem` carries the core's code.
  */
 export function quotaView(executor, source, statuses, nowMs) {
   if (!source) return { kind: 'none', label: 'Нет аккаунта', rows: [] };
   if (source.off) return { kind: 'off', label: 'Аккаунт выключен', rows: [] };
+  const raw = statuses?.[source.id];
   if (source.kind === 'local') {
-    return statuses?.[source.id]?.ok === false
-      ? { kind: 'offline', label: 'Сервер не отвечает', rows: [] }
-      : { kind: 'local', label: 'Без лимита', rows: [] };
+    if (raw?.ok === false) return { kind: 'offline', label: 'Сервер не отвечает', title: raw.error, rows: [] };
+    const other = otherLocalModel(executor, source, raw);
+    if (other) {
+      return { kind: 'other-model', tone: 'warn', label: 'Загружена другая модель', title: `Сейчас загружена ${other}`, rows: [] };
+    }
+    return { kind: 'local', label: 'Без лимита', rows: [] };
   }
   const reading = accountStatus(source, statuses, executor?.model);
+  const problem = SOURCE_PROBLEMS[raw?.problem] ? { problem: raw.problem, ...SOURCE_PROBLEMS[raw.problem] } : null;
   if (!reading) return { kind: 'unknown', label: 'Остаток неизвестен', rows: [] };
 
   const reserve = accountReserve(reading, nowMs);
@@ -85,11 +143,13 @@ export function quotaView(executor, source, statuses, nowMs) {
       label: 'Лимит исчерпан',
       reset: resetText(at, nowMs),
       resetTitle: formatShortDateTime(at),
+      estimated: until > nowMs && estimatedMark(until, source, statuses, executor?.model),
       rows,
       reservePercent,
     };
   }
   if (!rows.length) {
+    if (problem) return { kind: 'problem', ...problem, title: reading.error || undefined, rows };
     return { kind: 'unknown', label: 'Остаток неизвестен', title: reading.ok === false ? reading.error : undefined, rows };
   }
   if (rows.every((row) => row.unlimited)) return { kind: 'unlimited', label: 'Без лимита', rows };
@@ -100,5 +160,6 @@ export function quotaView(executor, source, statuses, nowMs) {
     reservePercent,
     reserved: reserve?.blocked === true && reserve.reason === 'threshold',
     tone: tightest ? tightest.tone : 'muted',
+    ...(problem && { problem: problem.problem, note: problem.label, noteTone: problem.tone }),
   };
 }

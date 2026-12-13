@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, Plus, Trash2, X } from 'lucide-react';
 import {
   EFFORTS,
@@ -6,14 +6,17 @@ import {
   compatibleModelsFor,
   compatibleSourcesFor,
   defaultEffortFor,
+  effortLabel,
   modelEfforts,
   modelLabel,
 } from '../domain/catalog.js';
 import { AgentGlyph } from './nodes/AgentGlyph.jsx';
 
-export function OrchestratorInspector({ orchestrator, sources, catalog, onClose, onMutate }) {
+export function OrchestratorInspector({ orchestrator, sources, catalog, headingId, onClose, onMutate }) {
   const isCodex = orchestrator.agent === 'codex' || orchestrator.id === 'codex';
   const isOff = Boolean(orchestrator.off);
+  const name = agentLabel(orchestrator.agent, catalog);
+  const headingRef = useRef(null);
   const src = sources.find((s) => s.id === orchestrator.source) || null;
   const compatSources = compatibleSourcesFor(orchestrator.agent, sources, catalog);
   const sourceList = compatSources.length ? compatSources : sources;
@@ -23,6 +26,10 @@ export function OrchestratorInspector({ orchestrator, sources, catalog, onClose,
   const addable = compatModels.filter((m) => !models.some((x) => x?.model === m.id));
   const [addModelId, setAddModelId] = useState('');
   const addValue = addable.some((m) => m.id === addModelId) ? addModelId : addable[0]?.id || '';
+
+  useEffect(() => {
+    headingRef.current?.focus({ preventScroll: true });
+  }, []);
 
   const updateOrch = (label, patchFn) => {
     onMutate(label, (draft) => {
@@ -38,7 +45,7 @@ export function OrchestratorInspector({ orchestrator, sources, catalog, onClose,
     <div className="insp-body">
       <div className="panel-head">
         <AgentGlyph agentId={orchestrator.agent} size={21} />
-        <h2>{agentLabel(orchestrator.agent, catalog)}</h2>
+        <h2 id={headingId} ref={headingRef} tabIndex={-1}>{name}</h2>
         <button type="button" className="icon-btn" onClick={onClose} aria-label="Закрыть инспектор">
           <X size={15} />
         </button>
@@ -48,11 +55,10 @@ export function OrchestratorInspector({ orchestrator, sources, catalog, onClose,
         <div className="insp-section">
           <div className="switch-row">
             <div>
-              <div className="row-label">{isCodex ? 'Подключён' : 'Включён'}</div>
-              <div className="row-hint">
-                {isCodex
-                  ? 'Подключение добавляет управляемый MCP-мост в ~/.codex/config.toml'
-                  : 'Основной оркестратор задач'}
+              <div className="row-label" id={`${headingId}-switch`}>Запускать субагентов из {name}</div>
+              <div className="row-hint" id={`${headingId}-switch-hint`}>
+                Выключено — {name} выполняет поручения сам.
+                {isCodex && ' Включение добавляет MCP-мост в ~/.codex/config.toml.'}
               </div>
             </div>
             <button
@@ -60,16 +66,11 @@ export function OrchestratorInspector({ orchestrator, sources, catalog, onClose,
               className="switch"
               role="switch"
               aria-checked={!isOff}
-              aria-label={isCodex ? 'Подключён' : 'Включён'}
+              aria-labelledby={`${headingId}-switch`}
+              aria-describedby={`${headingId}-switch-hint`}
               onClick={() =>
                 updateOrch(
-                  isCodex
-                    ? isOff
-                      ? 'Codex подключён'
-                      : 'Codex отключён'
-                    : isOff
-                      ? 'Оркестратор включён'
-                      : 'Оркестратор выключен',
+                  isOff ? `${name} запускает субагентов` : `${name} больше не запускает субагентов`,
                   (o) => {
                     if (isOff) delete o.off;
                     else o.off = true;
@@ -83,19 +84,24 @@ export function OrchestratorInspector({ orchestrator, sources, catalog, onClose,
         <div className="insp-section insp-fields">
           <div className="field">
             <span>Агент</span>
-            <div className="insp-static">{agentLabel(orchestrator.agent, catalog)}</div>
+            <div className="insp-static">{name}</div>
           </div>
 
           <label className="field">
             <span>Аккаунт</span>
             <select
-              value={orchestrator.source}
+              value={orchestrator.source || ''}
               onChange={(e) =>
                 updateOrch('Аккаунт ведущего изменён', (o) => {
                   o.source = e.target.value;
                 })
               }
             >
+              {!sourceList.some((s) => s.id === orchestrator.source) && (
+                <option value={orchestrator.source || ''} disabled>
+                  {orchestrator.source ? `Аккаунт не найден: ${orchestrator.source}` : 'Аккаунт не выбран'}
+                </option>
+              )}
               {sourceList.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.name}
@@ -107,10 +113,11 @@ export function OrchestratorInspector({ orchestrator, sources, catalog, onClose,
 
         <div className="insp-section">
           <div className="field-row">
-            <span className="sec-label">{isCodex ? 'Модель и effort' : 'Цепочка моделей'}</span>
+            <span className="sec-label">{isCodex ? 'Модель и рассуждение' : 'Цепочка моделей'}</span>
           </div>
-          {isCodex && (
-            <div className="row-hint">Первая модель и effort записываются в ~/.codex/config.toml.</div>
+          {isCodex && <div className="row-hint">Первая модель и рассуждение записываются в ~/.codex/config.toml.</div>}
+          {orchestrator.agent === 'claude-code' && (
+            <div className="row-hint">Первая модель станет моделью Claude Code по умолчанию (~/.claude/settings.json).</div>
           )}
 
           <div className="chain-editor">
@@ -183,12 +190,12 @@ export function OrchestratorInspector({ orchestrator, sources, catalog, onClose,
 
                   {(effList.length > 0 || entry.effort) && (
                     <div className="chain-row-effort">
-                      <span>effort</span>
+                      <span>рассуждение</span>
                       <select
                         value={entry.effort || ''}
                         onChange={(e) => {
                           const val = e.target.value;
-                          updateOrch('Effort обновлён', (o) => {
+                          updateOrch('Рассуждение изменено', (o) => {
                             if (val) o.models[idx].effort = val;
                             else delete o.models[idx].effort;
                           });
@@ -197,7 +204,7 @@ export function OrchestratorInspector({ orchestrator, sources, catalog, onClose,
                         <option value="">по умолчанию</option>
                         {(effList.length ? effList : EFFORTS).map((ef) => (
                           <option key={ef} value={ef}>
-                            {ef}
+                            {effortLabel(ef)}
                           </option>
                         ))}
                       </select>

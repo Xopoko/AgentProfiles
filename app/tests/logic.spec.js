@@ -43,6 +43,10 @@ test('pairings the routers skip are not compatible', () => {
   const [second, anthropic, , strata, router] = sources;
   expect(checkSourceCompatibility('codex', router, catalog).ok).toBe(false);
   expect(checkSourceCompatibility('codex', second, catalog).ok).toBe(true);
+  // Claude Code elsewhere than the Claude subscription or a local server would spend the lead's plan.
+  expect(checkSourceCompatibility('claude-code', router, catalog).ok).toBe(false);
+  expect(checkSourceCompatibility('claude-code', { ...anthropic, kind: 'api' }, catalog).ok).toBe(false);
+  expect(checkSourceCompatibility('claude-code', strata, catalog).ok).toBe(true);
   expect(checkModelCompatibility('claude-code', 'local', anthropic, catalog).ok).toBe(false);
   expect(checkModelCompatibility('copilot', 'llama9', strata, catalog).ok).toBe(false);
   expect(checkModelCompatibility('copilot', 'qwen4', strata, catalog).ok).toBe(true);

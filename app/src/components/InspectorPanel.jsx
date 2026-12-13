@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useId } from 'react';
 import { accountStatus } from '../domain/format.js';
 import { queueExecutors } from '../domain/queue.js';
 import { ExecutorInspector } from './ExecutorInspector.jsx';
@@ -23,8 +23,11 @@ export function InspectorPanel({
   onCollapse,
   renderExecutorExtra,
   executorRole,
+  executorRunning = 0,
+  onEscape,
   nowMs,
 }) {
+  const headingId = useId();
   if (!scheme) return null;
 
   const isObject = (value) => value !== null && typeof value === 'object';
@@ -46,12 +49,28 @@ export function InspectorPanel({
     entity = { type: 'rules', rules: scheme.rules || { guide: '', models: [] } };
   }
 
+  // Escape closes the panel where the view asks for it. A focused field goes first, so its
+  // draft is written before the panel goes away.
+  const keyDown = (event) => {
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    event.preventDefault();
+    if (event.currentTarget.contains(document.activeElement)) document.activeElement.blur();
+    onEscape();
+  };
+
   return (
-    <aside className="inspector" aria-label="Инспектор" data-testid="inspector">
+    <aside
+      className="inspector"
+      aria-labelledby={entity?.type === 'source' ? undefined : headingId}
+      aria-label={entity?.type === 'source' ? 'Инспектор' : undefined}
+      data-testid="inspector"
+      onKeyDown={onEscape ? keyDown : undefined}
+    >
       {!entity && (
         <GlobalInspector
           scheme={scheme}
           problems={problems}
+          headingId={headingId}
           onMutate={onMutate}
           onSelect={onSelect}
           onCollapse={onCollapse}
@@ -66,6 +85,8 @@ export function InspectorPanel({
           catalog={catalog}
           statuses={status?.sources}
           role={executorRole || null}
+          running={executorRunning}
+          headingId={headingId}
           nowMs={nowMs}
           onClose={onClearSelection}
           onSelect={onSelect}
@@ -81,6 +102,7 @@ export function InspectorPanel({
           orchestrator={entity.orchestrator}
           sources={sources}
           catalog={catalog}
+          headingId={headingId}
           onClose={onClearSelection}
           onMutate={onMutate}
         />
@@ -100,6 +122,7 @@ export function InspectorPanel({
         <RulesInspector
           rules={entity.rules}
           catalog={catalog}
+          headingId={headingId}
           onClose={onClearSelection}
           onMutate={onMutate}
         />

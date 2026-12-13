@@ -233,6 +233,15 @@
   .settings-rules { min-height: 51px; }
 }
 
+/* A panel heading takes focus when the panel opens; it is not a control. */
+.inspector h2[tabindex="-1"]:focus { outline: none; }
+
+.settings-option small .settings-warn {
+  display: block;
+  margin-top: 2px;
+  color: var(--warn);
+}
+
 .insp-note:not(.notice-error) {
   background: var(--accent-soft);
   color: var(--text);
@@ -276,6 +285,32 @@
 .insp-pill[data-tone="warn"] { background: var(--warn-soft); color: var(--warn); }
 .insp-pill[data-tone="danger"] { background: var(--danger-soft); color: var(--danger); }
 .insp-pill[data-tone="muted"] { background: none; padding-left: 0; color: var(--text-3); font-weight: 500; box-shadow: none; }
+
+.insp-state-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  max-width: 100%;
+}
+
+.insp-running {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ok);
+  font-size: 12.5px;
+  font-weight: 560;
+  white-space: nowrap;
+}
+
+.insp-running::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
 
 .insp-state-why {
   color: var(--text-2);

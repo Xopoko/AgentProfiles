@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import {
   applyQueueOrder, deleteCard, duplicateCard, moveCardTo, queueOrder, routeMode, setCardOff, setRouteMode, stepCard,
 } from '../src/domain/queue.js';
+import { cardRoles, routeSummary } from '../src/domain/routeView.js';
 
 const card = (id, model, extra = {}) => ({ id, agent: 'codex', source: 'openai-' + id, model, ...extra });
 
@@ -74,7 +75,37 @@ test('choosing a mode keeps tags and restores a saved auto-selection', () => {
   expect(levelsOnly.rules.selection.models.find((profile) => profile.model === 'gemini').tags).toEqual(['поиск']);
   expect(levelsOnly.rules.selection.fallback).toBe('astra');
   setRouteMode(levelsOnly, 'priority');
-  expect(levelsOnly.rules.selection.mode).toBe('priority');
+  expect(routeMode(levelsOnly)).toBe('priority');
+  // Order mode leaves no selection behind, so the lead gets its rules by model again.
+  expect(levelsOnly.rules.selection).toBeUndefined();
+  setRouteMode(levelsOnly, 'local');
+  expect(levelsOnly.rules.selection.mode).toBe('local');
+  expect(levelsOnly.rules.selection.models.find((profile) => profile.model === 'gemini').tags).toEqual(['поиск']);
+});
+
+test('an edit keeps unknown level keys and cards without an id', () => {
+  const file = scheme();
+  file.subagents.levels[0].name = 'Основные';
+  file.subagents.levels.push({ id: 'l4', note: 'запас', executors: [{ agent: 'codex', source: 'openai-main', model: 'spare' }] });
+  setCardOff(file, 'agy', true);
+  expect(file.subagents.levels[0]).toMatchObject({ id: 'l1', name: 'Основные' });
+  const spare = file.subagents.levels.find((level) => level.executors[0].model === 'spare');
+  expect(spare.note).toBe('запас');
+  expect(spare.executors[0].id).toBe('codex-openai-main-spare');
+});
+
+test('two cards sharing an id keep their places, and deleting removes only the first', () => {
+  const twins = scheme();
+  twins.subagents.levels[2].executors[0].id = 'second';
+  const models = () => twins.subagents.levels.map((level) => level.executors[0].model);
+  // What the window does on every edit: the order before the edit is written back.
+  const before = ids(queueOrder(twins));
+  setCardOff(twins, 'agy', true);
+  applyQueueOrder(twins, before);
+  expect(models()).toEqual(['astra', 'astra', 'gemini', 'opus']);
+  applyQueueOrder(twins, ids(deleteCard(twins, 'second')));
+  expect(models()).toEqual(['astra', 'gemini', 'opus']);
+  expect(ids(queueOrder(twins))).toEqual(['main', 'agy', 'second']);
 });
 
 test('a duplicate lands right after its card and a deleted card leaves no empty level', () => {
@@ -85,4 +116,46 @@ test('a duplicate lands right after its card and a deleted card leaves no empty 
   expect(lead.subagents.levels.every((level) => level.executors.length === 1)).toBe(true);
   expect(ids(queueOrder(lead))).toEqual(['second', copy, 'main', 'opus']);
   expect(lead.rules.selection.models.map((profile) => profile.model)).toEqual(['astra', 'opus', 'gemini']);
+});
+
+const rows = (...executors) => executors.map((executor) => ({
+  executor, source: { id: executor.source, name: executor.id[0].toUpperCase() + executor.id.slice(1) }, state: { kind: 'ready' },
+}));
+
+test('the headline names who takes over, a lead cut off from the queue and old data', () => {
+  const cards = rows(card('second', 'gpt-6.2-sol'), card('main', 'gpt-6.2-sol'));
+  const plan = {
+    ok: true, executor: 'second', source: 'openai-second', model: 'gpt-6.2-sol', skipped: [],
+    next: { ok: true, executor: 'main', source: 'openai-main', model: 'gpt-6.2-sol' },
+  };
+  const preview = { writers: plan, readOnly: plan };
+  const roles = cardRoles(cards, { preview });
+  expect(roles.get('main')).toMatchObject({ kind: 'next', label: 'Следующая' });
+  const leads = [{ agent: 'claude-code' }, { agent: 'codex' }];
+  const summary = routeSummary(cards, roles, {
+    preview, leads, services: { claudeMod: { installed: true, enabled: false } }, statusStale: { at: Date.parse('2026-12-12T09:05:00Z') },
+  });
+  expect(summary.next).toEqual(['Когда у Second кончится лимит, задачи возьмёт Sol 6.2 · Main.']);
+  expect(summary.warnings[0]).toBe('Мод субагентов в Claude Code выключен: Claude Code выполняет поручения сам.');
+  expect(summary.warnings[1]).toMatch(/^Данные на \d\d:\d\d: обновить не удалось\.$/);
+  expect(summary.tone).toBe('warn');
+
+  const last = { ...plan, next: { ok: false, reason: 'exhausted' }, takerResetsAt: '2026-12-17T10:00:00Z' };
+  const alone = routeSummary(cards, roles, { preview: { writers: last, readOnly: last }, leads, resetOf: () => '17 дек' });
+  expect(alone.next).toEqual(['Дальше брать некому до 17 дек.']);
+  expect(alone.tone).toBe('default');
+  const unplugged = routeSummary(cards, roles, { preview, leads: [{ agent: 'claude-code' }], services: { claudeMod: { installed: false } } });
+  expect(unplugged.text).toBe('В Claude Code не установлен мод субагентов: Claude Code выполняет поручения сам.');
+});
+
+test('a guessed reset is a check, not the end of a limit, and read-only access idles writer cards', () => {
+  const cards = rows(card('second', 'gpt-6.2-sol'), card('main', 'gpt-6.2-sol', { tasks: 'writers' }), card('agy', 'gemini'));
+  const guess = { executor: 'second', reason: 'source-exhausted', resetsAt: '2026-12-12T12:30:00Z', estimated: true };
+  const plan = { ok: true, executor: 'agy', source: 'openai-agy', model: 'gemini', skipped: [guess, { executor: 'main', reason: 'tasks-mismatch' }] };
+  const preview = { writers: plan, readOnly: plan };
+  const roles = cardRoles(cards, { preview, readOnlyAccess: true, resetOf: () => '12:30' });
+  expect(roles.get('second')).toMatchObject({ label: 'Лимит исчерпан', note: 'проверю в 12:30' });
+  expect(roles.get('main')).toMatchObject({ label: 'Не берёт задачи', reason: 'tasks-mismatch' });
+  const summary = routeSummary(cards, roles, { preview, leads: [{ agent: 'codex' }], resetOf: () => '12:30' });
+  expect(summary.skipped).toEqual(['Sol 6.2 · Second — лимит исчерпан, проверю в 12:30', 'Sol 6.2 · Main — не берёт задачи']);
 });

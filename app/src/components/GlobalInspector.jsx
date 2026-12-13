@@ -1,16 +1,22 @@
 import React from 'react';
 import { AlertCircle, BookOpen, ChevronRight, PanelRightClose, Shield, Sliders } from 'lucide-react';
 import { SANDBOX_MODES } from '../domain/catalog.js';
+import { queueExecutors } from '../domain/queue.js';
 
-export function GlobalInspector({ scheme, problems, onMutate, onSelect, onCollapse }) {
+export function GlobalInspector({ scheme, problems, headingId, onMutate, onSelect, onCollapse }) {
   const enabled = scheme.subagents?.enabled !== false;
   const sandbox = scheme.subagents?.sandbox || 'workspace-write';
+  // Under «Только чтение» every task reads, so cards for writing tasks get none.
+  const writers = queueExecutors(scheme).filter((executor) => executor.tasks === 'writers' && executor.off !== true).length;
+  const writersNote = writers
+    ? `Карточки «Только пишущие» (${writers}) ${sandbox === 'read-only' ? 'не берут' : 'перестанут брать'} задачи.`
+    : '';
 
   return (
     <div className="insp-body scheme-settings">
       <div className="panel-head">
         <Sliders size={20} className="insp-head-icon" aria-hidden="true" />
-        <h2>Настройки</h2>
+        <h2 id={headingId}>Настройки</h2>
         <button
           type="button"
           className="icon-btn"
@@ -59,14 +65,14 @@ export function GlobalInspector({ scheme, problems, onMutate, onSelect, onCollap
           </div>
           <p id="routing-hint">
             {enabled
-              ? 'Поручения берут карточки по очереди. Если у карточки кончился лимит, задачу берёт следующая.'
+              ? 'Поручения ведущего агента берут карточки из очереди «Субагенты».'
               : 'Поручения выполняет сам ведущий агент.'}
           </p>
         </section>
 
         <fieldset className="settings-access">
           <legend>
-            <span><Shield size={18} aria-hidden="true" /> Доступ пишущих агентов</span>
+            <span><Shield size={18} aria-hidden="true" /> Права на файлы</span>
           </legend>
           {SANDBOX_MODES.map((mode) => (
             <label key={mode.id} className="settings-option">
@@ -85,7 +91,10 @@ export function GlobalInspector({ scheme, problems, onMutate, onSelect, onCollap
               <span className="settings-radio" aria-hidden="true" />
               <span>
                 <strong id={`sandbox-${mode.id}`}>{mode.label}</strong>
-                <small id={`sandbox-${mode.id}-hint`}>{mode.hint}</small>
+                <small id={`sandbox-${mode.id}-hint`}>
+                  {mode.hint}
+                  {mode.id === 'read-only' && writersNote && <span className="settings-warn">{writersNote}</span>}
+                </small>
               </span>
             </label>
           ))}

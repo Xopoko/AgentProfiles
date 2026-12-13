@@ -1,6 +1,8 @@
 // What the queue says about the next task. The core's route preview is the truth; until it
 // answers, the window's own reading of the limits stands in for it.
 import { agentLabel, modelLabel } from './catalog.js';
+import { formatTimeHM } from './format.js';
+import { resetAt } from './limits.js';
 import { REASONS } from './reasons.js';
 
 // Reasons a card can be passed over, worded by the shared dictionary.
@@ -12,31 +14,46 @@ const PROBLEMS = Object.fromEntries([
   return [reason, { rank, tone, label, title: text, off }];
 }));
 
-// Not news: the card simply does not take this kind of task, or the person switched it off.
-const QUIET = new Set(['tasks-mismatch', 'executor-off', 'source-off']);
-
 const LOCAL = {
   reserved: 'reserve-threshold',
   offline: 'source-unavailable',
   unavailable: 'unsupported-agent',
 };
 
-function limitLabel(reset) {
-  return reset ? `Лимит до ${reset}` : 'Лимит исчерпан';
-}
+// With file access «Только чтение» every task reads, so a card for writing tasks never gets one.
+const NO_WRITERS = {
+  kind: 'problem',
+  reason: 'tasks-mismatch',
+  rank: 6,
+  tone: 'warn',
+  label: 'Не берёт задачи',
+  title: 'Права на файлы — «Только чтение»: пишущих поручений не будет',
+};
 
-function problem(reason, { reset, title } = {}) {
+const NEXT = { kind: 'next', tone: 'muted', label: 'Следующая', title: 'Возьмёт задачи, когда у берущей карточки кончится лимит' };
+
+const lower = (text) => `${text.charAt(0).toLowerCase()}${text.slice(1)}`;
+
+function problem(reason, { reset = '', title, estimated = false } = {}) {
   const info = PROBLEMS[reason];
   if (!info) return null;
-  const exhausted = reason === 'source-exhausted' || reason === 'model-exhausted';
-  return {
-    kind: info.off ? 'off' : 'problem',
-    reason,
-    rank: info.rank,
-    tone: info.tone,
-    label: exhausted ? limitLabel(reset) : info.label,
-    title: title || info.title,
-  };
+  const role = { kind: info.off ? 'off' : 'problem', reason, rank: info.rank, tone: info.tone, label: info.label, title: title || info.title };
+  if (reason !== 'source-exhausted' && reason !== 'model-exhausted') return role;
+  // A guessed reset is when the runner looks again, not when the limit comes back.
+  if (estimated) {
+    return {
+      ...role,
+      label: 'Лимит исчерпан',
+      note: reset ? `проверю ${resetAt(reset)}` : '',
+      title: reset ? `Время сброса неизвестно, проверю ${resetAt(reset)}` : 'Время сброса неизвестно',
+      say: reset ? `лимит исчерпан, проверю ${resetAt(reset)}` : 'лимит исчерпан',
+    };
+  }
+  // A model's own limit leaves the account's bars green: the label says whose limit it is.
+  if (reason === 'model-exhausted') {
+    return { ...role, label: 'Лимит модели', note: reset ? `до ${reset}` : '', say: reset ? `лимит модели до ${reset}` : 'лимит модели исчерпан' };
+  }
+  return { ...role, label: reset ? `Лимит до ${reset}` : 'Лимит исчерпан' };
 }
 
 // When the window's own reading says a card's limit ran out, the reset comes from its quota
@@ -58,24 +75,30 @@ export function previewError(preview) {
   return failed ? String(failed?.error || 'нет ответа') : '';
 }
 
-function localProblem(card) {
+function localProblem(card, { readOnlyAccess = false } = {}) {
   const { executor, source, state, quota } = card;
   if (executor.off === true) return problem('executor-off');
   if (source?.off === true) return problem('source-off');
   if (!source) return problem('missing-source');
-  if (state?.kind === 'exhausted') return problem('source-exhausted', { reset: exhaustedReset(quota), title: state.title });
+  if (readOnlyAccess && executor.tasks === 'writers') return NO_WRITERS;
+  if (state?.kind === 'exhausted') {
+    const reason = state.reason === 'model-exhausted' ? 'model-exhausted' : 'source-exhausted';
+    return problem(reason, { reset: exhaustedReset(quota), title: state.title, estimated: state.estimated });
+  }
+  // The account's reading says why (in the limits column); the badge says what follows.
+  if (state?.kind === 'blocked') {
+    return { kind: 'problem', reason: state.problem, rank: 3, tone: 'danger', label: 'Не запустится', title: state.title, say: lower(state.label) };
+  }
   if (state?.kind === 'reserved' && state.title) return problem('reserve-threshold', { title: state.title });
-  const reason = LOCAL[state?.kind];
-  if (!reason) return null;
-  const gateway = /шлюз/i.test(state.title || '');
-  return problem(gateway ? 'gateway-down' : reason, { title: state.title });
+  const reason = state?.reason || LOCAL[state?.kind];
+  return reason ? problem(reason, { title: state.title }) : null;
 }
 
 function previewProblem(skips, resetOf) {
   let worst = null;
   for (const skip of skips) {
     if (skip.reason === 'tasks-mismatch') continue;
-    const found = problem(skip.reason, { reset: resetOf(skip.resetsAt) });
+    const found = problem(skip.reason, { reset: resetOf(skip.resetsAt), estimated: skip.estimated === true });
     if (found && (!worst || found.rank < worst.rank)) worst = found;
   }
   return worst;
@@ -88,18 +111,20 @@ const TAKES = {
 };
 
 /**
- * The role of every card in the queue: who takes the next task, who is skipped and why.
- * cards: [{ executor, source, state, quota }] in queue order. Returns Map(executorId → role).
+ * The role of every card in the queue: who takes the next task, who comes next, who is
+ * skipped and why. cards: [{ executor, source, state, quota }] in queue order.
+ * readOnlyAccess: the scheme's file access is «Только чтение». Returns Map(executorId → role).
  */
-export function cardRoles(cards, { preview, enabled = true, resetOf = () => '' } = {}) {
+export function cardRoles(cards, { preview, enabled = true, resetOf = () => '', readOnlyAccess = false } = {}) {
   const roles = new Map();
   if (!enabled) return roles;
+  const local = (card) => localProblem(card, { readOnlyAccess });
 
   // Without a core preview (tests, an old main process) the first ready card stands in.
   if (preview === undefined) {
-    const taker = cards.find((card) => card.state?.kind === 'ready' && card.executor.off !== true);
+    const taker = cards.find((card) => card.state?.kind === 'ready' && card.executor.off !== true && !local(card));
     for (const card of cards) {
-      const role = card === taker ? TAKES.all : localProblem(card);
+      const role = card === taker ? TAKES.all : local(card);
       if (role) roles.set(card.executor.id, role);
     }
     return roles;
@@ -107,27 +132,30 @@ export function cardRoles(cards, { preview, enabled = true, resetOf = () => '' }
   // While the core is asked, or when it failed, nobody is named the taker.
   if (preview === null || previewError(preview)) {
     for (const card of cards) {
-      const role = preview === null ? (card.executor.off === true || card.source?.off === true ? localProblem(card) : null) : localProblem(card);
+      const role = preview === null ? (card.executor.off === true || card.source?.off === true ? local(card) : null) : local(card);
       if (role) roles.set(card.executor.id, role);
     }
     return roles;
   }
-  const usable = preview;
 
-  const writer = usable.writers.ok ? usable.writers.executor : null;
-  const reader = usable.readOnly.ok ? usable.readOnly.executor : null;
+  const { writers, readOnly } = preview;
+  const writer = writers.ok ? writers.executor : null;
+  const reader = readOnly.ok ? readOnly.executor : null;
   const skips = new Map();
-  for (const skip of [...(usable.writers.skipped || []), ...(usable.readOnly.skipped || [])]) {
+  for (const skip of [...(writers.skipped || []), ...(readOnly.skipped || [])]) {
     if (!skips.has(skip.executor)) skips.set(skip.executor, []);
     skips.get(skip.executor).push(skip);
   }
+  const mismatched = (plan, id) => (plan.skipped || []).some((skip) => skip.executor === id && skip.reason === 'tasks-mismatch');
+  const next = new Set([writers, readOnly].map((plan) => (plan.ok && plan.next?.ok ? plan.next.executor : null)).filter(Boolean));
   for (const card of cards) {
     const id = card.executor.id;
     let role = null;
     if (id === writer && id === reader) role = TAKES.all;
     else if (id === writer) role = TAKES.writers;
     else if (id === reader) role = TAKES.readOnly;
-    else role = previewProblem(skips.get(id) || [], resetOf) || localProblem(card);
+    else if (readOnlyAccess && mismatched(writers, id) && mismatched(readOnly, id)) role = NO_WRITERS;
+    else role = previewProblem(skips.get(id) || [], resetOf) || (next.has(id) ? NEXT : local(card));
     if (role) roles.set(id, role);
   }
   return roles;
@@ -145,22 +173,76 @@ function who(card, catalog, model) {
   };
 }
 
+function cardTitle(card, catalog, model) {
+  return [modelLabel(model || card.executor.model, catalog), card.source?.name || card.source?.id].filter(Boolean).join(' · ');
+}
+
 function skipLine(card, role, catalog) {
-  const name = [modelLabel(card.executor.model, catalog), card.source?.name].filter(Boolean).join(' · ');
-  return `${name} — ${role.label.charAt(0).toLowerCase()}${role.label.slice(1)}`;
+  return `${cardTitle(card, catalog)} — ${role.say || lower(role.label)}`;
 }
 
 function nearestReset(preview, byId, catalog, resetOf) {
   let soonest = null;
   for (const skip of preview ? [...preview.writers.skipped || [], ...preview.readOnly.skipped || []] : []) {
-    const at = Date.parse(skip.resetsAt);
-    if (Number.isFinite(at) && (!soonest || at < soonest.at)) soonest = { at, skip };
+    const time = Date.parse(skip.resetsAt);
+    if (skip.estimated !== true && Number.isFinite(time) && (!soonest || time < soonest.time)) soonest = { time, skip };
   }
   const reset = soonest && resetOf(soonest.skip.resetsAt);
   if (!reset) return '';
   const card = byId.get(soonest.skip.executor);
   const name = card ? card.source?.name || modelLabel(card.executor.model, catalog) : soonest.skip.executor;
   return `${name}, ${reset}`;
+}
+
+// Who takes over when the taker's account runs out: the core's `next` of each plan.
+function nextLines(preview, byId, catalog, resetOf) {
+  const { writers, readOnly } = preview;
+  const plans = [writers, readOnly].filter((plan) => plan.ok && plan.next && typeof plan.next === 'object');
+  if (!plans.length) return [];
+  const name = (next) => {
+    const card = byId.get(next.executor);
+    return card ? cardTitle(card, catalog, next.model) : modelLabel(next.model, catalog);
+  };
+  const account = (plan) => {
+    const card = byId.get(plan.executor);
+    return card?.source?.name || card?.source?.id || '';
+  };
+  const sentence = (plan, label) => {
+    if (!plan.next.ok) {
+      const reset = resetOf(plan.takerResetsAt);
+      const whom = label === 'задачи' ? 'брать некому' : `брать ${label} некому`;
+      return reset ? `Дальше ${whom} до ${reset}.` : `Дальше ${whom}.`;
+    }
+    const when = account(plan) ? `Когда у ${account(plan)} кончится лимит, ` : 'Дальше ';
+    return `${when}${label} возьмёт ${name(plan.next)}.`;
+  };
+  if (plans.length === 1) {
+    const other = plans[0] === writers ? readOnly : writers;
+    const label = !other.ok ? 'задачи' : plans[0] === writers ? 'пишущие задачи' : 'задачи на чтение';
+    return [sentence(plans[0], label)];
+  }
+  const sameTaker = writers.executor === readOnly.executor;
+  const outcome = (plan) => (plan.next.ok ? plan.next.executor : '');
+  if (sameTaker && outcome(writers) === outcome(readOnly)) return [sentence(writers, 'задачи')];
+  if (sameTaker && writers.next.ok && readOnly.next.ok) {
+    return [`${sentence(writers, 'пишущие задачи').slice(0, -1)}, на чтение — ${name(readOnly.next)}.`];
+  }
+  return [sentence(writers, 'пишущие задачи'), sentence(readOnly, 'задачи на чтение')];
+}
+
+// A lead that cannot hand tasks to the queue, from the core's view of its bridge.
+function leadGaps(leads, services) {
+  const gaps = new Map();
+  const mod = services?.claudeMod;
+  if (leads.some((lead) => lead.agent === 'claude-code') && mod && typeof mod === 'object') {
+    if (mod.installed === false) gaps.set('claude-code', 'В Claude Code не установлен мод субагентов: Claude Code выполняет поручения сам.');
+    else if (mod.enabled === false) gaps.set('claude-code', 'Мод субагентов в Claude Code выключен: Claude Code выполняет поручения сам.');
+  }
+  const bridge = services?.codexBridge;
+  if (leads.some((lead) => lead.agent === 'codex') && bridge && typeof bridge === 'object' && bridge.configured === false) {
+    gaps.set('codex', 'Codex не подключён к очереди: Codex выполняет поручения сам.');
+  }
+  return gaps;
 }
 
 const NOTES = {
@@ -170,16 +252,25 @@ const NOTES = {
 
 /**
  * The headline above the queue. tone: default | warn | danger.
- * lines: who takes tasks; skipped: why the cards above them do not; note: what tag mode changes.
+ * lines: who takes tasks; next: who takes over when their limit runs out; skipped: why the
+ * cards above them do not; warnings: leads cut off from the queue and old data; note: what
+ * tag mode changes. leads: the switched-on lead agents, [{ agent }].
  */
 export function routeSummary(cards, roles, {
-  preview, enabled = true, leads = 1, mode = 'priority', catalog, statusPending = false, statusError = '',
-  resetOf = () => '',
+  preview, enabled = true, leads = [], mode = 'priority', catalog, statusPending = false, statusError = '',
+  statusStale = null, services, resetOf = () => '',
 } = {}) {
-  const say = (tone, text, extra = {}) => ({ tone, lines: [], skipped: [], text, ...extra });
+  const stale = statusStale && Number.isFinite(Number(statusStale.at))
+    ? `Данные на ${formatTimeHM(Number(statusStale.at))}: обновить не удалось.`
+    : '';
+  const say = (tone, text, extra = {}) => ({
+    tone: stale && tone === 'default' ? 'warn' : tone, lines: [], next: [], skipped: [], warnings: stale ? [stale] : [], text, ...extra,
+  });
   if (!enabled) return say('warn', 'Субагенты выключены: поручения выполняет сам ведущий агент.');
-  if (!cards.length) return say('warn', 'Добавьте первую карточку: агент, модель и аккаунт.');
-  if (!leads) return say('warn', 'Поручения раздавать некому: ведущий агент выключен.');
+  if (!cards.length) return say('default', 'Добавьте первую карточку: агент, модель и аккаунт.');
+  if (!leads.length) return say('warn', 'Поручения раздавать некому: ведущий агент выключен.');
+  const gaps = leadGaps(leads, services);
+  if (gaps.size === leads.length) return say('warn', [...gaps.values()].join(' '));
   if (statusPending) return say('default', 'Проверяю лимиты аккаунтов…', { pending: true });
   if (statusError) return say('warn', `Не удалось прочитать лимиты: ${statusError}. Повторяю каждые 15 с.`);
   if (preview === null) return say('default', 'Проверяю, кто возьмёт задачу…', { pending: true });
@@ -224,11 +315,22 @@ export function routeSummary(cards, roles, {
     gap = 'Задачу на чтение взять некому.';
   }
 
+  // The core does not know that an account needs a login: the taker would fail at start.
+  const broken = lines
+    .map((line) => byId.get(line.id))
+    .filter((card, index, list) => card?.state?.kind === 'blocked' && list.indexOf(card) === index)
+    .map((card) => `${cardTitle(card, catalog)} — ${lower(card.state.label)}: задачи не запустятся.`);
+  const warnings = [...broken, ...gaps.values(), ...(stale ? [stale] : [])];
+  if ((broken.length || stale) && tone === 'default') tone = 'warn';
+
+  const next = usable && lines.length ? nextLines(usable, byId, catalog, resetOf) : [];
   const note = lines.length && NOTES[mode] ? NOTES[mode] : '';
   const text = [
     ...lines.map((line) => `${line.label} ${line.model} · ${line.via}.`),
     gap,
+    ...next,
     ...skipped.map((line) => `${line}.`),
+    ...warnings,
   ].filter(Boolean).join(' ');
-  return { tone, lines, skipped, gap, note, text };
+  return { tone, lines, next, skipped, warnings, gap, note, text };
 }

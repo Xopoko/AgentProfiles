@@ -1,10 +1,16 @@
 import React from 'react';
-import { Plus, Trash2, X } from 'lucide-react';
+import { AlertCircle, Plus, Trash2, X } from 'lucide-react';
 import { EFFORTS, modelLabel } from '../domain/catalog.js';
+import { DraftTextarea } from './ModelNotes.jsx';
 
-export function RulesInspector({ rules, catalog, onClose, onMutate }) {
+const TAG_MODES = { lead: 'По тегам', local: 'Локальной моделью' };
+
+export function RulesInspector({ rules, catalog, headingId, onClose, onMutate }) {
   const modelList = catalog?.models || [];
   const rows = rules?.models || [];
+  // While a choice by tags is stored, even one switched to order, the lead never reads these rules.
+  const tagMode = TAG_MODES[rules?.selection?.mode];
+  const leftover = Boolean(rules?.selection) && !tagMode;
 
   const updateRules = (label, patchFn) => {
     onMutate(label, (draft) => {
@@ -21,7 +27,7 @@ export function RulesInspector({ rules, catalog, onClose, onMutate }) {
   return (
     <div className="insp-body">
       <div className="panel-head">
-        <h2>Указания ведущему</h2>
+        <h2 id={headingId}>Указания ведущему</h2>
         <button type="button" className="icon-btn" onClick={onClose} aria-label="Закрыть инспектор">
           <X size={15} />
         </button>
@@ -31,13 +37,13 @@ export function RulesInspector({ rules, catalog, onClose, onMutate }) {
         <div className="insp-section">
           <label className="field">
             <span>Общие указания (Markdown)</span>
-            <textarea
+            <DraftTextarea
               rows={5}
               value={rules?.guide || ''}
               placeholder="Как ставить задачи субагентам и что проверять за ними…"
-              onChange={(e) =>
+              onSave={(text) =>
                 updateRules('Общие указания изменены', (r) => {
-                  r.guide = e.target.value;
+                  r.guide = text;
                 })
               }
             />
@@ -61,6 +67,17 @@ export function RulesInspector({ rules, catalog, onClose, onMutate }) {
               Правило
             </button>
           </div>
+
+          {(tagMode || leftover) && rows.length > 0 && (
+            <div className="notice insp-note" role="status">
+              <AlertCircle size={15} />
+              <span>
+                {tagMode
+                  ? `Сейчас не действуют: в режиме «${tagMode}» ведущий выбирает модель по тегам. Правила снова заработают в режиме «По порядку».`
+                  : 'Сейчас не действуют: остались настройки выбора по тегам. Нажмите «По порядку» в «Субагентах», и правила снова заработают.'}
+              </span>
+            </div>
+          )}
 
           <div className="rules-editor">
             {rows.length === 0 && <div className="row-hint">Пока нет правил. Добавьте первое правило выше.</div>}
@@ -119,14 +136,14 @@ export function RulesInspector({ rules, catalog, onClose, onMutate }) {
                   </button>
                 </div>
 
-                <textarea
+                <DraftTextarea
                   rows={2}
                   value={rule.when || ''}
                   placeholder="Когда выбирать эту модель…"
                   aria-label="Когда выбирать модель"
-                  onChange={(e) =>
+                  onSave={(text) =>
                     updateRules('Условие правила изменено', (r) => {
-                      r.models[idx].when = e.target.value;
+                      if (r.models[idx]) r.models[idx].when = text;
                     })
                   }
                 />

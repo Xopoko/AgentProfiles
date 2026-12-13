@@ -153,41 +153,71 @@ function syncSelection(scheme, ordered) {
   }
 }
 
+// A card without a usable id would drop out of the queue and the file on the next edit; it gets one.
+function giveIds(list) {
+  const taken = list.map((executor) => executor.id).filter((id) => typeof id === 'string' && id.trim());
+  for (const executor of list) {
+    if (typeof executor.id === 'string' && executor.id.trim()) continue;
+    const base = typeof executor.id === 'number' ? String(executor.id)
+      : [executor.agent, executor.source, executor.model].filter((part) => typeof part === 'string').join('-');
+    executor.id = makeUniqueId(base || 'card', taken);
+    taken.push(executor.id);
+  }
+}
+
 // Записать порядок: одна карточка на уровень, приоритет моделей по первому
 // появлению, модель по умолчанию — у первой включённой карточки.
+// Cards are matched by place, so two cards sharing an id in the file keep their order.
 export function applyQueueOrder(scheme, ids) {
-  const all = queueExecutors(scheme);
-  const byId = new Map(all.map((executor) => [executor.id, executor]));
+  scheme.subagents = isObject(scheme.subagents) ? scheme.subagents : {};
+  const levels = Array.isArray(scheme.subagents.levels) ? scheme.subagents.levels : [];
+  const all = levels.flatMap((level) => (Array.isArray(level?.executors) ? level.executors.filter(isObject) : []));
   const picked = [];
   for (const id of ids) {
-    const executor = byId.get(id);
-    if (executor && !picked.includes(executor)) picked.push(executor);
+    const executor = all.find((item) => item.id === id && !picked.includes(item));
+    if (executor) picked.push(executor);
   }
   for (const executor of all) if (!picked.includes(executor)) picked.push(executor);
+  giveIds(picked);
   const ordered = groupByModel(picked);
 
-  scheme.subagents = isObject(scheme.subagents) ? scheme.subagents : {};
-  const previous = (Array.isArray(scheme.subagents.levels) ? scheme.subagents.levels : [])
-    .map((level) => (typeof level?.id === 'string' ? level.id : null));
+  // Level keys the window does not know (a label, a note) stay with the level's first card.
+  const kept = new Map();
+  for (const level of levels) {
+    if (!isObject(level)) continue;
+    const rest = { ...level };
+    delete rest.id;
+    delete rest.executors;
+    const first = (Array.isArray(level.executors) ? level.executors : []).find((executor) => ordered.includes(executor));
+    if (first && Object.keys(rest).length) kept.set(first, rest);
+  }
+  const previous = levels.map((level) => (typeof level?.id === 'string' ? level.id : null));
   const used = [];
   scheme.subagents.levels = ordered.map((executor, index) => {
     let id = previous[index];
     if (!id || used.includes(id)) id = makeUniqueId('l' + (index + 1), [...used, ...previous.filter(Boolean)]);
     used.push(id);
-    return { id, executors: [executor] };
+    return { ...kept.get(executor), id, executors: [executor] };
   });
   syncSelection(scheme, ordered);
   return ordered;
 }
 
 // Режим меняет только способ выбора: видимый порядок карточек сохраняется.
+// Order mode is the level route: the lead gets the rules by model again, while tags and
+// notes wait in savedSelection.
 export function setRouteMode(scheme, mode) {
   const order = queueOrder(scheme).map((executor) => executor.id);
   scheme.rules = isObject(scheme.rules) ? scheme.rules : {};
   const current = scheme.rules.selection;
-  if (isObject(current)) {
+  if (mode === 'priority') {
+    if (isObject(current)) {
+      scheme.rules.savedSelection = current;
+      delete scheme.rules.selection;
+    }
+  } else if (isObject(current)) {
     current.mode = mode;
-  } else if (mode !== 'priority') {
+  } else {
     const saved = scheme.rules.savedSelection;
     scheme.rules.selection = { useNotes: true, models: [], ...(isObject(saved) ? saved : {}), mode };
     delete scheme.rules.savedSelection;
@@ -219,10 +249,13 @@ export function duplicateCard(scheme, id) {
   return copy.id;
 }
 
+// Deletes one card, the one the panel shows, even when the file repeats its id. Returns the
+// new order so the edit does not rebuild it from the old ids.
 export function deleteCard(scheme, id) {
-  const ids = queueOrder(scheme).map((executor) => executor.id).filter((item) => item !== id);
+  const target = queueExecutors(scheme).find((executor) => executor.id === id);
+  const order = queueOrder(scheme).filter((executor) => executor !== target);
   for (const level of scheme.subagents?.levels || []) {
-    if (Array.isArray(level?.executors)) level.executors = level.executors.filter((executor) => executor?.id !== id);
+    if (Array.isArray(level?.executors)) level.executors = level.executors.filter((executor) => executor !== target);
   }
-  applyQueueOrder(scheme, ids);
+  return applyQueueOrder(scheme, order.map((executor) => executor.id));
 }

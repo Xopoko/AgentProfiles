@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { executorStatus } from '../src/domain/executorStatus.js';
 import { accountStatus } from '../src/domain/format.js';
+import { quotaView } from '../src/domain/limits.js';
 
 const now = Date.parse('2026-12-12T12:00:00Z');
 const future = '2026-12-13T14:00:00Z';
@@ -60,7 +61,8 @@ test('Antigravity uses the quota group for its configured model', () => {
 test('a model-specific Claude limit applies to that model even without account usage', () => {
   const anthropic = { vendor: 'anthropic', kind: 'subscription' };
   const quota = { ok: false, models: { 'claude-fable-5-2': { exhaustedUntil: future } } };
-  expect(executorStatus({ agent: 'claude-code', model: 'claude-fable-5-2' }, anthropic, quota, now).kind).toBe('exhausted');
+  expect(executorStatus({ agent: 'claude-code', model: 'claude-fable-5-2' }, anthropic, quota, now))
+    .toMatchObject({ kind: 'exhausted', reason: 'model-exhausted' });
   expect(executorStatus({ agent: 'claude-code', model: 'claude-sonnet-5-5' }, anthropic, quota, now).kind).toBe('unknown');
 });
 
@@ -102,4 +104,38 @@ test('an exhaustion mark on another source of the account blocks this one', () =
   expect(executorStatus(codex, openai, statuses.a, now).kind).toBe('ready');
   expect(executorStatus(codex, openai, statuses.a, now, { statuses }).kind).toBe('exhausted');
   expect(accountStatus({ id: 'a', ...openai }, statuses).exhaustedUntil).toBe(new Date(future).toISOString());
+});
+
+test('a missing agent, a blocking account problem and a guessed reset are told apart', () => {
+  const github = { id: 'gh', vendor: 'github', kind: 'subscription' };
+  const card = { agent: 'copilot', model: 'gpt-6.2-sol' };
+  const catalog = { agents: [{ id: 'codex', installed: true }, { id: 'copilot', installed: false }] };
+  expect(executorStatus(card, github, healthy, now, { catalog })).toMatchObject({ kind: 'missing', reason: 'agent-missing' });
+  // Before the catalog has found any agent, nothing is called missing.
+  expect(executorStatus(card, github, healthy, now, { catalog: { agents: [{ id: 'copilot', installed: false }] } }).kind).toBe('ready');
+  expect(executorStatus(codex, openai, { ok: false, problem: 'not-logged-in', error: 'Войдите в Codex' }, now))
+    .toMatchObject({ kind: 'blocked', label: 'Нужен вход', title: 'Войдите в Codex' });
+  expect(executorStatus(codex, openai, { ok: false, problem: 'timeout' }, now)).toMatchObject({ kind: 'unknown', title: 'Не ответил вовремя' });
+  const guessed = { ...healthy, exhaustedUntil: future, exhaustedEstimated: true };
+  expect(executorStatus(codex, { id: 'a', ...openai }, guessed, now)).toMatchObject({ kind: 'exhausted', estimated: true });
+  expect(executorStatus({ agent: 'claude-code', model: 'claude-opus-5-5' }, { vendor: 'openrouter', kind: 'api' }, healthy, now))
+    .toMatchObject({ kind: 'unavailable', reason: 'unsupported-source' });
+});
+
+test('limits say what is wrong with a reading instead of a bare «unknown»', () => {
+  const strata = { id: 's', vendor: 'strata', kind: 'local' };
+  const qwen = { agent: 'copilot', model: 'qwen4' };
+  expect(quotaView(qwen, strata, { s: { ok: true, model: 'llama5-70b', family: 'llama5' } }, now))
+    .toMatchObject({ kind: 'other-model', tone: 'warn' });
+  expect(quotaView(qwen, strata, { s: { ok: true, model: 'local-model-35b', family: 'qwen4' } }, now).kind).toBe('local');
+  expect(quotaView(qwen, strata, { s: { ok: false, error: 'ECONNREFUSED' } }, now).kind).toBe('offline');
+  const account = { id: 'o', ...openai };
+  expect(quotaView(codex, account, { o: { ok: false, problem: 'key-missing' } }, now))
+    .toMatchObject({ kind: 'problem', label: 'Нет ключа', tone: 'danger' });
+  expect(quotaView(codex, account, { o: { ok: false, problem: 'usage-not-reported' } }, now))
+    .toMatchObject({ kind: 'problem', label: 'Остаток не сообщается', tone: 'muted' });
+  expect(quotaView(codex, account, { o: { ...healthy, problem: 'stale' } }, now))
+    .toMatchObject({ kind: 'windows', note: 'Данные устарели', noteTone: 'warn' });
+  expect(quotaView(codex, account, { o: { ok: false, exhaustedUntil: future, exhaustedEstimated: true } }, now))
+    .toMatchObject({ kind: 'exhausted', estimated: true });
 });
