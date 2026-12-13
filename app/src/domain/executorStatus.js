@@ -1,8 +1,8 @@
-import { agentLabel, claudeModelMark, routerSourceRule } from './catalog.js';
+import { agentLabel, routerSourceRule } from './catalog.js';
 import {
-  accountReserve, formatResetLabel, modelQuota, quotaPercent, sharedExhaustedUntil, windowLabel,
+  accountReserve, formatResetLabel, modelQuota, quotaPercent, isEstimatedMark, windowLabel,
 } from './format.js';
-import { SOURCE_PROBLEMS, estimatedMark, modelWindows } from './limits.js';
+import { SOURCE_PROBLEMS, modelWindows } from './limits.js';
 import { RUNNERS } from './selection.js';
 
 const states = {
@@ -63,24 +63,16 @@ export function executorStatus(
     return state('offline', 'Не отвечает шлюз Claude Code', { reason: 'gateway-down' });
   }
 
-  const reading = sourceStatus;
   const code = sourceStatus?.problem;
   const problem = SOURCE_PROBLEMS[code];
   const error = sourceStatus?.error ? String(sourceStatus.error) : '';
-  if (statuses && sourceStatus) {
-    sourceStatus = { ...sourceStatus, exhaustedUntil: sharedExhaustedUntil(sourceStatus, statuses) };
-  }
-  sourceStatus = modelQuota(source, sourceStatus, model, nowMs);
+  sourceStatus = modelQuota(source, sourceStatus, model, nowMs, statuses);
   const reserve = accountReserve(sourceStatus, nowMs);
   const until = timestamp(sourceStatus?.exhaustedUntil);
   if (until > nowMs || reserve?.reason === 'exhausted') {
     const reset = formatResetLabel(until > nowMs ? until : reserve.resetsAt, nowMs);
-    const estimated = until > nowMs && estimatedMark(until, source, statuses || { [source.id]: reading }, model, nowMs);
-    // A Claude model's own mark leaves the account's windows open: the limit is the model's.
-    const modelMark = source.vendor === 'anthropic' && model
-      ? timestamp(claudeModelMark(reading?.models, model, nowMs)?.exhaustedUntil)
-      : NaN;
-    const reason = until > nowMs && modelMark === until ? 'model-exhausted' : 'source-exhausted';
+    const estimated = until > nowMs && isEstimatedMark(sourceStatus);
+    const reason = sourceStatus?.exhaustionReason ?? 'source-exhausted';
     if (estimated) {
       return state('exhausted', reset ? `Время сброса неизвестно, проверю ${reset}` : 'Время сброса неизвестно', { reason, estimated });
     }

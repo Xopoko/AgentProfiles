@@ -148,35 +148,49 @@ export function quotaPercent(w) {
   return Math.min(99, Math.round(w.usedPercent));
 }
 
-export function modelQuota(source, reading, modelId, nowMs) {
-  if (!reading || !modelId) return reading;
-  if (source?.vendor === 'google' && reading.quotaGroups) {
-    const group = /^(?:claude|gpt)/i.test(modelId) ? 'claude-gpt' : 'gemini';
-    return { ...reading, ...reading.quotaGroups[group] };
-  }
-  if (source?.vendor === 'anthropic') {
-    const model = claudeModelMark(reading.models, modelId, nowMs);
-    const end = model?.exhaustedUntil;
-    if (end && new Date(end) > new Date(reading.exhaustedUntil || 0)) return { ...reading, exhaustedUntil: end };
-  }
-  return reading;
-}
-
 function markTime(value) {
   const ms = typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value) : NaN;
   return Number.isFinite(ms) ? ms : null;
 }
 
 // An exhaustion mark on any source of a shared account, even a switched-off one, blocks the whole account.
-export function sharedExhaustedUntil(reading, statuses) {
+function accountMark(reading, statuses) {
   const ids = reading?.reserve?.accountSources;
-  const marks = [reading?.exhaustedUntil, ...(Array.isArray(ids) ? ids : []).map((id) => statuses?.[id]?.exhaustedUntil)];
-  let latest = null;
-  for (const mark of marks) {
-    const ms = markTime(mark);
-    if (ms !== null && (latest === null || ms > latest)) latest = ms;
+  let latest = reading;
+  for (const id of Array.isArray(ids) ? ids : []) {
+    const candidate = statuses?.[id];
+    if (markTime(candidate?.exhaustedUntil) > (markTime(latest?.exhaustedUntil) ?? 0)) latest = candidate;
   }
-  return latest === null ? reading?.exhaustedUntil ?? null : new Date(latest).toISOString();
+  const time = markTime(latest?.exhaustedUntil);
+  if (time === null || (!Array.isArray(ids) && !statuses)) return latest;
+  return { ...latest, exhaustedUntil: new Date(time).toISOString() };
+}
+
+export function sharedExhaustedUntil(reading, statuses) {
+  return accountMark(reading, statuses)?.exhaustedUntil ?? null;
+}
+
+export const isEstimatedMark = (entry) => entry?.exhaustedEstimated === true || entry?.estimated === true;
+
+export function modelQuota(source, reading, modelId, nowMs = Date.now(), statuses) {
+  if (!reading) return reading;
+  const account = accountMark(reading, statuses);
+  const group = modelId && source?.vendor === 'google'
+    ? reading.quotaGroups?.[/^(?:claude|gpt)/i.test(modelId) ? 'claude-gpt' : 'gemini']
+    : undefined;
+  const model = modelId && source?.vendor === 'anthropic'
+    ? claudeModelMark(reading.models, modelId, nowMs) : group;
+  // As in candidateLimit, the account wins ties, including the certainty of its reset.
+  const modelWins = markTime(model?.exhaustedUntil) > Math.max(nowMs, markTime(account.exhaustedUntil) ?? 0);
+  const mark = modelWins ? model : account;
+  if (mark === reading && !group) return reading;
+  return {
+    ...reading, ...group,
+    exhaustedUntil: mark.exhaustedUntil,
+    exhaustedEstimated: isEstimatedMark(mark),
+    estimated: mark.estimated,
+    exhaustionReason: modelWins ? 'model-exhausted' : 'source-exhausted',
+  };
 }
 
 // Status of a source with the freshest limits and the latest exhaustion mark of its account.
@@ -185,7 +199,7 @@ export function accountStatus(source, statuses, modelId, nowMs) {
   const reading = statuses?.[source.id];
   if (!reading) return reading;
   const accountSources = reading.reserve?.accountSources;
-  if (!Array.isArray(accountSources) || accountSources.length < 2) return modelQuota(source, reading, modelId, nowMs);
+  if (!Array.isArray(accountSources) || accountSources.length < 2) return modelQuota(source, reading, modelId, nowMs, statuses);
 
   let latest = null;
   let latestAt = -Infinity;
@@ -199,8 +213,7 @@ export function accountStatus(source, statuses, modelId, nowMs) {
     }
   }
   const merged = latest ? { ...reading, ok: true, plan: latest.plan ?? reading.plan, windows: latest.windows } : reading;
-  const exhaustedUntil = sharedExhaustedUntil(reading, statuses);
-  return modelQuota(source, exhaustedUntil ? { ...merged, exhaustedUntil } : merged, modelId, nowMs);
+  return modelQuota(source, merged, modelId, nowMs, statuses);
 }
 
 export function accountReserve(reading, now = Date.now()) {

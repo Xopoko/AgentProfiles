@@ -1,6 +1,6 @@
-import { claudeModelMark, inferModelVendor } from './catalog.js';
+import { inferModelVendor } from './catalog.js';
 import {
-  accountReserve, accountStatus, currentWindows, formatShortDate, formatShortDateTime, formatTimeHM, quotaPercent,
+  accountReserve, accountStatus, currentWindows, formatShortDate, formatShortDateTime, formatTimeHM, isEstimatedMark, quotaPercent,
 } from './format.js';
 
 const WINDOW_NAMES = { '5h': '5 ч', week: 'неделя', month: 'месяц' };
@@ -58,21 +58,11 @@ export const SOURCE_PROBLEMS = {
   'usage-not-reported': { label: 'Остаток не сообщается', tone: 'muted' },
 };
 
-export const isEstimatedMark = (entry) => entry?.exhaustedEstimated === true || entry?.estimated === true;
+export { isEstimatedMark };
 
-// Whether the mark ending at `until` is the runners' 30-minute guess, not a known reset.
-// The mark may come from the source, another source of its account, a Claude model or an
-// Antigravity quota group.
 export function estimatedMark(until, source, statuses, model, nowMs) {
-  const reading = statuses?.[source?.id];
-  if (!Number.isFinite(until) || !reading) return false;
-  const shared = Array.isArray(reading.reserve?.accountSources) ? reading.reserve.accountSources : [];
-  const entries = [reading, ...shared.map((id) => statuses[id])];
-  if (model) {
-    if (source.vendor === 'anthropic') entries.push(claudeModelMark(reading.models, model, nowMs));
-    entries.push(reading.quotaGroups?.[/^(?:claude|gpt)/i.test(model) ? 'claude-gpt' : 'gemini']);
-  }
-  return entries.some((entry) => isEstimatedMark(entry) && ms(entry.exhaustedUntil) === until);
+  const reading = accountStatus(source, statuses, model, nowMs);
+  return Number.isFinite(until) && ms(reading?.exhaustedUntil) === until && isEstimatedMark(reading);
 }
 
 const bareModel = (id) => String(id || '').toLowerCase().replace(/^[^/]+\//, '').replace(/:latest$/, '');
@@ -143,7 +133,7 @@ export function quotaView(executor, source, statuses, nowMs) {
       label: 'Лимит исчерпан',
       reset: resetText(at, nowMs),
       resetTitle: formatShortDateTime(at),
-      estimated: until > nowMs && estimatedMark(until, source, statuses, executor?.model, nowMs),
+      estimated: until > nowMs && isEstimatedMark(reading),
       rows,
       reservePercent,
     };
