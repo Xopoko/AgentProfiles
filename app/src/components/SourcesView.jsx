@@ -22,7 +22,7 @@ const SOURCE_GROUPS = [
 const groupOf = (source) => (SOURCE_GROUPS.some((group) => group.kind === source.kind) ? source.kind : 'other');
 // Problems that do not stop the account from taking tasks.
 const QUIET_PROBLEMS = new Set(['usage-not-reported', 'no-usage-yet']);
-const RESET_HINT = 'Когда лимит кончится у всех аккаунтов Codex в очереди, Claude Code потратит кредит сброса этого аккаунта. Из Codex кредиты не тратятся.';
+const RESET_HINT = 'Когда лимит кончится у всех аккаунтов Codex, подходящих для задачи, Claude Code потратит кредит сброса этого аккаунта. Ведущий Codex кредиты не тратит.';
 
 function sourceName(source) {
   return source.name || source.id;

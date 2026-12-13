@@ -270,8 +270,8 @@ export function routerSourceRule(agentId, source) {
   if (agentId === 'codex' && source?.kind !== undefined && source.kind !== 'subscription') {
     return { ok: false, reason: 'Codex работает только с подпиской OpenAI' };
   }
-  if (agentId === 'claude-code' && source && !(source.kind === 'local' || source.vendor === 'strata'
-    || (source.vendor === 'anthropic' && source.kind !== 'api'))) {
+  if (agentId === 'claude-code' && source
+    && !(source.kind === 'local' || (source.vendor === 'anthropic' && source.kind === 'subscription'))) {
     return { ok: false, reason: 'Claude Code работает только с подпиской Claude или локальным сервером' };
   }
   return { ok: true };
