@@ -118,10 +118,10 @@ describe('personal reserve', () => {
       const accounts = await resolveReserveAccounts(ctx, [google]);
       const lock = path.join(ctx.orchestrationHome, 'reserve.json.lock');
       await fs.mkdir(ctx.orchestrationHome);
-      await fs.writeFile(lock, process.pid + '-active');
-      await fs.utimes(lock, 1, 1);
+      await fs.writeFile(lock, process.ppid + '-active');
+      await fs.utimes(lock, 1, new Date(Date.now() - 15_000));
       await publishReserveSnapshot(ctx, accounts, new Map());
-      assert.equal(await fs.readFile(lock, 'utf8'), process.pid + '-active');
+      assert.equal(await fs.readFile(lock, 'utf8'), process.ppid + '-active');
       assert.equal(await readReserveFile(ctx), null);
       await fs.writeFile(lock, '');
       await fs.utimes(lock, 1, 1);
@@ -130,6 +130,23 @@ describe('personal reserve', () => {
       assert.equal((await readReserveFile(ctx)).sources.google.checkedAt, now + 20);
       assert.deepEqual(await fs.readdir(ctx.orchestrationHome), ['reserve.json']);
     }));
+
+  for (const [description, pid, age] of [
+    ['a minute-old lock with a live foreign PID', process.ppid, 65_000],
+    ['a fresh abandoned lock from this process', process.pid, 0],
+  ]) {
+    it('recovers ' + description, () =>
+      tempContext(async (ctx) => {
+        const accounts = await resolveReserveAccounts(ctx, [google]);
+        const lock = path.join(ctx.orchestrationHome, 'reserve.json.lock');
+        await fs.mkdir(ctx.orchestrationHome);
+        await fs.writeFile(lock, pid + '-abandoned');
+        if (age) await fs.utimes(lock, 1, new Date(Date.now() - age));
+        const snapshot = await publishReserveSnapshot(ctx, accounts, new Map());
+        assert.deepEqual(await readReserveFile(ctx), snapshot);
+        assert.deepEqual(await fs.readdir(ctx.orchestrationHome), ['reserve.json']);
+      }));
+  }
 
   it('keeps the newest observation across concurrent publishers', () =>
     tempContext(async (ctx) => {

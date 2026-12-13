@@ -181,7 +181,13 @@ export async function readReserveFile(ctx) {
 
 const busy = new Set(['EEXIST', 'EPERM', 'EACCES', 'EBUSY']);
 
-function holderAlive(token) {
+const heldTokens = new Set();
+
+async function keepLock(lockPath, age) {
+  if (age >= 60_000) return false;
+  const token = await fs.readFile(lockPath, 'utf8');
+  if (token.startsWith(process.pid + '-')) return heldTokens.has(token);
+  if (age <= 10_000) return true;
   const pid = Number(token.split('-')[0]);
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try {
@@ -196,7 +202,7 @@ function holderAlive(token) {
 // another waiter might already have replaced the file we saw on the first stat.
 async function retireStaleLock(lockPath, token) {
   const stat = await fs.stat(lockPath).catch(() => null);
-  if (!stat || Date.now() - stat.mtimeMs <= 10_000) return;
+  if (!stat || await keepLock(lockPath, Date.now() - stat.mtimeMs)) return;
   const claimPath = lockPath + '.reap-' + stat.ctimeMs;
   const claim = await fs.open(claimPath, 'wx').catch(() => null);
   if (!claim) {
@@ -206,8 +212,7 @@ async function retireStaleLock(lockPath, token) {
   }
   try {
     const current = await fs.stat(lockPath);
-    if (current.ctimeMs !== stat.ctimeMs || current.ino !== stat.ino) return;
-    if (holderAlive(await fs.readFile(lockPath, 'utf8'))) return;
+    if (current.ctimeMs !== stat.ctimeMs || current.ino !== stat.ino || current.mtimeMs !== stat.mtimeMs) return;
     const stale = lockPath + '.' + token;
     await fs.rename(lockPath, stale);
     await fs.unlink(stale);
@@ -231,6 +236,7 @@ export async function publishReserveSnapshot(ctx, accounts, observations, option
     for (let attempt = 0; attempt < 10; attempt++) {
       try {
         lock = await fs.open(lockPath, 'wx');
+        heldTokens.add(token);
         await lock.writeFile(token);
         break;
       } catch (error) {
@@ -258,6 +264,7 @@ export async function publishReserveSnapshot(ctx, accounts, observations, option
           await delay(25);
         }
       }
+      heldTokens.delete(token);
     }
   }
 }
