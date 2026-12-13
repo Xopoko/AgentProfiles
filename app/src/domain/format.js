@@ -33,16 +33,23 @@ export function runningBadgeText(count) {
   return `${count} ${pluralRu(count, 'работает', 'работают', 'работают')}`;
 }
 
+// A bare YYYY-MM-DD is a day of the machine's calendar (the core counts days that way),
+// while new Date() would read it as UTC midnight and show the previous day west of Greenwich.
+function toDate(value) {
+  const day = typeof value === 'string' && /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  return day ? new Date(Number(day[1]), Number(day[2]) - 1, Number(day[3])) : new Date(value);
+}
+
 export function formatShortDate(isoOrMs) {
   if (!isoOrMs) return '';
-  const d = new Date(isoOrMs);
+  const d = toDate(isoOrMs);
   if (Number.isNaN(d.getTime())) return '';
   return `${d.getDate()} ${MONTHS_RU[d.getMonth()]}`;
 }
 
 export function formatShortDateTime(isoOrMs) {
   if (!isoOrMs) return '';
-  const d = new Date(isoOrMs);
+  const d = toDate(isoOrMs);
   if (Number.isNaN(d.getTime())) return '';
   const hh = String(d.getHours()).padStart(2, '0');
   const mm = String(d.getMinutes()).padStart(2, '0');
@@ -97,17 +104,23 @@ export function formatDurationMs(ms) {
   return remMins > 0 ? `${hours} ч ${remMins} м` : `${hours} ч`;
 }
 
-export function formatElapsed(startedAt, nowMs = Date.now()) {
-  if (!startedAt) return '—';
-  const start = new Date(startedAt).getTime();
-  if (Number.isNaN(start)) return '—';
-  const sec = Math.max(0, Math.floor((nowMs - start) / 1000));
+// How long one run took or has been going: 2:05 under an hour, 1 ч 05 м above.
+export function formatClock(ms) {
+  if (ms == null || !Number.isFinite(ms) || ms < 0) return '—';
+  const sec = Math.floor(ms / 1000);
   const m = Math.floor(sec / 60);
   const s = sec % 60;
   if (m < 60) return `${m}:${String(s).padStart(2, '0')}`;
   const h = Math.floor(m / 60);
   const rm = m % 60;
   return `${h} ч ${String(rm).padStart(2, '0')} м`;
+}
+
+export function formatElapsed(startedAt, nowMs = Date.now()) {
+  if (!startedAt) return '—';
+  const start = new Date(startedAt).getTime();
+  if (Number.isNaN(start)) return '—';
+  return formatClock(Math.max(0, nowMs - start));
 }
 
 export function shortFolderName(cwd) {

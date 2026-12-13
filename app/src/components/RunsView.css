@@ -138,18 +138,31 @@
 .ap-run-table tbody tr.is-selected td:first-child { border-radius: 10px 0 0 10px; }
 .ap-run-table tbody tr.is-selected td:last-child { border-radius: 0 10px 10px 0; }
 .ap-run-table tbody td time { display: block; }
-.ap-run-table small { display: block; margin-top: 4px; color: var(--text-3); font-size: .9em; }
+.ap-run-table small {
+  display: block;
+  margin-top: 4px;
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: .9em;
+  text-overflow: ellipsis;
+}
+.ap-run-table small[data-tone] { white-space: normal; }
+.ap-run-table small[data-tone="warn"] { color: var(--warn); }
+.ap-run-table small[data-tone="danger"] { color: var(--danger); }
 
 .ap-run-more {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  gap: 8px 16px;
   padding-top: 14px;
   color: var(--text-3);
   font-size: 14px;
   font-variant-numeric: tabular-nums;
 }
+.ap-run-more .ap-button { margin-left: auto; }
+.ap-run-more .ap-button[aria-disabled="true"] { color: var(--text-2); background: var(--inset); cursor: default; }
+.ap-run-more-error { color: var(--danger); }
 
 .ap-run-pick {
   width: 100%;
@@ -183,7 +196,9 @@
   color: var(--text-3);
 }
 .ap-run-status.is-failed { color: var(--danger); }
-.ap-run-status.is-cutOff { color: var(--warn); }
+.ap-run-status:is(.is-cutOff, .is-abandoned) { color: var(--warn); }
+.ap-run-status[data-tone="warn"] .ap-dot { background: var(--warn); }
+.ap-run-status[data-tone="danger"] .ap-dot { background: var(--danger); }
 
 .ap-run-inspector {
   min-height: 0;
@@ -257,7 +272,24 @@
 .ap-run-model-link:hover { color: var(--accent); }
 .ap-run-tags { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 12px; }
 .ap-run-note { margin-top: 12px; color: var(--text-2); overflow-wrap: anywhere; }
-.ap-run-empty { padding-block: 24px; color: var(--text-2); }
+.ap-run-note[data-tone="warn"] { color: var(--warn); }
+.ap-run-note[data-tone="danger"] { color: var(--danger); }
+
+.ap-run-result p {
+  margin-top: 10px;
+  color: var(--text);
+  line-height: 1.5;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.ap-run-result p.is-folded {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 5;
+  overflow: hidden;
+}
+.ap-run-result .ap-run-error { color: var(--text-2); font-family: var(--mono); font-size: 13px; }
+.ap-run-unfold { margin: 6px 0 0 -8px; }
 
 .ap-run-timeline {
   margin: 20px 0 0;
@@ -283,7 +315,15 @@
   font-size: 14px;
   overflow-wrap: anywhere;
 }
+.ap-run-step-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.ap-run-took { flex: none; color: var(--text-2); font-size: 13px; font-variant-numeric: tabular-nums; }
 .ap-run-timeline .is-live p { color: var(--ok); }
+.ap-run-timeline [data-tone="warn"] p,
+.ap-run-timeline [data-tone="warn"]:last-child strong { color: var(--warn); }
+.ap-run-timeline [data-tone="danger"] p,
+.ap-run-timeline [data-tone="danger"]:last-child strong { color: var(--danger); }
+.ap-run-timeline .is-skipped strong { color: var(--text-2); font-weight: 500; }
+.ap-run-timeline .is-skipped .ap-run-track { background: transparent; box-shadow: inset 0 0 0 1.5px var(--text-3); }
 .ap-run-track {
   display: block;
   margin-left: 2px;
@@ -306,6 +346,8 @@
   background: var(--ok);
   box-shadow: 0 0 0 3px var(--ok-soft);
 }
+.ap-run-timeline .is-live[data-tone="warn"] .ap-run-track { background: var(--warn); box-shadow: 0 0 0 3px var(--warn-soft); }
+.ap-run-timeline .is-live[data-tone="danger"] .ap-run-track { background: var(--danger); box-shadow: 0 0 0 3px var(--danger-soft); }
 
 .ap-run-footer {
   flex: none;

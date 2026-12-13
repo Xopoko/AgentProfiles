@@ -1,13 +1,16 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { agentLabel, executorDisplayTitle, modelLabel } from '../domain/catalog.js';
-import { formatDurationMs, formatShortDate } from '../domain/format.js';
+import { formatClock, formatShortDate, pluralRu } from '../domain/format.js';
 
-const PALETTE = ['var(--chart-1)', 'var(--chart-2)', 'var(--chart-3)', 'var(--chart-4)', 'var(--chart-5)', 'var(--chart-6)'];
+// Card colours stay clear of green and amber: in this window they mean outcomes.
+const PALETTE = ['var(--chart-1)', 'var(--chart-4)', 'var(--chart-5)', 'var(--chart-6)'];
 const OTHER = '__other__';
 const NONE = '__none__';
-const PRIMARY = 5;
-const CHART_H = 160;
-const PAD = { left: 36, right: 8, top: 10, bottom: 26 };
+const PRIMARY = PALETTE.length;
+const CHART_H = 128;
+const PAD = { left: 36, right: 8, top: 8, bottom: 24 };
+
+const count = (n, one, few, many) => `${n} ${pluralRu(n, one, few, many)}`;
 
 function niceStep(max) {
   if (max <= 4) return 1;
@@ -17,7 +20,7 @@ function niceStep(max) {
 }
 
 // Stacked daily bars. A day's total also counts runs that ended before any
-// executor was assigned; they get their own segment instead of being dropped.
+// card was assigned; they get their own segment instead of being dropped.
 export function buildChart(byDay = []) {
   const totals = new Map();
   for (const day of byDay) {
@@ -44,7 +47,7 @@ export function buildChart(byDay = []) {
         .reduce((acc, [, value]) => acc + Number(value || 0), 0));
     }
     add(NONE, Number(day.total || 0) - sum);
-    return { date: day.date, total: sum, segments };
+    return { date: day.date, total: sum, failed: Number(day.failed || 0), segments };
   });
 
   const keys = [...primary];
@@ -73,14 +76,18 @@ function useWidth() {
   return [ref, width];
 }
 
+// Days are reachable from the keyboard as one stop: arrows, Home and End move between them.
 function DailyChart({ history, days, labelOf }) {
-  const [hoverDay, setHoverDay] = useState(null);
+  const [pointer, setPointer] = useState(null);
+  const [focusDay, setFocusDay] = useState(null);
+  const [focused, setFocused] = useState(false);
   const [bodyRef, width] = useWidth();
+  const barRefs = useRef([]);
   const chart = useMemo(() => buildChart(history?.byDay), [history]);
   const colorOf = (key) => (key === NONE ? 'var(--edge-strong)' : key === OTHER ? 'var(--text-3)'
     : PALETTE[Math.max(0, chart.keys.indexOf(key)) % PALETTE.length]);
-  const nameOf = (key) => (key === NONE ? 'Не назначено' : key === OTHER ? 'Другие' : labelOf(key));
-  const empty = !chart.bars.length || !(history?.total > 0);
+  const nameOf = (key) => (key === NONE ? 'Без карточки' : key === OTHER ? 'Другие' : labelOf(key));
+  const valueOf = (bar, key) => bar.segments.find((seg) => seg.key === key)?.value || 0;
 
   const plotW = Math.max(0, width - PAD.left - PAD.right);
   const plotH = CHART_H - PAD.top - PAD.bottom;
@@ -88,45 +95,56 @@ function DailyChart({ history, days, labelOf }) {
   const barW = Math.max(4, Math.min(34, slotW * 0.6));
   const labelEvery = Math.max(1, Math.ceil(46 / Math.max(1, slotW)));
   const yOf = (value) => PAD.top + plotH - (value / chart.yMax) * plotH;
-  const shown = chart.bars.find((bar) => bar.date === hoverDay) || chart.bars[chart.bars.length - 1];
+  const last = chart.bars.length - 1;
+  const focusIndex = chart.bars.findIndex((bar) => bar.date === focusDay);
+  const current = focusIndex >= 0 ? focusIndex : last;
+  const activeDay = pointer ?? (focused ? focusDay : null);
+  const shown = chart.bars.find((bar) => bar.date === activeDay) || chart.bars[last];
+
+  const describe = (bar) => [
+    `${formatShortDate(bar.date)}: ${count(bar.total, 'запуск', 'запуска', 'запусков')}`,
+    bar.failed > 0 ? `с ошибкой ${bar.failed}` : null,
+    ...bar.segments.map((seg) => `${nameOf(seg.key)} ${seg.value}`),
+  ].filter(Boolean).join(', ');
+
+  function onKeyDown(event) {
+    const target = { ArrowLeft: current - 1, ArrowRight: current + 1, Home: 0, End: last }[event.key];
+    if (target === undefined) return;
+    event.preventDefault();
+    barRefs.current[Math.min(last, Math.max(0, target))]?.focus();
+  }
 
   return (
-    <section className="hv-card hv-chart" aria-label="Запуски по дням">
-      <header className="hv-card-head">
-        <h3>Запуски по дням</h3>
-        {!empty && (
-          <ul className="hv-legend">
-            {chart.keys.map((key) => (
-              <li key={key}><span className="hv-swatch" style={{ backgroundColor: colorOf(key) }} />{nameOf(key)}</li>
-            ))}
-          </ul>
-        )}
-      </header>
-      <div className="hv-chart-body" ref={bodyRef}>
-        {empty ? (
-          <p className="hv-empty">За выбранный период запусков нет</p>
-        ) : width > 0 && (
-          <svg width={width} height={CHART_H} role="img" aria-label={`Запуски по дням за ${days} дней`}>
-            {chart.ticks.map((tick) => (
-              <g key={tick}>
-                <line x1={PAD.left} x2={width - PAD.right} y1={yOf(tick)} y2={yOf(tick)} className="hv-grid" />
-                <text x={PAD.left - 8} y={yOf(tick) + 4} textAnchor="end" className="hv-axis">{tick}</text>
-              </g>
-            ))}
+    <>
+      <div className="hv-chart-body" ref={bodyRef} hidden={!chart.bars.length}>
+        {width > 0 && chart.bars.length > 0 && (
+          <svg width={width} height={CHART_H} role="group" onKeyDown={onKeyDown}
+            aria-label={`Запуски по дням за ${count(days, 'день', 'дня', 'дней')}`}>
+            <g aria-hidden="true">
+              {chart.ticks.map((tick) => (
+                <g key={tick}>
+                  <line x1={PAD.left} x2={width - PAD.right} y1={yOf(tick)} y2={yOf(tick)} className="hv-grid" />
+                  <text x={PAD.left - 8} y={yOf(tick) + 4} textAnchor="end" className="hv-axis">{tick}</text>
+                </g>
+              ))}
+            </g>
             {chart.bars.map((bar, i) => {
               const cx = PAD.left + i * slotW + slotW / 2;
-              const last = chart.bars.length - 1;
               return (
-                <g key={bar.date || i} onMouseEnter={() => setHoverDay(bar.date)} onMouseLeave={() => setHoverDay(null)}>
-                  <rect x={PAD.left + i * slotW} y={PAD.top} width={slotW} height={plotH}
-                    className={`hv-hit ${hoverDay === bar.date ? 'is-hovered' : ''}`} />
+                <g key={bar.date || i} className="hv-bar" role="img" aria-label={describe(bar)}
+                  tabIndex={i === current ? 0 : -1} ref={(el) => { barRefs.current[i] = el; }}
+                  onFocus={() => { setFocusDay(bar.date); setFocused(true); }}
+                  onBlur={() => setFocused(false)}
+                  onMouseEnter={() => setPointer(bar.date)} onMouseLeave={() => setPointer(null)}>
+                  <rect x={PAD.left + i * slotW + 1} y={PAD.top} width={Math.max(0, slotW - 2)} height={plotH} rx={4}
+                    className={`hv-hit ${activeDay === bar.date ? 'is-hovered' : ''}`} />
                   {bar.segments.map((seg, si) => (
                     <rect key={seg.key} x={cx - barW / 2} y={yOf(seg.y1)} width={barW}
                       height={Math.max(1, ((seg.y1 - seg.y0) / chart.yMax) * plotH)}
                       rx={si === bar.segments.length - 1 ? 2 : 0} fill={colorOf(seg.key)} />
                   ))}
                   {((last - i) % labelEvery === 0) && (
-                    <text x={cx} y={CHART_H - 7} textAnchor="middle" className="hv-axis">{formatShortDate(bar.date)}</text>
+                    <text x={cx} y={CHART_H - 6} textAnchor="middle" className="hv-axis">{formatShortDate(bar.date)}</text>
                   )}
                 </g>
               );
@@ -134,19 +152,40 @@ function DailyChart({ history, days, labelOf }) {
           </svg>
         )}
       </div>
-      {!empty && shown && (
+      {shown && (
         <p className="hv-readout">
           <strong>{formatShortDate(shown.date)}</strong>
           <span>Всего: {shown.total}</span>
-          {shown.segments.map((seg) => (
-            <span key={seg.key}>
-              <span className="hv-swatch" style={{ backgroundColor: colorOf(seg.key) }} />
-              {nameOf(seg.key)}: {seg.value}
+          {shown.failed > 0 && <span>С ошибкой: {shown.failed}</span>}
+          {chart.keys.map((key) => (
+            <span key={key}>
+              <span className="hv-swatch" style={{ backgroundColor: colorOf(key) }} />
+              {nameOf(key)}: {valueOf(shown, key)}
             </span>
           ))}
         </p>
       )}
-    </section>
+    </>
+  );
+}
+
+// The period in one line instead of four big figures: the runs list is what people come for.
+function HistorySummary({ days, history }) {
+  const total = history?.total || 0;
+  const completed = history?.completed || 0;
+  const fallbacks = history?.fallbacks || 0;
+  const resets = history?.resets || 0;
+  const median = formatClock(history?.medianDurationMs);
+  return (
+    <p className="hv-summary">
+      <span>
+        <strong data-testid="history-total">{total}</strong> {pluralRu(total, 'запуск', 'запуска', 'запусков')} за {count(days, 'день', 'дня', 'дней')}
+      </span>
+      {total > 0 && <span><strong>{Math.round((completed / total) * 100)}%</strong> завершено</span>}
+      {median !== '—' && <span>медиана <strong>{median}</strong></span>}
+      {(total > 0 || fallbacks > 0) && <span><strong>{fallbacks}</strong> {pluralRu(fallbacks, 'переезд', 'переезда', 'переездов')} на другую карточку</span>}
+      {resets > 0 && <span><strong>{resets}</strong> {pluralRu(resets, 'сброс', 'сброса', 'сбросов')} лимита</span>}
+    </p>
   );
 }
 
@@ -162,52 +201,30 @@ export function HistoryOverview({ scheme, catalog, days, history }) {
     return (key) => executors.get(key) || agentLabel(key, catalog) || key;
   }, [scheme, catalog]);
 
-  const total = history?.total || 0;
-  const completed = history?.completed || 0;
-  const kpis = [
-    { label: 'Запусков', value: total, sub: `за ${days} дней`, testId: 'history-total' },
-    {
-      label: 'Завершено',
-      value: total > 0 ? `${Math.round((completed / total) * 100)}%` : '—',
-      sub: total > 0 ? `${completed} из ${total}` : 'нет запусков',
-    },
-    { label: 'Медиана времени', value: formatDurationMs(history?.medianDurationMs), sub: 'на одного субагента' },
-    {
-      label: 'Переходы на резерв',
-      value: history?.fallbacks ?? 0,
-      sub: history?.resets > 0 ? `сбросов: ${history.resets}` : 'при исчерпании лимита',
-    },
-  ];
-
   return (
-    <div className="hv-overview" data-testid="stats-view">
-      <dl className="hv-card hv-kpis" aria-label="Ключевые показатели">
-        {kpis.map((kpi) => (
-          <div className="hv-kpi" key={kpi.label}>
-            <dt>{kpi.label}<small>{kpi.sub}</small></dt>
-            <dd data-testid={kpi.testId}>{kpi.value}</dd>
-          </div>
-        ))}
-      </dl>
+    <section className="hv-card hv-overview" data-testid="stats-view" aria-label="Запуски по дням">
+      <HistorySummary days={days} history={history} />
       <DailyChart history={history} days={days} labelOf={labelOf} />
-    </div>
+    </section>
   );
 }
 
 export function HistoryBreakdown({ catalog, history }) {
   const byModel = history?.byModel || [];
-  const byProject = (history?.byProject || []).slice(0, 10);
+  const projects = history?.byProject || [];
+  const byProject = projects.slice(0, 10);
   const maxProject = Math.max(1, ...byProject.map((p) => p.total || 0));
+  if (!byModel.length && !byProject.length) return null;
 
   return (
     <div className="hv-breakdown">
-      <section className="hv-section" aria-label="По моделям">
-        <header className="hv-section-head">
-          <h2>По моделям</h2>
-          <span className="hv-count">{byModel.length}</span>
-        </header>
-        <div className="hv-card">
-          {!byModel.length ? <p className="hv-empty">Нет данных по моделям</p> : (
+      {byModel.length > 0 && (
+        <section className="hv-section" aria-label="По моделям">
+          <header className="hv-section-head">
+            <h2>По моделям</h2>
+            <span className="hv-count">{byModel.length}</span>
+          </header>
+          <div className="hv-card">
             <table className="hv-table">
               <thead>
                 <tr>
@@ -229,22 +246,22 @@ export function HistoryBreakdown({ catalog, history }) {
                       </td>
                       <td className="num">{row.count}</td>
                       <td className="num">{row.count > 0 ? Math.round((row.completed / row.count) * 100) : 0}%</td>
-                      <td className="num">{formatDurationMs(row.medianDurationMs)}</td>
+                      <td className="num">{formatClock(row.medianDurationMs)}</td>
                     </tr>
                   );
                 })}
               </tbody>
             </table>
-          )}
-        </div>
-      </section>
-      <section className="hv-section" aria-label="Топ проектов">
-        <header className="hv-section-head">
-          <h2>Топ проектов</h2>
-          <span className="hv-count">{history?.byProject?.length || 0}</span>
-        </header>
-        <div className="hv-card">
-          {!byProject.length ? <p className="hv-empty">Нет данных по проектам</p> : (
+          </div>
+        </section>
+      )}
+      {byProject.length > 0 && (
+        <section className="hv-section" aria-label="Топ проектов">
+          <header className="hv-section-head">
+            <h2>Топ проектов</h2>
+            <span className="hv-count">{projects.length}</span>
+          </header>
+          <div className="hv-card">
             <ul className="hv-projects">
               {byProject.map((project) => (
                 <li key={project.path || project.project} title={project.path || project.project}>
@@ -258,9 +275,9 @@ export function HistoryBreakdown({ catalog, history }) {
                 </li>
               ))}
             </ul>
-          )}
-        </div>
-      </section>
+          </div>
+        </section>
+      )}
     </div>
   );
 }

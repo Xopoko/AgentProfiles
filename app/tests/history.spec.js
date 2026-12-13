@@ -1,0 +1,165 @@
+import { test, expect } from '@playwright/test';
+import { formatShortDate } from '../src/domain/format.js';
+import { normalizeHistory } from '../src/domain/normalize.js';
+import { fallbackText } from '../src/domain/reasons.js';
+import { fixture, installFakeApi, open } from './support.js';
+
+const AT = Date.parse(fixture.status.at);
+const iso = (ms) => new Date(ms).toISOString();
+
+// A finished run, twenty minutes apart from the previous one.
+function run(i, extra = {}) {
+  const start = AT - (i + 1) * 20 * 60_000;
+  return {
+    id: `r${i}`, status: 'completed', orchestrator: 'claude', executor: 'codex-main', agent: 'codex',
+    source: 'openai-main', model: 'gpt-6.2-sol', task: `Поручение ${i}`, cwd: 'D:\\Examples\\AgentProfiles',
+    startedAt: iso(start), finishedAt: iso(start + 90_000), durationMs: 90_000, ...extra,
+  };
+}
+
+// The core answers with one page of the period's runs at a time.
+async function openHistory(page, history, data = structuredClone(fixture)) {
+  data.history = history;
+  await installFakeApi(page, data);
+  await page.addInitScript((full) => {
+    window.api.history = async (request) => {
+      const { offset = 0, limit = 100 } = request && typeof request === 'object' ? request : {};
+      return { ...full, recentRuns: (full.recentRuns || []).slice(offset, offset + limit), runsOffset: offset, runsLimit: limit };
+    };
+  }, history);
+  await open(page);
+  await page.getByRole('tab', { name: 'История' }).click();
+}
+
+test('the runs list counts the whole period, not just the loaded page', async ({ page }) => {
+  const recentRuns = Array.from({ length: 130 }, (_, i) => run(i));
+  await openHistory(page, { ...fixture.history, total: 130, recentRuns });
+  await expect(page.getByTestId('history-total')).toHaveText('130');
+  await expect(page.getByRole('button', { name: /^Все/ })).toHaveText('Все · 132');
+  await expect(page.getByTestId('runs-count')).toHaveText('Показаны 15 из 132');
+  await page.getByRole('button', { name: 'Показать ещё 15' }).click();
+  await expect(page.getByTestId('runs-count')).toHaveText('Показаны 30 из 132');
+});
+
+test('the daily chart has a bar for every day and reads each one from the keyboard', async ({ page }) => {
+  const history = structuredClone(fixture.history);
+  history.byDay = history.byDay.filter((day) => day.date !== '2026-12-07' && day.date !== '2026-12-08');
+  Object.assign(history.byDay.at(-1), { total: 8, failed: 1 });
+  history.byDay.at(-1).byExecutor.unassigned = 1;
+  await openHistory(page, history);
+
+  const bars = page.getByRole('group', { name: 'Запуски по дням за 7 дней' }).getByRole('img');
+  await expect(bars).toHaveCount(7);
+  await expect(bars.nth(2)).toHaveAttribute('aria-label', '7 дек: 0 запусков');
+  await expect(bars.last()).toHaveAttribute('aria-label', /^11 дек: 8 запусков, с ошибкой 1, .*Без карточки 1$/);
+  await expect(page.getByTestId('stats-view')).not.toContainText('unassigned');
+
+  await bars.last().focus();
+  await page.keyboard.press('ArrowLeft');
+  await expect(bars.nth(5)).toBeFocused();
+  await expect(page.locator('.hv-readout')).toContainText('10 дек');
+  await page.keyboard.press('Home');
+  await expect(bars.first()).toBeFocused();
+  await expect(page.locator('.hv-readout')).toContainText('5 дек');
+});
+
+test('a run that moved shows where it came from and how long each card held it', async ({ page }) => {
+  const t0 = AT - 60 * 60_000;
+  const moved = run(0, {
+    id: 'moved', startedAt: iso(t0), finishedAt: iso(t0 + 119_000), durationMs: 119_000,
+    summary: 'Ретраи при 429 теперь ждут Retry-After.',
+    events: [
+      { at: iso(t0), kind: 'assigned', executor: 'codex-second', source: 'openai-second', model: 'gpt-6.2-sol' },
+      { at: iso(t0 + 42_000), kind: 'fallback', executor: 'codex-second', source: 'openai-second', reason: 'source-exhausted' },
+      { at: iso(t0 + 42_000), kind: 'assigned', executor: 'codex-main', source: 'openai-main', model: 'gpt-6.2-sol' },
+    ],
+  });
+  await openHistory(page, { ...fixture.history, total: 1, recentRuns: [moved] });
+
+  const row = page.getByTestId('run-row-moved');
+  await expect(row).toContainText('Main');
+  await expect(row).toContainText('переезд с Second');
+  await row.click();
+  const details = page.getByTestId('run-inspector');
+  await expect(details.getByRole('heading', { name: 'Итог' })).toBeVisible();
+  await expect(details).toContainText('Ретраи при 429 теперь ждут Retry-After.');
+  const steps = details.getByTestId('run-timeline').getByRole('listitem');
+  await expect(steps.nth(1)).toContainText('Codex · Second');
+  await expect(steps.nth(1)).toContainText('0:42');
+  await expect(steps.nth(1)).toContainText('Переезд: кончился лимит аккаунта');
+  await expect(steps.nth(2)).toContainText('Codex · Main');
+  await expect(steps.nth(2)).toContainText('1:17');
+  await expect(steps.nth(3)).toHaveText(/Завершено/);
+});
+
+test('failed, abandoned and silent runs say what is wrong', async ({ page }) => {
+  const data = structuredClone(fixture);
+  data.status.running[0].quietMs = 12 * 60_000;
+  data.status.running[1].quietMs = 45 * 60_000;
+  const failed = run(0, { id: 'failed', status: 'failed', error: 'codex.exe exited with code 66' });
+  const lost = run(1, { id: 'lost', status: 'abandoned', finishedAt: null, durationMs: null, updatedAt: iso(AT - 7 * 3600_000) });
+  await openHistory(page, { ...fixture.history, total: 2, recentRuns: [failed, lost] }, data);
+
+  await expect(page.getByTestId('run-row-a1b2')).toContainText('Нет вестей 12 мин');
+  await expect(page.getByTestId('run-row-c3d4')).toContainText('Похоже, прервался');
+  await expect(page.getByTestId('run-row-lost').getByRole('img', { name: 'Прервался' })).toBeVisible();
+  await page.getByTestId('run-row-failed').click();
+  const details = page.getByTestId('run-inspector');
+  await expect(details.getByRole('heading', { name: 'Почему не получилось' })).toBeVisible();
+  await expect(details).toContainText('codex.exe exited with code 66');
+});
+
+test('a period without runs is one message, not empty figures and panels', async ({ page }) => {
+  const data = structuredClone(fixture);
+  data.status.running = [];
+  await openHistory(page, { total: 0, byDay: [], byModel: [], byProject: [], recentRuns: [] }, data);
+  await expect(page.getByText('За 7 дней запусков не было')).toBeVisible();
+  await expect(page.getByTestId('stats-view')).toHaveCount(0);
+  await expect(page.getByTestId('run-inspector')).toHaveCount(0);
+});
+
+test('the period follows the arrow keys and refreshing keeps the keyboard in place', async ({ page }) => {
+  await openHistory(page, fixture.history);
+  await page.getByRole('radio', { name: '7 дней' }).focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('radio', { name: '30 дней' })).toHaveAttribute('aria-checked', 'true');
+  await expect(page.getByRole('radio', { name: '30 дней' })).toBeFocused();
+  const refresh = page.getByRole('button', { name: 'Обновить историю' });
+  await refresh.focus();
+  await page.keyboard.press('Enter');
+  await expect(refresh).toBeFocused();
+});
+
+test('history days are calendar days of this machine and every day of the period is there', () => {
+  const tz = process.env.TZ;
+  process.env.TZ = 'America/New_York';
+  try {
+    expect(formatShortDate('2026-12-13')).toBe('13 дек');
+    const history = normalizeHistory({
+      total: 3,
+      to: '2026-12-13T17:00:00Z',
+      byDay: [{ date: '2026-12-11', total: 3, byExecutor: { 'codex-main': 2, unassigned: 1 } }],
+      resets: { total: 2, events: [
+        { id: 'a4', at: '2026-12-13T09:00:00Z', detail: 'Second (reset)' },
+        { id: 'a4', at: '2026-12-13T09:00:00Z', detail: 'Third (reset)' },
+      ] },
+    }, 7);
+    expect(history.byDay.map((day) => day.date)).toEqual([
+      '2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11', '2026-12-12', '2026-12-13',
+    ]);
+    expect(history.byDay[4].series).toEqual({ 'codex-main': 2 });
+    const resets = history.events.filter((event) => event.type === 'reset');
+    expect(new Set(resets.map((event) => event.id)).size).toBe(2);
+    expect(resets.map((event) => event.detail).sort()).toEqual(['Аккаунт Second', 'Аккаунт Third']);
+  } finally {
+    if (tz === undefined) delete process.env.TZ;
+    else process.env.TZ = tz;
+  }
+});
+
+test('fallback lines written by the runners read as plain reasons', () => {
+  expect(fallbackText('codex-second exhausted')).toBe('Кончился лимит аккаунта');
+  expect(fallbackText('codex-second: model-exhausted')).toBe('Кончился лимит этой модели');
+  expect(fallbackText('model gpt-6.3-astra unavailable; substituted with codex-main')).toBe('Выбранная модель недоступна');
+  expect(fallbackText('Codex is turned off in the settings')).toBe('Codex is turned off in the settings');
+});

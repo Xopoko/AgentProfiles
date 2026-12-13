@@ -47,3 +47,25 @@ export function reasonText(reason) {
 export function isLimitReason(reason) {
   return Boolean(REASONS[reason]?.limit);
 }
+
+// The `Fallback` line of a report is free text written by the runners:
+// "codex-second exhausted", "codex-second: model-exhausted",
+// "model gpt-6.3-astra unavailable; substituted with codex-main" or a bare reason.
+// `executor` is the card the task left, except after a substitution, where it is the card that took it.
+export function parseFallback(raw) {
+  const text = typeof raw === 'string' ? raw.trim() : '';
+  if (!text) return null;
+  if (REASONS[text]) return { reason: text };
+  let match = /^model (\S+) unavailable(?:; substituted with (\S+))?$/i.exec(text);
+  if (match) return { reason: 'model-unavailable', model: match[1], executor: match[2] || null };
+  match = /^(\S+) exhausted$/i.exec(text);
+  if (match) return { reason: 'source-exhausted', executor: match[1] };
+  match = /^(\S+):\s*(\S+)$/.exec(text);
+  if (match && REASONS[match[2]]) return { reason: match[2], executor: match[1] };
+  return { text };
+}
+
+export function fallbackText(raw) {
+  const move = parseFallback(raw);
+  return move ? move.text || reasonText(move.reason) : '';
+}

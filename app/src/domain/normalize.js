@@ -1,6 +1,6 @@
 import { AGENT_META, KNOWN_MODELS, inferModelVendor } from './catalog.js';
 import { shortFolderName } from './format.js';
-import { isLimitReason, reasonText } from './reasons.js';
+import { fallbackText, isLimitReason, reasonText } from './reasons.js';
 
 function isNestedAgentModelMap(obj) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return false;
@@ -170,7 +170,46 @@ function toMs(entry) {
   return null;
 }
 
+// The core counts runs that never got a card under `unassigned`; the chart shows them
+// as the remainder of the day's total instead of a card called "unassigned".
+function daySeries(d) {
+  const { unassigned, ...series } = d?.byExecutor || d?.executors || d?.byAgent || d?.agents || d?.series || {};
+  return series;
+}
 
+const DAY_KEY = /^\d{4}-\d{2}-\d{2}$/;
+const dayKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const parseDay = (key) => {
+  const [y, m, d] = key.split('-').map(Number);
+  return new Date(y, m - 1, d);
+};
+
+// The core lists only days that had runs. The chart needs every day of the period,
+// at least `days` of them up to today (the core's `to`), so a quiet day is a gap and
+// not a neighbour of the next busy one.
+function fillDays(byDay, days, to) {
+  if (!byDay.length || !byDay.every((d) => DAY_KEY.test(d.date))) return byDay;
+  const sorted = [...byDay].sort((a, b) => a.date.localeCompare(b.date));
+  const toMs = Date.parse(to);
+  const today = dayKey(new Date(Number.isFinite(toMs) ? toMs : Date.now()));
+  const last = sorted.at(-1).date > today ? sorted.at(-1).date : today;
+  const start = parseDay(last);
+  start.setDate(start.getDate() - Math.max(0, Math.min(Number(days) || 0, 366) - 1));
+  const first = sorted[0].date < dayKey(start) ? sorted[0].date : dayKey(start);
+  const known = new Map(sorted.map((d) => [d.date, d]));
+  const filled = [];
+  for (const d = parseDay(first); dayKey(d) <= last && filled.length < 400; d.setDate(d.getDate() + 1)) {
+    const key = dayKey(d);
+    filled.push(known.get(key) || { date: key, total: 0, failed: 0, series: {} });
+  }
+  return filled;
+}
+
+// "Second (reset)" from a report's `Usage resets` line names the account that was reset.
+function resetDetail(detail) {
+  const account = String(detail || '').replace(/\s*\([^)]*\)\s*$/, '').trim();
+  return account ? `Аккаунт ${account}` : 'Сброс лимита';
+}
 
 // Fallbacks and limits come from the routing events of each run, with their own time.
 // A limit seen by several runs is shown once, at the moment it was first met.
@@ -196,7 +235,7 @@ function routingEvents(runs) {
     if (run.fallback && at && !list.some((e) => e.kind === 'fallback')) {
       events.push({
         id: `fb-${run.id || r}`, at, type: 'fallback', source: run.source || null, executor: run.executor || null,
-        from: null, to: null, detail: reasonText(run.fallback),
+        from: null, to: null, detail: fallbackText(run.fallback),
       });
     }
   });
@@ -206,6 +245,7 @@ function routingEvents(runs) {
 export function normalizeHistory(raw, days = 7) {
   if (!raw || typeof raw !== 'object') {
     return {
+      loaded: false,
       days,
       total: 0,
       completed: 0,
@@ -238,27 +278,31 @@ export function normalizeHistory(raw, days = 7) {
       .map((d) => ({
         date: d.date || d.day || '',
         total: Number(d.total ?? d.count ?? 0),
-        series: d.byExecutor || d.executors || d.byAgent || d.agents || d.series || {},
+        failed: Number(d.failed ?? 0),
+        series: daySeries(d),
       }));
   } else if (rawDays && typeof rawDays === 'object') {
     byDay = Object.entries(rawDays).map(([date, d]) => ({
       date,
       total: typeof d === 'number' ? d : Number(d?.total ?? d?.count ?? 0),
-      series: typeof d === 'object' ? d.byExecutor || d.executors || d.byAgent || d.agents || d.series || {} : {},
+      failed: Number(d?.failed ?? 0),
+      series: daySeries(d),
     }));
   } else if (runs) {
     const map = new Map();
     for (const r of runs) {
       const date = String(r.startedAt || r.at || r.date || '').slice(0, 10);
       if (!date) continue;
-      if (!map.has(date)) map.set(date, { date, total: 0, series: {} });
+      if (!map.has(date)) map.set(date, { date, total: 0, failed: 0, series: {} });
       const row = map.get(date);
       row.total += 1;
-      const key = r.executor || r.agent || 'other';
-      row.series[key] = (row.series[key] || 0) + 1;
+      if (r.status === 'failed') row.failed += 1;
+      const key = r.executor || r.agent;
+      if (key) row.series[key] = (row.series[key] || 0) + 1;
     }
     byDay = [...map.values()].sort((a, b) => a.date.localeCompare(b.date));
   }
+  byDay = fillDays(byDay, days, raw.to);
 
   // Models table
   let byModel = [];
@@ -406,17 +450,18 @@ export function normalizeHistory(raw, days = 7) {
     }
   } else {
     if (Array.isArray(raw.resets?.events)) {
+      // One report can confirm several resets, and each carries the report's id.
       for (let i = 0; i < raw.resets.events.length; i++) {
         const e = raw.resets.events[i];
         events.push({
-          id: e.id || `rs-${i}`,
+          id: `rs-${e.id || ''}:${i}`,
           at: e.at || null,
           type: 'reset',
           source: null,
           executor: null,
           from: null,
           to: null,
-          detail: e.detail || 'Использован ресет',
+          detail: resetDetail(e.detail),
         });
       }
     } else if (Array.isArray(raw.resets)) {
@@ -463,7 +508,7 @@ export function normalizeHistory(raw, days = 7) {
           executor: null,
           from: null,
           to: null,
-          detail: `${reasonText(reason)} (${count})`,
+          detail: `${fallbackText(reason)} (${count})`,
         });
       }
     }
@@ -487,6 +532,7 @@ export function normalizeHistory(raw, days = 7) {
   events.sort((a, b) => new Date(b.at || 0).getTime() - new Date(a.at || 0).getTime());
 
   return {
+    loaded: true,
     days,
     total,
     completed,
