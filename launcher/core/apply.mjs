@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { createContext, normPathKey, writeFileAtomic } from './paths.mjs';
+import { createContext, isDir, normPathKey, writeFileAtomic } from './paths.mjs';
 
 export const MANAGED_START = '# >>> orchestration (managed) >>>';
 export const MANAGED_END = '# <<< orchestration <<<';
@@ -92,6 +92,8 @@ export function buildCodexManagedBlock(nodePath, mcpPath, eol = '\n') {
     '[mcp_servers.orchestration]',
     `command = ${tomlString(path.resolve(nodePath))}`,
     `args = [${tomlString(path.resolve(mcpPath))}]`,
+    ...(/(?:^|[\\/])electron(?:\.exe)?$/i.test(nodePath) || (process.versions.electron && nodePath === process.execPath)
+      ? ['env = { ELECTRON_RUN_AS_NODE = "1" }'] : []),
     'startup_timeout_sec = 20',
     'tool_timeout_sec = 3600',
     MANAGED_END,
@@ -296,7 +298,7 @@ export async function applyOrchestrators(scheme, envOpts, previous) {
     const prev = base && typeof base === 'object' ? base : undefined;
     const unchanged = !!prev && orchestratorKey(pickOrchestrator(prev, agent), prev) === orchestratorKey(pickOrchestrator(scheme, agent), scheme);
     try {
-      if (!unchanged) await apply({ scheme, previous: prev, ctx, mcpPath, changed });
+      if (!unchanged || agent === 'codex') await apply({ scheme, previous: prev, ctx, mcpPath, changed, unchanged });
       appliedAgents.push(agent);
     } catch (err) {
       failures.push(err);
@@ -345,9 +347,14 @@ async function applyClaude({ scheme, ctx, changed }) {
 }
 
 // Codex orchestrator -> config.toml top-level model/effort + managed MCP block
-async function applyCodex({ scheme, previous, ctx, mcpPath, changed }) {
+async function applyCodex({ scheme, previous, ctx, mcpPath, changed, unchanged }) {
   const codexOrch = pickOrchestrator(scheme, 'codex');
   const prevCodex = previous ? pickOrchestrator(previous, 'codex') : null;
+  const home = codexOrch && codexHomeOf(codexOrch, scheme, ctx);
+  if (unchanged && (!codexOrch || codexOrch.off)) return;
+  if (codexOrch && !codexOrch.off && !unchanged && !(await isDir(home))) {
+    throw new Error(`Нет папки аккаунта Codex: ${home}`);
+  }
   if (prevCodex) {
     const oldHome = codexHomeOf(prevCodex, previous, ctx);
     const moved = !codexOrch || normPathKey(oldHome, ctx.platform) !== normPathKey(codexHomeOf(codexOrch, scheme, ctx), ctx.platform);
@@ -355,30 +362,31 @@ async function applyCodex({ scheme, previous, ctx, mcpPath, changed }) {
     const oldText = moved ? await readConfigText(oldPath) : null;
     if (oldText !== null) {
       const { content, changes } = updateCodexConfigToml(oldText, { enabled: false, nodePath: ctx.nodePath, mcpPath });
-      if (content !== oldText) {
+      if (changes.length) {
         await writeFileAtomic(oldPath, content);
         changed.push({ orchestrator: prevCodex.id || 'codex', path: oldPath, changes });
       }
     }
   }
   if (codexOrch) {
-    const configPath = path.join(codexHomeOf(codexOrch, scheme, ctx), 'config.toml');
+    const configPath = path.join(home, 'config.toml');
     const enabled = !codexOrch.off;
     const existingText = await readConfigText(configPath);
 
+    // Repair an existing bridge after a runtime change without adopting unrelated CLI settings.
+    if (unchanged && !existingText?.includes(MANAGED_START)) return;
     // Do not create a brand-new config.toml when Codex orchestrator is off.
     if (existingText !== null || enabled) {
       const firstEntry = firstRunnableModel(codexOrch);
       const effort = effortOf(firstEntry) ?? (effortOf(firstRunnableModel(prevCodex)) ? null : undefined);
       const { content, changes } = updateCodexConfigToml(existingText ?? '', {
-        model: firstEntry?.model?.trim(),
-        effort,
+        ...(enabled && !unchanged && { model: firstEntry?.model?.trim(), effort }),
         enabled,
         nodePath: ctx.nodePath,
         mcpPath,
       });
 
-      if (content !== (existingText ?? '')) {
+      if (changes.length) {
         await writeFileAtomic(configPath, content);
         changed.push({
           orchestrator: codexOrch.id || 'codex',

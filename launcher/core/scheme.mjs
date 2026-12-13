@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { applyOrchestrators } from './apply.mjs';
 import { accountIdFromCodexAuth } from './seed.mjs';
-import { createContext, readJsonFile, writeFileAtomic } from './paths.mjs';
+import { createContext, isBusy, readJsonFile, retryBusy, writeFileAtomic } from './paths.mjs';
 import { seedScheme } from './seed.mjs';
 
 export const SOURCE_KINDS = new Set(['subscription', 'api', 'local']);
@@ -334,9 +334,9 @@ export function etagOf(text) {
   return crypto.createHash('sha1').update(text, 'utf8').digest('hex');
 }
 
-async function readSchemeText(ctx) {
+async function readIfPresent(filePath) {
   try {
-    return await fs.readFile(ctx.schemePath, 'utf8');
+    return await fs.readFile(filePath, 'utf8');
   } catch (err) {
     if (err?.code === 'ENOENT') return null;
     throw err;
@@ -345,7 +345,7 @@ async function readSchemeText(ctx) {
 
 /**
  * Parse scheme.json text. `readOnlyReason` marks a file an ordinary save must not replace:
- * not a JSON object, or written by a newer version.
+ * not a JSON object, or using an unsupported version.
  * @param {string} text
  */
 function parseSchemeText(text) {
@@ -353,13 +353,18 @@ function parseSchemeText(text) {
   try {
     parsed = JSON.parse(text.replace(/^\uFEFF/, ''));
   } catch (err) {
-    return { readOnlyReason: 'unreadable', problems: [`Файл схемы не читается как JSON: ${err.message}.`] };
+    const line = Number(/line (\d+)/.exec(err.message)?.[1]);
+    const problem = { message: 'Ошибка JSON в файле настроек.', ...(line && { line }) };
+    return { readOnlyReason: 'unreadable', problems: [problem] };
   }
   if (!isPlainObject(parsed)) {
-    return { readOnlyReason: 'unreadable', problems: validateScheme(parsed) };
+    return { readOnlyReason: 'unreadable', problems: [{ message: 'В файле настроек нужен объект JSON.' }] };
   }
   if (typeof parsed.version === 'number' && parsed.version > 2) {
     return { parsed, readOnlyReason: 'newer-version', problems: [`Схема версии ${parsed.version} создана более новой версией приложения.`] };
+  }
+  if (parsed.version !== 2) {
+    return { parsed, readOnlyReason: 'unknown-version', problems: validateScheme(parsed) };
   }
   return { parsed, problems: validateScheme(parsed) };
 }
@@ -402,9 +407,6 @@ async function schemeFromText(text, ctx) {
   if (readOnlyReason) {
     return { scheme: await seedScheme(ctx), source: 'seed', problems, etag, readOnlyReason };
   }
-  if (parsed.version !== 2) {
-    return { scheme: await seedScheme(ctx), source: 'seed', problems, etag };
-  }
   return { scheme: dropBrokenEntries(parsed, problems), source: 'file', problems, etag };
 }
 
@@ -414,11 +416,11 @@ async function schemeFromText(text, ctx) {
  * also falls back to the seed, with `readOnlyReason` so the window does not save over it.
  *
  * @param {import('./paths.mjs').CoreContextOptions} [envOpts]
- * @returns {Promise<{ scheme: object, source: 'file' | 'seed', problems: string[], etag: string, readOnlyReason?: 'unreadable' | 'newer-version' }>}
+ * @returns {Promise<{ scheme: object, source: 'file' | 'seed', problems: (string | { message: string, line?: number })[], etag: string, readOnlyReason?: 'unreadable' | 'newer-version' | 'unknown-version' }>}
  */
 export async function loadScheme(envOpts) {
   const ctx = createContext(envOpts);
-  const text = await readSchemeText(ctx);
+  const text = await readIfPresent(ctx.schemePath);
   if (text === null) {
     return {
       scheme: await seedScheme(ctx),
@@ -438,6 +440,22 @@ async function conflictResult(ctx) {
     error: 'Файл схемы изменился снаружи. Загружена актуальная версия.',
     ...(await loadScheme(ctx)),
   };
+}
+
+async function backupScheme(ctx) {
+  const d = new Date(ctx.now());
+  const pad = (n) => String(n).padStart(2, '0');
+  const stamp = `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}`;
+  for (let i = 0; ; i++) {
+    const name = `scheme.broken-${stamp}${i ? '-' + i : ''}.json`;
+    const backup = path.join(path.dirname(ctx.schemePath), name);
+    try {
+      await fs.copyFile(ctx.schemePath, backup, fs.constants.COPYFILE_EXCL);
+      return backup;
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+    }
+  }
 }
 
 const APPLY_AGENTS = ['claude-code', 'codex'];
@@ -494,7 +512,7 @@ export async function saveScheme(scheme, etag, envOpts, opts = {}) {
   }
 
   return withLock(ctx.schemeLockPath, ctx, async () => {
-    const currentText = await readSchemeText(ctx);
+    const currentText = await readIfPresent(ctx.schemePath);
     if (etag !== etagOf(currentText)) return conflictResult(ctx);
 
     const disk = currentText === null ? null : parseSchemeText(currentText);
@@ -503,7 +521,9 @@ export async function saveScheme(scheme, etag, envOpts, opts = {}) {
         status: 423,
         error: disk.readOnlyReason === 'newer-version'
           ? 'Схема создана более новой версией приложения. Обычное сохранение её не заменит.'
-          : 'Файл схемы повреждён. Обычное сохранение его не заменит.',
+          : disk.readOnlyReason === 'unknown-version'
+            ? 'Неизвестная версия настроек. Сохранение отключено.'
+            : 'Файл схемы повреждён. Обычное сохранение его не заменит.',
         readOnlyReason: disk.readOnlyReason,
       };
     }
@@ -522,10 +542,11 @@ export async function saveScheme(scheme, etag, envOpts, opts = {}) {
     const baselines = await appliedBaselines(ctx, currentText);
     const merged = { ...preservedUnknowns, ...scheme };
     const serialized = JSON.stringify(merged, null, 2) + '\n';
+    const backup = opts?.force === true && currentText !== null ? await backupScheme(ctx) : null;
     try {
       await writeFileAtomic(ctx.schemePath, serialized, {
         beforeRename: async () => {
-          if (etagOf(await readSchemeText(ctx)) !== etag) throw SCHEME_CHANGED;
+          if (etagOf(await readIfPresent(ctx.schemePath)) !== etag) throw SCHEME_CHANGED;
         },
       });
     } catch (err) {
@@ -535,6 +556,7 @@ export async function saveScheme(scheme, etag, envOpts, opts = {}) {
 
     const saved = JSON.parse(serialized);
     const result = { status: 200, scheme: saved, etag: etagOf(serialized), problems: [], source: 'file' };
+    if (backup) result.backup = backup;
     try {
       result.applied = await applyOrchestrators(saved, ctx, { byAgent: baselines });
       await fs.rm(ctx.applyPendingPath, { force: true });
@@ -564,36 +586,64 @@ const LOCK_STALE_MS = 10_000;
 async function withLock(lockPath, ctx, fn) {
   await fs.mkdir(path.dirname(lockPath), { recursive: true });
 
-  let lockHandle = null;
+  const token = `${process.pid}\n${ctx.now()}\n${crypto.randomUUID()}\n`;
   const deadline = Date.now() + 12_000;
-
-  while (!lockHandle) {
+  let handle;
+  while (!handle) {
     try {
-      lockHandle = await fs.open(lockPath, 'wx');
-      await lockHandle.writeFile(`${process.pid}\n${ctx.now()}\n`, 'utf8');
+      handle = await fs.open(lockPath, 'wx');
     } catch (err) {
-      if (err?.code !== 'EEXIST') throw err;
+      if (err.code !== 'EEXIST' && !isBusy(err)) throw err;
+      if (Date.now() >= deadline) throw new Error(`Timed out waiting for lock ${lockPath}`);
       try {
         const st = await fs.stat(lockPath);
         if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
-          await fs.unlink(lockPath).catch(() => {});
-          continue;
+          // All contenders for this generation use the same claim before rechecking it.
+          const claim = `${lockPath}.${st.ino}.${st.mtimeMs}.claim`;
+          try {
+            await fs.mkdir(claim);
+          } catch (err) {
+            // Recover an empty claim left by a crash before the rename.
+            if (err.code === 'EEXIST' && Date.now() - (await fs.stat(claim)).mtimeMs > LOCK_STALE_MS) {
+              await fs.rmdir(claim);
+            }
+            throw err;
+          }
+          try {
+            const current = await fs.stat(lockPath);
+            if (current.ino === st.ino && current.mtimeMs === st.mtimeMs) {
+              await fs.rename(lockPath, path.join(claim, 'stale'));
+              await retryBusy(() => fs.unlink(path.join(claim, 'stale')));
+            }
+          } finally {
+            await fs.rmdir(claim);
+          }
         }
-      } catch (statErr) {
-        if (statErr?.code === 'ENOENT') continue;
+      } catch (err) {
+        if (!['ENOENT', 'EEXIST'].includes(err.code) && !isBusy(err)) throw err;
       }
-      if (Date.now() > deadline) {
-        throw new Error(`Timed out waiting for lock ${lockPath}`);
-      }
-      await new Promise((r) => setTimeout(r, 40));
+      await new Promise((resolve) => setTimeout(resolve, 40));
     }
   }
 
+  let heartbeat;
   try {
+    await handle.writeFile(token);
+    heartbeat = setInterval(() => {
+      const now = new Date();
+      handle.utimes(now, now).catch(() => {});
+    }, LOCK_STALE_MS / 4);
     return await fn();
   } finally {
-    await lockHandle.close().catch(() => {});
-    await fs.unlink(lockPath).catch(() => {});
+    clearInterval(heartbeat);
+    await handle.close();
+    await retryBusy(async () => {
+      try {
+        if (await fs.readFile(lockPath, 'utf8') === token) await fs.unlink(lockPath);
+      } catch (err) {
+        if (err.code !== 'ENOENT') throw err;
+      }
+    });
   }
 }
 
@@ -620,13 +670,23 @@ export async function readUsage(envOpts) {
 export async function updateUsage(updater, envOpts) {
   const ctx = createContext(envOpts);
   return withLock(ctx.usageLockPath, ctx, async () => {
-    const current = await readUsage(ctx);
+    const text = await readIfPresent(ctx.usagePath);
+    const data = text === null ? {} : JSON.parse(text.replace(/^\uFEFF/, ''));
+    const current = { sources: {}, models: {}, ...data };
+    if (!isPlainObject(data) || !isPlainObject(current.sources) || !isPlainObject(current.models)) {
+      throw new Error('Неверный формат usage.json.');
+    }
+    const before = JSON.stringify(current);
     const next = (await updater(current)) ?? current;
-    const output = {
-      sources: isPlainObject(next?.sources) ? next.sources : {},
-      models: isPlainObject(next?.models) ? next.models : {},
-    };
-    await writeFileAtomic(ctx.usagePath, JSON.stringify(output, null, 2) + '\n');
+    const output = { ...current, ...next };
+    if (!isPlainObject(output.sources) || !isPlainObject(output.models)) throw new Error('Неверные отметки лимитов.');
+    if (JSON.stringify(output) !== before) {
+      await writeFileAtomic(ctx.usagePath, JSON.stringify(output, null, 2) + '\n', {
+        beforeRename: async () => {
+          if (await readIfPresent(ctx.usagePath) !== text) throw new Error('Файл usage.json изменился во время записи.');
+        },
+      });
+    }
     return output;
   });
 }
@@ -642,8 +702,9 @@ export async function updateUsage(updater, envOpts) {
 export async function clearExhaustion(sourceId, untilMs, envOpts) {
   await updateUsage((usage) => {
     const entry = usage.sources[sourceId];
+    if (typeof entry === 'number' && entry === untilMs) delete usage.sources[sourceId];
     if (!isPlainObject(entry) || entry.exhaustedUntil !== untilMs) return usage;
-    const { exhaustedUntil: _dropped, ...rest } = entry;
+    const { exhaustedUntil: _dropped, estimated: _estimated, ...rest } = entry;
     if (Object.keys(rest).length) usage.sources[sourceId] = rest;
     else delete usage.sources[sourceId];
     return usage;

@@ -48,6 +48,17 @@ async function machine() {
 }
 
 describe('agent updates', () => {
+  it('reports failed probes and unparseable versions', async (t) => {
+    const { dir, opts } = await machine();
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const run = opts.runCommand;
+    opts.runCommand = (cmd, args) => cmd === 'where.exe' ? run(cmd, args)
+      : { stdout: 'unknown', stderr: 'offline', exitCode: cmd === 'npm.cmd' ? 1 : 0 };
+    const updates = await checkUpdates(opts);
+    assert.equal(updates.codex.error, 'offline');
+    assert.match(updates.copilot.error, /версию/);
+  });
+
   it('compares versions by number', () => {
     assert.equal(isNewer('0.177.3', 'codex-cli 0.174.0'), true);
     assert.equal(isNewer('1.0.9', '1.0.10'), false);

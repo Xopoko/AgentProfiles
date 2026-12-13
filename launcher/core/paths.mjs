@@ -173,6 +173,19 @@ export async function isFile(filePath) {
   }
 }
 
+export const isBusy = (err) => ['EPERM', 'EACCES', 'EBUSY'].includes(err?.code);
+
+export async function retryBusy(operation) {
+  for (let delay = 20; ; delay *= 2) {
+    try {
+      return await operation();
+    } catch (err) {
+      if (!isBusy(err) || delay > 500) throw err;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+    }
+  }
+}
+
 /**
  * Atomically write UTF-8 text to filePath via a temporary sibling file and rename.
  * `beforeRename` runs right before the rename; when it throws, the target is left as it was.
@@ -189,8 +202,10 @@ export async function writeFileAtomic(filePath, content, opts = {}) {
   );
   try {
     await fs.writeFile(tmp, content, 'utf8');
-    await opts.beforeRename?.();
-    await fs.rename(tmp, filePath);
+    await retryBusy(async () => {
+      await opts.beforeRename?.();
+      await fs.rename(tmp, filePath);
+    });
   } catch (err) {
     await fs.unlink(tmp).catch(() => {});
     throw err;

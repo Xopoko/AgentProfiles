@@ -141,6 +141,45 @@ describe('scheme load, validate, save, and usage locking', () => {
     }
   });
 
+  it('refuses damaged marks and preserves metadata, estimates and unchanged files', async (t) => {
+    const tmp = await makeTempHome();
+    t.after(tmp.cleanup);
+    const file = path.join(tmp.home, '.orchestration', 'usage.json');
+    await fs.mkdir(path.dirname(file));
+    for (const bad of ['{"sources":', '{"models":[]}', 'null']) {
+      await fs.writeFile(file, bad);
+      await assert.rejects(updateUsage(() => {}, tmp));
+      assert.equal(await fs.readFile(file, 'utf8'), bad);
+    }
+    const original = { extra: 1, sources: { a: { exhaustedUntil: 10, estimated: true, lastResetAttempt: 2 } } };
+    await fs.writeFile(file, JSON.stringify(original));
+    await updateUsage(() => {}, tmp);
+    assert.equal(await fs.readFile(file, 'utf8'), JSON.stringify(original));
+    await Promise.all(['x', 'y'].map((key) => updateUsage((usage) => { usage.models[key] = 4; }, tmp)));
+    assert.deepEqual(JSON.parse(await fs.readFile(file)), { ...original, models: { x: 4, y: 4 } });
+    await updateUsage(async () => { await fs.writeFile(file + '.lock', 'replacement'); }, tmp);
+    assert.equal(await fs.readFile(file + '.lock', 'utf8'), 'replacement');
+  });
+
+  it('retries a busy rename but refuses to overwrite an external edit', async (t) => {
+    const tmp = await makeTempHome();
+    t.after(tmp.cleanup);
+    const file = path.join(tmp.home, '.orchestration', 'usage.json');
+    const rename = fs.rename;
+    let attempts = 0;
+    t.mock.method(fs, 'rename', async (...args) => {
+      if (++attempts === 1) throw Object.assign(new Error('busy'), { code: 'EPERM' });
+      return rename(...args);
+    });
+    await updateUsage((usage) => { usage.models.x = 1; }, tmp);
+    assert.equal(attempts, 2);
+    await assert.rejects(updateUsage(async (usage) => {
+      usage.models.x = 2;
+      await fs.writeFile(file, '{"models":{"y":3}}');
+    }, tmp), /изменился/);
+    assert.deepEqual((await readUsage(tmp)).models, { y: 3 });
+  });
+
   it('updates usage.json under lock and recovers from a stale lock older than 10s', async () => {
     const tmp = await makeTempHome();
     try {
@@ -175,7 +214,7 @@ describe('scheme load, validate, save, and usage locking', () => {
       const badJson = await loadScheme(tmp);
       assert.equal(badJson.source, 'seed');
       assert.notEqual(badJson.etag, 'none');
-      assert.ok(badJson.problems.some((p) => /JSON/i.test(p)));
+      assert.ok(badJson.problems.some((p) => /JSON/i.test(p.message)));
 
       await fs.writeFile(path.join(orchDir, 'scheme.json'), '{"version":1}', 'utf8');
       const wrongVer = await loadScheme(tmp);
@@ -247,7 +286,7 @@ describe('saving never loses someone else\'s change', () => {
     try {
       const schemeFile = path.join(tmp.home, '.orchestration', 'scheme.json');
       await fs.mkdir(path.dirname(schemeFile), { recursive: true });
-      for (const [text, reason] of [['{not-json', 'unreadable'], ['{"version":3,"levels":[1]}', 'newer-version']]) {
+      for (const [text, reason] of [['{not-json', 'unreadable'], ['{}', 'unknown-version'], ['{"version":"2"}', 'unknown-version'], ['{"version":3,"levels":[1]}', 'newer-version']]) {
         await fs.writeFile(schemeFile, text, 'utf8');
         const loaded = await loadScheme(tmp);
         assert.equal(loaded.readOnlyReason, reason);
@@ -258,6 +297,8 @@ describe('saving never loses someone else\'s change', () => {
       const loaded = await loadScheme(tmp);
       const forced = await saveScheme(loaded.scheme, loaded.etag, tmp, { force: true });
       assert.equal(forced.status, 200);
+      assert.match(path.basename(forced.backup), /^scheme\.broken-\d{8}-\d{4}\.json$/);
+      assert.equal(await fs.readFile(forced.backup, 'utf8'), '{"version":3,"levels":[1]}');
       assert.equal((await loadScheme(tmp)).readOnlyReason, undefined);
     } finally {
       await tmp.cleanup();

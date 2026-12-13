@@ -257,6 +257,7 @@ describe('applyOrchestrators follows the agent of each entry', () => {
         codex('b'),
       ],
     };
+    await fs.mkdir(path.join(dir, 'a'));
     await applyOrchestrators(scheme, ctxFor(dir));
     const toml = await fs.readFile(path.join(dir, 'a', 'config.toml'), 'utf8');
     assert.ok(!toml.includes('claude-fable-5-2'));
@@ -264,11 +265,32 @@ describe('applyOrchestrators follows the agent of each entry', () => {
     await assert.rejects(fs.stat(path.join(dir, '.claude', 'settings.json')));
   });
 
+  it('repairs Electron startup, preserves local choices and refuses a missing destination', async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-bridge-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const ctx = { ...ctxFor(dir), nodePath: path.join(dir, 'electron.exe') };
+    const scheme = { sources: sources(dir), orchestrators: [codex('a')] };
+    const file = path.join(dir, 'a', 'config.toml');
+    await fs.mkdir(path.dirname(file));
+    await applyOrchestrators(scheme, ctxFor(dir));
+    const local = 'model = "local-choice"\nmodel_reasoning_effort = "low"\n';
+    await fs.writeFile(file, local + '\n' + (await fs.readFile(file, 'utf8')).split('\n').slice(3).join('\n'));
+    await applyOrchestrators(scheme, ctx, scheme);
+    const repaired = await fs.readFile(file, 'utf8');
+    assert.match(repaired, /ELECTRON_RUN_AS_NODE = "1"/);
+    await assert.rejects(applyOrchestrators({ ...scheme, orchestrators: [codex('b')] }, ctx, scheme), /Нет папки/);
+    await assert.rejects(fs.stat(path.join(dir, 'b')), { code: 'ENOENT' });
+    assert.equal(await fs.readFile(file, 'utf8'), repaired);
+    await applyOrchestrators({ ...scheme, orchestrators: [codex('a', { off: true })] }, ctx, scheme);
+    assert.equal(await fs.readFile(file, 'utf8'), local);
+  });
+
   it('removes the bridge from the old home when Codex moves, and a cleared effort from config.toml', async (t) => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-apply-move-'));
     t.after(() => fs.rm(dir, { recursive: true, force: true }));
     const ctx = ctxFor(dir);
     const first = { version: 2, sources: sources(dir), orchestrators: [codex('a')] };
+    await fs.mkdir(path.join(dir, 'a'));
     await applyOrchestrators(first, ctx);
     assert.match(await fs.readFile(path.join(dir, 'a', 'config.toml'), 'utf8'), /model_reasoning_effort = "high"/);
 

@@ -63,7 +63,12 @@ async function npmInstall(ctx, agentId, bin) {
 
 async function firstLine(ctx, cmd, args) {
   const res = await ctx.runCommand(cmd, args, { env: probeEnv(ctx), timeoutMs: CHECK_TIMEOUT_MS });
-  return { ok: res.exitCode === 0, text: `${res.stdout}\n${res.stderr}`.trim() };
+  if (res.exitCode !== 0) {
+    throw new Error((res.stderr || res.stdout || '').trim().slice(0, 400) || `Код выхода ${res.exitCode}.`);
+  }
+  const text = `${res.stdout}\n${res.stderr}`.trim();
+  if (!versionNumber(text)) throw new Error('Не удалось узнать версию программы.');
+  return text;
 }
 
 async function checkAgent(ctx, agentId) {
@@ -73,21 +78,22 @@ async function checkAgent(ctx, agentId) {
   const npm = await npmInstall(ctx, agentId, bin);
   if (npm) {
     const res = await firstLine(ctx, npmCommand(ctx), ['view', npm.pkg, 'version']);
-    const latest = res.ok ? versionNumber(res.text) : null;
+    const latest = versionNumber(res);
+    if (!versionNumber(npm.current)) throw new Error('Не удалось узнать установленную версию.');
     return { installed: true, via: 'npm', current: npm.current, latest, available: isNewer(latest, npm.current) };
   }
 
   if (agentId === 'copilot') {
     const res = await firstLine(ctx, bin, ['version']);
-    const current = versionNumber(res.text);
-    const latest = versionNumber(/Update available:\s*(\S+)/i.exec(res.text)?.[1]) ?? current;
+    const current = versionNumber(res);
+    const latest = versionNumber(/Update available:\s*(\S+)/i.exec(res)?.[1]) ?? current;
     return { installed: true, via: 'self', current, latest, available: isNewer(latest, current) };
   }
 
   if (agentId === 'antigravity') {
     // Antigravity updates itself in the background and records the outcome here.
     const res = await firstLine(ctx, bin, ['--version']);
-    const current = versionNumber(res.text);
+    const current = versionNumber(res);
     const last = await readJsonFile(path.join(ctx.home, '.gemini', 'antigravity-cli', 'updater', 'update_status.json'));
     const failed = last?.success === false;
     return {
@@ -96,12 +102,13 @@ async function checkAgent(ctx, agentId) {
       current,
       latest: failed ? null : current,
       available: failed,
+      ...(failed && { error: last.message || 'Не удалось обновить программу.' }),
       ...(failed && typeof last.message === 'string' ? { note: last.message } : {}),
     };
   }
 
   const res = await firstLine(ctx, bin, ['--version']);
-  return { installed: true, via: 'self', current: versionNumber(res.text), latest: null, available: false };
+  return { installed: true, via: 'self', current: versionNumber(res), latest: null, available: false, note: 'Обновляется самостоятельно.' };
 }
 
 /**

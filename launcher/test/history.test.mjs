@@ -33,6 +33,33 @@ const events = [
 ];
 
 describe('history aggregation over sample reports', () => {
+  it('pages runs, refreshes changed reports and ages cached running entries', async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-page-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const reports = path.join(dir, '.orchestration', 'reports');
+    await fs.mkdir(reports, { recursive: true });
+    const base = Date.now();
+    let now = base + 6 * 3600_000;
+    const ctx = { home: dir, env: { USERPROFILE: dir }, now: () => now };
+    const file = path.join(reports, 'a.md');
+    await fs.writeFile(file, '- Status: running\n- Updated: ' + new Date(base).toISOString());
+    await fs.writeFile(path.join(reports, 'b.md'), [
+      '- Status: failed', '- Started: ' + new Date(base + 1000).toISOString(),
+      '## Task', 'x'.repeat(9000), '## Answer', 'a'.repeat(700),
+    ].join('\n'));
+    const first = await history({ limit: 1 }, ctx);
+    assert.deepEqual([first.total, first.runsOffset, first.runsLimit], [2, 0, 1]);
+    assert.equal(first.recentRuns[0].summary, 'a'.repeat(600));
+    assert.equal(first.recentRuns[0].error, 'a'.repeat(400));
+    assert.equal(first.byStatus.running, 1);
+    now++;
+    const second = await history({ limit: 1, offset: 1 }, ctx);
+    assert.equal(second.recentRuns[0].status, 'abandoned');
+    assert.equal(second.byStatus.abandoned, 1);
+    await fs.writeFile(file, '- Status: completed\n## Report\nDone');
+    assert.equal((await history({}, ctx)).recentRuns.find((r) => r.id === 'a').summary, 'Done');
+  });
+
   it('aggregates counts per day, executor, agent, model, statuses, durations, fallbacks, and resets', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-hist-'));
     const now = Date.parse('2026-12-11T12:00:00.000Z');
