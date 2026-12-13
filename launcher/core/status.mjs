@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { parseReportHeader, reportRun, REPORT_HEADER_BYTES } from './history.mjs';
-import { binaryLookup, claudeLimitKey, missingAgentIds } from './route.mjs';
+import { binaryLookup, claudeLimitKey, missingAgentIds, SUPPORTED_AGENTS } from './route.mjs';
 import { resolveAgentBinary } from './catalog.mjs';
 import {
   HIDDEN_ENV,
@@ -759,7 +759,7 @@ export async function status(envOpts = {}) {
     readExhaustionMap(ctx, schemeSources, now),
     findRunningAgents(ctx, now),
     leadServices(ctx, scheme),
-    missingAgentIds(scheme, ctx, envOpts, lookup),
+    missingAgentIds(scheme, ctx, envOpts, lookup, SUPPORTED_AGENTS),
   ]);
 
   // Resolve binaries needed for probes once
@@ -861,7 +861,7 @@ export async function status(envOpts = {}) {
             ...(typeof d.loaded === 'boolean' ? { loaded: d.loaded } : {}),
           };
         });
-        return [src.id, result];
+        return [src.id, { ...result, exhaustedUntil: exh.exhaustedUntil }];
       }
 
       if (src.vendor === 'ollama') {
@@ -876,7 +876,7 @@ export async function status(envOpts = {}) {
             models: resp.data.models.map((m) => m.name).filter(Boolean),
           };
         });
-        return [src.id, result];
+        return [src.id, { ...result, exhaustedUntil: exh.exhaustedUntil }];
       }
 
       return [src.id, { ok: false, error: 'нет данных' }];

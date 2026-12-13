@@ -370,6 +370,30 @@ describe('status probes, mapping, and running agents', () => {
     assert.equal(disabled.services.codexBridge.configured, false);
   });
 
+  it('reports active local limits and drops expired estimates for reachable servers', async (t) => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-local-'));
+    t.after(() => fs.rm(home, { recursive: true, force: true }));
+    const until = Date.now() + 1_800_000;
+    const vendors = ['strata', 'ollama'];
+    const marks = Object.fromEntries(vendors.map((id) => [id, { exhaustedUntil: until, estimated: true }]));
+    await fs.writeFile(path.join(home, 'usage.json'), JSON.stringify({ sources: marks }));
+    const probe = (now) => status({
+      home, env: { ORCHESTRATION_HOME: home }, userEnv: {}, now: () => now,
+      scheme: { sources: vendors.map((vendor) => ({ id: vendor, kind: 'local', vendor })) },
+      resolveAgentBinary: () => null,
+      fetch: async () => ({ ok: true, json: async () => ({ loaded: true, models: [] }) }),
+    });
+    const active = await probe(until - 1_800_000);
+    const expired = await probe(until + 1);
+    for (const id of vendors) {
+      assert.equal(active.sources[id].ok, true);
+      assert.equal(active.sources[id].exhaustedUntil, new Date(until).toISOString());
+      assert.equal(active.sources[id].exhaustedEstimated, true);
+      assert.equal(expired.sources[id].exhaustedUntil, null);
+      assert.equal(expired.sources[id].exhaustedEstimated, undefined);
+    }
+  });
+
   it('distinguishes gh quota errors from a missing Copilot CLI', async (t) => {
     const home = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-copilot-'));
     t.after(() => fs.rm(home, { recursive: true, force: true }));
@@ -382,7 +406,7 @@ describe('status probes, mapping, and running agents', () => {
           subagents: { levels: [{ executors: [{ agent: 'copilot', source: 'github' }] }] },
         },
       });
-      assert.deepEqual(missingAgents, []);
+      assert.equal(missingAgents.includes('copilot'), false);
       assert.equal(sources.github.ok, false);
       return sources.github;
     };

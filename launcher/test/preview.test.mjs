@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { previewRoutes } from '../core/index.mjs';
+import { previewRoutes, status } from '../core/index.mjs';
 
 const NOW = 5_000_000;
 const codexModels = [{ id: 'gpt-6.2-sol', efforts: ['low', 'medium', 'high', 'xhigh'] }];
@@ -48,6 +48,21 @@ async function withHome(run) {
 }
 
 describe('route preview', () => {
+  it('uses the saved status to reject a newly enabled card with a missing CLI', async () => {
+    await withHome(async (opts) => {
+      const draft = scheme();
+      draft.sources = draft.sources.filter((s) => s.id === 'anthropic');
+      draft.subagents.levels = [draft.subagents.levels[2]];
+      const card = draft.subagents.levels[0].executors[0];
+      card.off = true;
+      const saved = await status({ ...opts, scheme: draft, resolveAgentBinary: () => null, fetch: async () => ({ ok: false }) });
+      card.off = false;
+      const { writers } = await previewRoutes(draft, { ...opts, status: saved });
+      assert.equal(writers.ok, false);
+      assert.equal(writers.skipped[0].reason, 'agent-missing');
+    });
+  });
+
   it('names the card each kind of task goes to and why the cards above are passed over', async () => {
     await withHome(async (opts) => {
       const until = NOW + 3_600_000;

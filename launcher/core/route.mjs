@@ -1290,11 +1290,11 @@ export function binaryLookup(ctx, opts) {
   };
 }
 
-export async function missingAgentIds(scheme, ctx, opts, lookup = binaryLookup(ctx, opts)) {
+export async function missingAgentIds(scheme, ctx, opts, lookup = binaryLookup(ctx, opts), candidates) {
   if (opts.missingAgents) return new Set(opts.missingAgents);
   const missing = new Set();
   if (!opts.resolveAgentBinary && opts.customRunner) return missing;
-  const agents = new Set(scheme.subagents?.levels?.flatMap((level) =>
+  const agents = candidates ?? new Set(scheme.subagents?.levels?.flatMap((level) =>
     (level?.executors ?? []).filter((e) => e && !e.off && SUPPORTED_AGENTS.has(e.agent)).map((e) => e.agent)));
   await Promise.all([...agents].map(async (agent) => {
     if (!await lookup(agent)) missing.add(agent);
