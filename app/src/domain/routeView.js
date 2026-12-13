@@ -258,7 +258,7 @@ const NOTES = {
  */
 export function routeSummary(cards, roles, {
   preview, previousPreview, enabled = true, leads = [], mode = 'priority', catalog, statusPending = false, statusError = '',
-  statusStale = null, services, resetOf = () => '',
+  statusStale = null, services, readOnlyAccess = false, resetOf = () => '',
 } = {}) {
   const stale = statusStale && Number.isFinite(Number(statusStale.at))
     ? `Данные на ${formatTimeHM(Number(statusStale.at))}: обновить не удалось.`
@@ -276,16 +276,17 @@ export function routeSummary(cards, roles, {
   const byId = new Map(cards.map((card) => [card.executor.id, card]));
   const pending = preview === null;
   if (pending) {
-    const plans = previousPreview && !previewError(previousPreview)
-      ? [previousPreview.writers, previousPreview.readOnly].filter((plan) => plan.ok)
-      : [];
-    const stillReady = (plan) => {
+    const stillReady = (plan, readOnly) => {
+      if (!plan.ok) return true;
       const card = byId.get(plan.executor);
-      return card?.state?.kind === 'ready' && !localProblem(card)
+      return card?.state?.kind === 'ready' && !localProblem(card, { readOnlyAccess })
+        && card.executor.tasks !== (readOnly ? 'writers' : 'read-only')
         && (!plan.source || plan.source === card.executor.source)
         && (!plan.model || plan.model === card.executor.model);
     };
-    if (!plans.length || !plans.every(stillReady)) {
+    if (!previousPreview || previewError(previousPreview)
+      || (!previousPreview.writers.ok && !previousPreview.readOnly.ok)
+      || !stillReady(previousPreview.writers, readOnlyAccess) || !stillReady(previousPreview.readOnly, true)) {
       return say('default', 'Проверяю, кто возьмёт задачу…', { pending: true });
     }
   }

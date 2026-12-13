@@ -389,7 +389,7 @@ export function SubagentsView({
   const leads = leadSummary(scheme, catalog);
   const summary = routeSummary(cards, roles, {
     preview: routePreview, previousPreview, enabled, leads, mode, catalog, statusPending, statusError, statusStale,
-    services: status.services, resetOf,
+    services: status.services, resetOf, readOnlyAccess,
   });
   const running = (runs || []).filter((run) => run.status === 'running');
   const selectedCard = selected?.type === 'executor' ? selected.id : null;
