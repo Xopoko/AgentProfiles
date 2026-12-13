@@ -370,6 +370,37 @@ describe('status probes, mapping, and running agents', () => {
     assert.equal(disabled.services.codexBridge.configured, false);
   });
 
+  it('distinguishes gh quota errors from a missing Copilot CLI', async (t) => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-copilot-'));
+    t.after(() => fs.rm(home, { recursive: true, force: true }));
+    const probe = async (runCommand) => {
+      const { sources, missingAgents } = await status({
+        home, env: {}, userEnv: {}, runCommand, fetch: async () => ({ ok: false }),
+        resolveAgentBinary: (_, agent) => agent === 'copilot' ? 'copilot.exe' : null,
+        scheme: {
+          sources: [{ id: 'github', kind: 'subscription', vendor: 'github' }],
+          subagents: { levels: [{ executors: [{ agent: 'copilot', source: 'github' }] }] },
+        },
+      });
+      assert.deepEqual(missingAgents, []);
+      assert.equal(sources.github.ok, false);
+      return sources.github;
+    };
+
+    for (const err of [new Error('spawn gh ENOENT'), Object.assign(new Error('missing'), { code: 'ENOENT' })]) {
+      const missing = await probe(async () => { throw err; });
+      assert.equal(missing.problem, 'usage-not-reported');
+      assert.match(missing.error, /gh.*не установлен/);
+    }
+    const failed = (stderr) => probe(async () => ({ exitCode: 1, stderr, stdout: '' }));
+    const loggedOut = await failed('HTTP 401');
+    assert.equal(loggedOut.problem, 'usage-not-reported');
+    assert.match(loggedOut.error, /gh auth login/);
+    const unavailable = await failed('HTTP 500');
+    assert.equal(unavailable.problem, undefined);
+    assert.equal(unavailable.error, 'HTTP 500');
+  });
+
   it('reads claude-usage.json and usage.json overrides, and isolates failed probes', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-status-claude-'));
     const now = Date.parse('2026-12-11T12:00:00.000Z');
@@ -420,6 +451,7 @@ describe('status probes, mapping, and running agents', () => {
       assert.equal(st.sources.google.ok, false);
       assert.equal(st.sources.google.exhaustedUntil, new Date(now + 900_000).toISOString());
       assert.equal(st.sources.strata.ok, false);
+      assert.equal(st.sources.strata.problem, undefined);
       assert.equal(st.services.gateway.up, false);
       assert.equal(st.services.strata.up, false);
     } finally {

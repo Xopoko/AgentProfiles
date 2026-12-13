@@ -486,6 +486,16 @@ async function probeGoogleQuota(ctx, agyBin) {
   });
 }
 
+function copilotQuotaError(error, code) {
+  if (code === 'ENOENT' || /spawn gh(?:\.exe)? ENOENT/i.test(error)) {
+    return { ok: false, problem: 'usage-not-reported', error: 'Остаток Copilot читается через GitHub CLI (gh), а он не установлен' };
+  }
+  if (/gh auth login|\b401\b|not logged in|authentication|unauthorized/i.test(error)) {
+    return { ok: false, problem: 'usage-not-reported', error: 'Остаток Copilot читается через GitHub CLI (gh): войдите командой gh auth login' };
+  }
+  return { ok: false, error };
+}
+
 async function probeCopilotQuota(ctx) {
   return quotaProbe(ctx, 'github:copilot', async () => {
     try {
@@ -495,11 +505,11 @@ async function probeCopilotQuota(ctx) {
       });
       if (res.exitCode === null) return { ok: false, problem: 'timeout', error: 'Не ответил вовремя' };
       if (res.exitCode !== 0) {
-        return { ok: false, error: res.stderr.trim() || `gh api вернул код ${res.exitCode}` };
+        return copilotQuotaError(res.stderr.trim() || `gh api вернул код ${res.exitCode}`);
       }
       return parseCopilotUserQuota(JSON.parse(res.stdout));
     } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      return copilotQuotaError(err?.message ?? String(err), err?.code);
     }
   });
 }
@@ -721,7 +731,7 @@ function sourceProblem(src, reading) {
   if (reading.problem) return reading.problem;
   if (/ENOENT|CLI не найден/i.test(error)) return 'not-installed';
   if (/log.?in|logged out|not logged|sign.?in|authenticat|unauthorized|401|авториз|войдите/i.test(error)) return 'not-logged-in';
-  if ((src.kind !== 'local' || !reading.ok) && !reading.windows?.some((w) =>
+  if (src.kind !== 'local' && reading.ok && !reading.windows?.some((w) =>
     w?.unlimited || Number.isFinite(w?.usedPercent) || Number.isFinite(w?.remaining))) return 'usage-not-reported';
 }
 
