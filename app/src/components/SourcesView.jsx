@@ -1,10 +1,10 @@
 import React, { useId, useRef, useState } from 'react';
-import { Activity, ChevronRight, Clock3, LockKeyhole, Plus, Search, Settings2, SlidersHorizontal } from 'lucide-react';
+import { Activity, ChevronRight, Clock3, LockKeyhole, Settings2, SlidersHorizontal } from 'lucide-react';
 import { SOURCE_KINDS, agentLabel, getMainLockState, inferModelVendor, modelLabel } from '../domain/catalog.js';
-import { accountReserve, formatShortDate, formatShortDateTime, formatTimeHM, getSourceUsage, quotaPercent, windowLabel } from '../domain/format.js';
-import { accountQuotaStatus } from './AccountBalance.jsx';
+import {
+  accountStatus, accountReserve, formatShortDate, formatShortDateTime, formatTimeHM, getSourceUsage, quotaPercent, windowLabel,
+} from '../domain/format.js';
 import { SourceGlyph, VendorGlyph } from './nodes/AgentGlyph.jsx';
-import './AccountsViews.css';
 
 const PROVIDERS = { openai: 'OpenAI', anthropic: 'Anthropic', google: 'Google', github: 'GitHub', openrouter: 'OpenRouter' };
 const SOURCE_GROUPS = [
@@ -31,6 +31,11 @@ function resetLabel(value, now) {
   return today.toDateString() === day.toDateString() ? formatTimeHM(ms) : formatShortDate(ms);
 }
 
+// Tone of a quota by the share already used; every label and bar shows what is left.
+function usedTone(used) {
+  return used >= 100 ? 'danger' : used >= 80 ? 'warn' : 'ok';
+}
+
 function quotaReading(source, reading, usage, reserve, quotaGroups) {
   if (source.off === true) return { label: 'Выключен', tone: 'muted' };
   if (source.kind === 'local') {
@@ -49,7 +54,7 @@ function quotaReading(source, reading, usage, reserve, quotaGroups) {
   if (reserve?.reason === 'unknown') return { label: 'Нет свежих данных', tone: 'warn' };
   if (usage.percent !== null) {
     const remaining = 100 - usage.percent;
-    return { label: remaining + '%', remaining, tone: usage.tone };
+    return { label: remaining + '%', remaining, tone: usedTone(usage.percent) };
   }
   if (usage.windows.some((window) => window.unlimited)) return { label: 'Без лимита', tone: 'ok' };
   return { label: 'Нет данных', tone: 'muted' };
@@ -113,8 +118,8 @@ function ReserveControl({ source, reserve, onSave }) {
       />
       <p id={description}>
         {value
-          ? 'При остатке до порога или без свежих данных субагенты пропускают источник.'
-          : 'Резерв для этого входа отключён.'}
+          ? 'При остатке до порога или без свежих данных субагенты пропускают этот аккаунт.'
+          : 'Резерв для этого аккаунта отключён.'}
       </p>
       {(reserve?.reason === 'threshold' || reserve?.reason === 'unknown') && (
         <p className="accounts-message" data-tone="warn">
@@ -167,11 +172,11 @@ function QuotaDetails({ source, reading, usage, balance, now, catalog, reserve, 
               <span>{windowLabel(window.name, window.group) || 'Лимит'}</span>
               <strong>{window.unlimited ? 'Без лимита' : (100 - used) + '%'}</strong>
             </div>
-            {used !== null && <Gauge value={100 - used} tone={used >= 100 ? 'danger' : used >= 80 ? 'warn' : 'ok'} />}
+            {used !== null && <Gauge value={100 - used} tone={usedTone(used)} />}
             {reset && <small>Сброс {reset}</small>}
           </div>
         );
-      }) : !until && <p className="accounts-muted">{source.off ? 'Источник выключен.' : reserve?.reason === 'exhausted' ? 'Лимит исчерпан.' : 'Нет данных о лимитах.'}</p>}
+      }) : !until && <p className="accounts-muted">{source.off ? 'Аккаунт выключен.' : reserve?.reason === 'exhausted' ? 'Лимит исчерпан.' : 'Нет данных о лимитах.'}</p>}
       {Object.entries(reading?.models || {})
         .filter(([, state]) => state?.exhaustedUntil && new Date(state.exhaustedUntil).getTime() > now)
         .map(([model, state]) => (
@@ -184,7 +189,7 @@ function QuotaDetails({ source, reading, usage, balance, now, catalog, reserve, 
   );
 }
 
-function SourceDetails({ row, rows, catalog, now, onMutate, onNavigate, onEdit }) {
+export function AccountDetails({ row, rows, catalog, now, onMutate, onNavigate, onEdit }) {
   const { source, reading, usage, balance, models, leads, reserve, quotaGroups } = row;
   const lock = getMainLockState(source, reading);
   const showsReset = source.kind === 'subscription' && (source.vendor === 'openai' || Boolean(source.resets) || reading?.resetCredits != null);
@@ -198,7 +203,7 @@ function SourceDetails({ row, rows, catalog, now, onMutate, onNavigate, onEdit }
   });
 
   return (
-    <aside className="ap-side" aria-label="Настройки источника">
+    <aside className="ap-side" aria-label="Настройки аккаунта">
       <div className="ap-side-title" data-testid="source-detail">
         <SourceGlyph source={source} size={29} />
         <h2 className="accounts-truncate" title={sourceName(source)}>{sourceName(source)}</h2>
@@ -211,9 +216,9 @@ function SourceDetails({ row, rows, catalog, now, onMutate, onNavigate, onEdit }
           type="button"
           role="switch"
           aria-checked={!source.off}
-          aria-label="Использовать источник"
+          aria-label="Использовать аккаунт"
           data-testid="source-enabled"
-          onClick={() => updateSource(source.off ? 'Источник включён' : 'Источник выключен', (entry) => {
+          onClick={() => updateSource(source.off ? 'Аккаунт включён' : 'Аккаунт выключен', (entry) => {
             if (entry.off) delete entry.off;
             else entry.off = true;
           })}
@@ -269,7 +274,7 @@ function SourceDetails({ row, rows, catalog, now, onMutate, onNavigate, onEdit }
           </section>
         )}
         <section className="ap-section">
-          <h3>Модели на схеме</h3>
+          <h3>Карточки</h3>
           {models.length || leads.length ? (
             <ul className="accounts-related accounts-models">
               {models.map((model) => (
@@ -291,8 +296,19 @@ function SourceDetails({ row, rows, catalog, now, onMutate, onNavigate, onEdit }
                 </li>
               ))}
             </ul>
-          ) : <p className="accounts-muted">Источнику пока не назначены модели.</p>}
+          ) : <p className="accounts-muted">Аккаунту пока не назначены модели.</p>}
         </section>
+      </div>
+    </aside>
+  );
+}
+
+export function AccountDetailsEmpty() {
+  return (
+    <aside className="ap-side">
+      <div className="ap-side-title"><SlidersHorizontal size={19} /><h2>Подключение</h2></div>
+      <div className="ap-side-body">
+        <section className="ap-section">Добавьте аккаунт, который будут использовать субагенты.</section>
       </div>
     </aside>
   );
@@ -341,10 +357,10 @@ function SourceTable({ entries, kind, label, activeId, onNavigate }) {
                 {balance.label}
               </span>
             </td>
-            <td className="accounts-secondary" title={resetTitle}>{reset || '—'}</td>
+            <td className="accounts-secondary" title={resetTitle}>{local ? '' : reset || '—'}</td>
             <td>
               <div className="ap-row accounts-between">
-                <span className="accounts-secondary">{source.kind === 'subscription' ? (reading?.reserve?.percent ?? source.reservePercent ?? 0) + '%' : '—'}</span>
+                <span className="accounts-secondary">{source.kind === 'subscription' ? (reading?.reserve?.percent ?? source.reservePercent ?? 0) + '%' : ''}</span>
                 <ChevronRight size={15} className="accounts-chevron" aria-hidden="true" />
               </div>
             </td>
@@ -355,11 +371,21 @@ function SourceTable({ entries, kind, label, activeId, onNavigate }) {
   );
 }
 
-export function SourcesView({ scheme, catalog, status, nowMs = Date.now(), sourceId, onNavigate, onMutate, onEdit, onAddSource }) {
-  const [query, setQuery] = useState('');
+export function AccountTables({ rows, activeId, onNavigate }) {
+  return SOURCE_GROUPS.map(({ kind, label }) => (
+    <SourceTable key={kind} {...{ kind, label, activeId, onNavigate }} entries={rows.filter((row) => row.source.kind === kind)} />
+  ));
+}
+
+export function matchesAccount({ source, reading, agents }, needle) {
+  return [sourceName(source), source.id, sourceCaption(source, reading), ...agents]
+    .some((value) => value.toLocaleLowerCase('ru').includes(needle));
+}
+
+export function accountRows(scheme, catalog, status, nowMs) {
   const executors = (scheme?.subagents?.levels || []).flatMap((level) => level.executors || []);
-  const rows = (scheme?.sources || []).map((source) => {
-    const reading = accountQuotaStatus(source, status?.sources);
+  return (scheme?.sources || []).map((source) => {
+    const reading = accountStatus(source, status?.sources);
     const usage = getSourceUsage(source, reading, nowMs);
     const reserve = accountReserve(reading, nowMs);
     const quotaGroups = Object.entries(reading?.quotaGroups || {}).map(([key, group]) => {
@@ -382,46 +408,4 @@ export function SourcesView({ scheme, catalog, status, nowMs = Date.now(), sourc
       resetTitle: formatShortDateTime(resetAt) || undefined,
     };
   });
-  const selected = rows.find((row) => row.source.id === sourceId) || rows[0];
-  const needle = query.trim().toLocaleLowerCase('ru');
-  const filtered = rows.filter(({ source, reading, agents }) =>
-    [sourceName(source), source.id, sourceCaption(source, reading), ...agents].some((value) => value.toLocaleLowerCase('ru').includes(needle)),
-  );
-
-  return (
-    <div className="ap-page accounts-view" data-testid="sources-view">
-      <div className="ap-main accounts-main">
-        <div className="accounts-page-title">
-          <h1>Источники</h1>
-          <div className="accounts-tools">
-            <label className="accounts-search">
-              <Search size={16} aria-hidden="true" />
-              <input
-                type="search"
-                placeholder="Поиск по аккаунтам и агентам"
-                aria-label="Поиск по аккаунтам и агентам"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-              />
-            </label>
-            <button type="button" className="ap-button accounts-add" aria-label="Добавить источник" title="Добавить источник" onClick={onAddSource}>
-              <Plus size={18} />
-            </button>
-          </div>
-        </div>
-        {SOURCE_GROUPS.map(({ kind, label }) => (
-          <SourceTable key={kind} {...{ kind, label, onNavigate }} entries={filtered.filter((row) => row.source.kind === kind)} activeId={selected?.source.id} />
-        ))}
-        {!filtered.length && <p className="accounts-empty">{needle ? 'Ничего не найдено.' : 'Нет настроенных источников.'}</p>}
-      </div>
-      {selected ? <SourceDetails key={selected.source.id} row={selected} rows={rows} now={nowMs} {...{ catalog, onMutate, onNavigate, onEdit }} /> : (
-        <aside className="ap-side">
-          <div className="ap-side-title"><SlidersHorizontal size={19} /><h2>Подключение</h2></div>
-          <div className="ap-side-body">
-            <section className="ap-section">Добавьте аккаунт, который будут использовать субагенты.</section>
-          </div>
-        </aside>
-      )}
-    </div>
-  );
 }

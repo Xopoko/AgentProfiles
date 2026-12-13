@@ -1,38 +1,61 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, RefreshCw } from 'lucide-react';
+import { AlertCircle, RefreshCw, TriangleAlert } from 'lucide-react';
 import './components/Profiles.css';
-import { ProfileGraph } from './components/ProfileGraph.jsx';
-import { ModelsView } from './components/ModelsView.jsx';
-import { SourcesView } from './components/SourcesView.jsx';
-import { AgentsView } from './components/AgentsView.jsx';
-import { RunsView } from './components/RunsView.jsx';
+import './components/Dialog.css';
+import { SubagentsView } from './components/SubagentsView.jsx';
+import { AccountsView } from './components/AccountsView.jsx';
+import { HistoryView } from './components/HistoryView.jsx';
+import { SettingsDrawer } from './components/SettingsDrawer.jsx';
 import { ModelDialog } from './components/ModelDialog.jsx';
-import { addBinding, buildProfiles, mergeRuns, moveAccount, updateModelProfile, updateSelection } from './domain/selection.js';
-import { makeUniqueId } from './domain/catalog.js';
+import { SourceDialog } from './components/SourceDialog.jsx';
+import { addBinding, mergeRuns, updateModelProfile, updateSelection } from './domain/selection.js';
+import { makeUniqueId, sameModel } from './domain/catalog.js';
+import { applyQueueOrder, deleteCard, duplicateCard, queueExecutors, queueOrder } from './domain/queue.js';
 import { TopBar } from './components/TopBar.jsx';
-import { SchemeView } from './components/SchemeView.jsx';
-import { MonitoringView } from './components/MonitoringView.jsx';
-import { StatsView } from './components/StatsView.jsx';
 import { Toast } from './components/Toast.jsx';
 import { normalizeCatalog, normalizeHistory, normalizeStatus } from './domain/normalize.js';
 
 const SAVE_DEBOUNCE_MS = 400;
 const STATUS_POLL_MS = 15000;
+const HISTORY_POLL_MS = 30000;
 const CATALOG_POLL_MS = 5 * 60_000;
+const UNDO_LIMIT = 50;
 
 // The last line of a CLI's output says why an update failed.
 const lastLine = (text) => String(text || '').trim().split(/\r?\n/).filter(Boolean).pop()?.slice(0, 160) || 'неизвестная ошибка';
-const UNDO_LIMIT = 50;
-const narrowEditor = window.matchMedia('(max-width: 1299px)');
-
 const clone = (obj) => structuredClone(obj);
+const isObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+// Older views still ask for their own sections; all of them now live in three.
+const VIEW_OF = {
+  graph: 'subagents', models: 'subagents', scheme: 'subagents', subagents: 'subagents', executor: 'subagents',
+  sources: 'accounts', agents: 'accounts', accounts: 'accounts',
+  runs: 'history', stats: 'history', monitoring: 'history', history: 'history',
+};
+
+const READ_ONLY_TEXT = {
+  unreadable: 'Файл настроек не читается. Окно показывает начальные настройки и ничего не сохраняет, пока вы не замените файл.',
+  'newer-version': 'Файл настроек записан более новой версией приложения. Окно ничего не сохраняет, пока вы не замените файл.',
+};
+
+function sanitize(data) {
+  const levels = (Array.isArray(data.subagents?.levels) ? data.subagents.levels : [])
+    .filter(isObject)
+    .map((level) => ({ ...level, executors: (Array.isArray(level.executors) ? level.executors : []).filter(isObject) }));
+  return {
+    ...data,
+    sources: (Array.isArray(data.sources) ? data.sources : []).filter(isObject),
+    orchestrators: (Array.isArray(data.orchestrators) ? data.orchestrators : []).filter(isObject),
+    subagents: { ...(isObject(data.subagents) ? data.subagents : {}), levels },
+  };
+}
 
 export default function App() {
   const api = window.api;
 
-  const [view, setView] = useState('graph');
-  const [panel, setPanel] = useState('default');
-  const [modelId, setModelId] = useState(null);
+  const [view, setView] = useState('subagents');
+  const [selected, setSelected] = useState(null);
+  const [settings, setSettings] = useState(null);
   const [sourceId, setSourceId] = useState(null);
   const [runId, setRunId] = useState(null);
   const [dialog, setDialog] = useState(null);
@@ -40,8 +63,8 @@ export default function App() {
   const [bootError, setBootError] = useState(null);
 
   const [scheme, setScheme] = useState(null);
-  const [schemeSource, setSchemeSource] = useState('file');
   const [problems, setProblems] = useState([]);
+  const [readOnly, setReadOnly] = useState(null);
 
   const [catalog, setCatalog] = useState(() => normalizeCatalog(null));
   const [agentUpdates, setAgentUpdates] = useState({});
@@ -57,22 +80,9 @@ export default function App() {
   const [statsError, setStatsError] = useState(null);
   const [recentEvents, setRecentEvents] = useState([]);
 
-  const [selected, setSelected] = useState(null);
-  const [libraryCollapsed, setLibraryCollapsed] = useState(narrowEditor.matches);
-  const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
-  useEffect(() => {
-    const resize = () => setLibraryCollapsed(narrowEditor.matches);
-    narrowEditor.addEventListener('change', resize);
-    return () => narrowEditor.removeEventListener('change', resize);
-  }, []);
-  const selectEntity = useCallback((entity) => {
-    if (narrowEditor.matches) setLibraryCollapsed(true);
-    setInspectorCollapsed(false);
-    setSelected(entity);
-  }, []);
-
-  const [undoStack, setUndoStack] = useState([]);
-  const [redoStack, setRedoStack] = useState([]);
+  const undoRef = useRef([]);
+  const redoRef = useRef([]);
+  const [, setHistoryTick] = useState(0);
   const [saveState, setSaveState] = useState('idle');
   const [saveError, setSaveError] = useState(null);
   const [toast, setToast] = useState(null);
@@ -83,10 +93,10 @@ export default function App() {
   const saveTimerRef = useRef(null);
   const savingRef = useRef(null);
   const dirtyRef = useRef(false);
+  const readOnlyRef = useRef(null);
   const historyRequest = useRef(0);
   const toastTimerRef = useRef(null);
   const lastStatusPushRef = useRef(0);
-
 
   const showToast = useCallback((message, { tone = 'default', canUndo = false } = {}) => {
     clearTimeout(toastTimerRef.current);
@@ -94,31 +104,27 @@ export default function App() {
     toastTimerRef.current = setTimeout(() => setToast(null), 4200);
   }, []);
 
-  const acceptScheme = useCallback((loaded) => {
-    const { scheme: data } = loaded;
-    // v2 allows absent collections, including an empty scheme on first launch.
-    const next = {
-      ...data,
-      sources: data.sources ?? [],
-      orchestrators: data.orchestrators ?? [],
-      subagents: { levels: [], ...data.subagents },
-    };
-    if (![next.sources, next.orchestrators, next.subagents.levels].every(Array.isArray) ||
-        next.subagents.levels.some((level) => !Array.isArray(level?.executors))) {
-      throw new Error(loaded.problems?.[0] || 'Некорректный формат схемы.');
-    }
+  const setStacks = useCallback((undo, redo) => {
+    undoRef.current = undo;
+    redoRef.current = redo;
+    setHistoryTick((tick) => tick + 1);
+  }, []);
+
+  const acceptScheme = useCallback((loaded, { recoverable } = {}) => {
+    const next = sanitize(isObject(loaded.scheme) ? loaded.scheme : {});
     clearTimeout(saveTimerRef.current);
     dirtyRef.current = false;
     etagRef.current = loaded.etag || 'none';
     schemeRef.current = next;
+    readOnlyRef.current = loaded.readOnlyReason || null;
+    setReadOnly(loaded.readOnlyReason || null);
     setScheme(next);
-    setSchemeSource(loaded.source || 'file');
     setProblems(loaded.problems || []);
     setSaveState(loaded.problems?.length ? 'error' : 'saved');
     setSaveError(loaded.problems?.[0] || null);
-    setUndoStack([]);
-    setRedoStack([]);
-  }, []);
+    // Edits a newer file replaced stay one Ctrl+Z away instead of disappearing.
+    setStacks(recoverable ? [recoverable] : [], []);
+  }, [setStacks]);
 
   const refreshStatus = useCallback(
     async (force = false) => {
@@ -212,8 +218,9 @@ export default function App() {
       refreshCatalog(false);
       refreshStatus(false);
       loadHistory(7);
+      loadHistory(1, { updateEvents: true });
     } catch (err) {
-      setBootError(err?.message || 'Не удалось загрузить схему оркестрации.');
+      setBootError(err?.message || 'Не удалось загрузить настройки.');
       setLoading(false);
     }
   }, [api, acceptScheme, refreshCatalog, refreshStatus, loadHistory]);
@@ -237,27 +244,29 @@ export default function App() {
     bootstrap();
   }, [bootstrap]);
 
-  // Reload history when period changes or Stats/Monitoring view opens
-  useEffect(() => {
-    if (loading || bootError) return;
-    if (view === 'runs' || (view === 'graph' && panel === 'run')) {
-      loadHistory(7);
-    } else if (view === 'stats') {
-      loadHistory(statsDays);
-    } else if (view === 'monitoring') {
+  // The open section re-reads its history on entry and periodically: a short run
+  // can start and finish between two status polls without changing the live list.
+  const reloadHistory = useCallback(() => {
+    if (view === 'history') loadHistory(statsDays);
+    else {
       loadHistory(1, { updateEvents: true });
+      loadHistory(7);
     }
-  }, [view, panel, statsDays, loading, bootError, loadHistory]);
+  }, [view, statsDays, loadHistory]);
+
+  useEffect(() => {
+    if (loading || bootError) return undefined;
+    reloadHistory();
+    const timer = setInterval(reloadHistory, HISTORY_POLL_MS);
+    return () => clearInterval(timer);
+  }, [loading, bootError, reloadHistory]);
 
   const liveIds = status.running.map((run) => run.id).join(',');
   const previousLive = useRef('');
   useEffect(() => {
-    if (previousLive.current && liveIds !== previousLive.current) {
-      if (view === 'monitoring') loadHistory(1, { updateEvents: true });
-      else loadHistory(view === 'stats' ? statsDays : 7);
-    }
+    if (previousLive.current && liveIds !== previousLive.current) reloadHistory();
     previousLive.current = liveIds;
-  }, [liveIds, loadHistory, view, statsDays]);
+  }, [liveIds, reloadHistory]);
 
   // Subscribe to external scheme changes & main-process status updates
   useEffect(() => {
@@ -271,7 +280,7 @@ export default function App() {
         const loaded = await api.scheme.load();
         if (dirtyRef.current || etagRef.current !== previous || loaded.etag === previous) return;
         acceptScheme(loaded);
-        showToast('Схему поменяли снаружи — показал новую', { tone: 'default', canUndo: false });
+        showToast('Настройки изменили снаружи — показаны новые');
       } catch {
         // ignore transient reload errors
       }
@@ -301,38 +310,50 @@ export default function App() {
     return () => clearInterval(timer);
   }, [loading, bootError, refreshStatus]);
 
-  // Re-evaluate expired limits even if a status update is delayed.
+  // Re-evaluate expired limits and elapsed times even if a status update is delayed.
   useEffect(() => {
-    if (view === 'stats') return undefined;
     setNowMs(Date.now());
-    const t = setInterval(() => setNowMs(Date.now()), ['monitoring', 'graph', 'runs'].includes(view) ? 1000 : STATUS_POLL_MS);
-    return () => clearInterval(t);
+    const timer = setInterval(() => setNowMs(Date.now()), view === 'history' ? STATUS_POLL_MS : 1000);
+    return () => clearInterval(timer);
   }, [view]);
 
   // Keep the entire sequence in one promise, including edits made while IPC
   // is writing. React may not render the first response before the next write.
-  const flushSave = useCallback(() => {
+  const flushSave = useCallback((options) => {
     clearTimeout(saveTimerRef.current);
     if (savingRef.current) return savingRef.current;
     const write = async () => {
       while (dirtyRef.current) {
+        if (readOnlyRef.current && !options?.force) {
+          throw new Error(READ_ONLY_TEXT[readOnlyRef.current] || 'Файл настроек нельзя перезаписать.');
+        }
         const sent = schemeRef.current;
-        const res = await api.scheme.save(sent, etagRef.current);
+        const res = await api.scheme.save(sent, etagRef.current, options?.force ? { force: true } : undefined);
         if (res?.status === 409) {
-          acceptScheme(res);
-          showToast('Схема изменилась в другом окне. Загружена актуальная версия.', { tone: 'error' });
+          const local = schemeRef.current;
+          acceptScheme(res, { recoverable: local });
+          showToast('Настройки изменили снаружи — показаны новые. Ваши правки вернёт отмена.', { tone: 'error', canUndo: true });
           return false;
+        }
+        if (res?.status === 423) {
+          readOnlyRef.current = res.readOnlyReason || 'unreadable';
+          setReadOnly(readOnlyRef.current);
+          throw new Error(res.error || READ_ONLY_TEXT[readOnlyRef.current]);
         }
         if (res?.status === 200) {
           etagRef.current = res.etag || etagRef.current;
-          setSchemeSource(res.source || 'file');
+          if (options?.force) {
+            readOnlyRef.current = null;
+            setReadOnly(null);
+          }
+          if (res.applyError) showToast(`Сохранено, но ведущий агент не получил настройки: ${res.applyError}`, { tone: 'error' });
         }
         if (sent !== schemeRef.current) continue;
         if (res?.status !== 200) {
-          const problems = res?.problems || [];
-          setProblems(problems);
-          const first = problems[0];
-          throw new Error((typeof first === 'string' ? first : first?.message) || res?.error || 'Не удалось сохранить схему');
+          const list = res?.problems || [];
+          setProblems(list);
+          const first = list[0];
+          throw new Error((typeof first === 'string' ? first : first?.message) || res?.error || 'Не удалось сохранить настройки');
         }
         dirtyRef.current = false;
         setProblems([]);
@@ -342,7 +363,7 @@ export default function App() {
       return true;
     };
     savingRef.current = write().catch((err) => {
-      const msg = err?.message || 'Ошибка сохранения схемы';
+      const msg = err?.message || 'Не удалось сохранить настройки';
       setSaveError(msg);
       setSaveState('error');
       showToast(msg, { tone: 'error' });
@@ -370,7 +391,7 @@ export default function App() {
       flushSave().then((saved) => {
         closing = false;
         if (saved && !dirtyRef.current) window.close();
-        else if (!saved && dirtyRef.current && window.confirm('Не удалось сохранить схему. Закрыть окно без сохранения?')) {
+        else if (!saved && dirtyRef.current && window.confirm('Не удалось сохранить настройки. Закрыть окно без сохранения?')) {
           dirtyRef.current = false;
           window.close();
         }
@@ -380,103 +401,123 @@ export default function App() {
     return () => window.removeEventListener('beforeunload', beforeUnload);
   }, [flushSave]);
 
+  // Every edit keeps the queue whole: one card per level, model priority and
+  // the default model follow the visible order. A mutator that reorders the
+  // queue returns the new order; any other edit keeps the order it found.
   const mutateScheme = useCallback(
     (messageOrFn, mutator) => {
       const prev = schemeRef.current;
       if (!prev) return;
+      const order = queueOrder(prev).map((executor) => executor.id);
       const next = clone(prev);
-      mutator(next);
-      for (const level of next.subagents.levels) {
-        for (const ex of level.executors) {
-          if (ex.pausedByModel && (!ex.off || ex.model !== ex.pausedByModel)) delete ex.pausedByModel;
-        }
+      const result = mutator(next);
+      for (const ex of queueExecutors(next)) {
+        if (ex.pausedByModel && (!ex.off || ex.model !== ex.pausedByModel)) delete ex.pausedByModel;
       }
       if (next.rules?.selection) updateSelection(next);
-      setUndoStack((stack) => [...stack.slice(-(UNDO_LIMIT - 1)), prev]);
-      setRedoStack([]);
+      applyQueueOrder(next, Array.isArray(result) ? result.map((item) => item?.id ?? item) : order);
+      setStacks([...undoRef.current.slice(-(UNDO_LIMIT - 1)), prev], []);
       schemeRef.current = next;
       setScheme(next);
       const msg = typeof messageOrFn === 'function' ? messageOrFn() : messageOrFn;
-      if (msg) showToast(msg, { tone: 'default', canUndo: true });
+      if (msg) showToast(msg, { canUndo: true });
       scheduleSave();
     },
-    [scheduleSave, showToast]
+    [scheduleSave, setStacks, showToast]
   );
 
   const handleUndo = useCallback(() => {
-    setUndoStack((stack) => {
-      if (!stack.length) return stack;
-      const previous = stack[stack.length - 1];
-      const current = schemeRef.current;
-      if (current) setRedoStack((r) => [...r, current]);
-      schemeRef.current = previous;
-      setScheme(previous);
-      showToast('Отменено', { tone: 'default', canUndo: false });
-      scheduleSave();
-      return stack.slice(0, -1);
-    });
-  }, [scheduleSave, showToast]);
+    const stack = undoRef.current;
+    if (!stack.length) return;
+    const previous = stack[stack.length - 1];
+    const current = schemeRef.current;
+    setStacks(stack.slice(0, -1), current ? [...redoRef.current, current] : redoRef.current);
+    schemeRef.current = previous;
+    setScheme(previous);
+    showToast('Отменено');
+    scheduleSave();
+  }, [scheduleSave, setStacks, showToast]);
 
   const handleRedo = useCallback(() => {
-    setRedoStack((stack) => {
-      if (!stack.length) return stack;
-      const restored = stack[stack.length - 1];
-      const current = schemeRef.current;
-      if (current) setUndoStack((u) => [...u, current]);
-      schemeRef.current = restored;
-      setScheme(restored);
-      showToast('Повторено', { tone: 'default', canUndo: false });
-      scheduleSave();
-      return stack.slice(0, -1);
-    });
-  }, [scheduleSave, showToast]);
+    const stack = redoRef.current;
+    if (!stack.length) return;
+    const restored = stack[stack.length - 1];
+    const current = schemeRef.current;
+    setStacks(current ? [...undoRef.current, current] : undoRef.current, stack.slice(0, -1));
+    schemeRef.current = restored;
+    setScheme(restored);
+    showToast('Повторено');
+    scheduleSave();
+  }, [scheduleSave, setStacks, showToast]);
 
-  const profiles = useMemo(() => buildProfiles(scheme), [scheme]);
   const runs = useMemo(() => mergeRuns(status, statsHistory.recentRuns, scheme), [status, statsHistory.recentRuns, scheme]);
+  const executors = useMemo(() => queueExecutors(scheme), [scheme]);
 
-  const navigate = (next, id) => {
+  // A selected card, lead or account that no longer exists closes its panel.
+  const panel = useMemo(() => {
+    if (!scheme || !selected) return null;
+    if (selected.type === 'executor') return executors.some((ex) => ex.id === selected.id) ? selected : null;
+    if (selected.type === 'orchestrator') return scheme.orchestrators.some((lead) => lead.id === selected.id) ? selected : null;
+    return null;
+  }, [scheme, selected, executors]);
+
+  const navigate = (target, id) => {
+    const next = VIEW_OF[target] || 'subagents';
     setView(next);
-    if (next === 'graph') {
-      setRunId(id ?? null);
-      setPanel(id ? 'run' : 'default');
+    if (next === 'accounts' && id) setSourceId(id);
+    if (next === 'history') setRunId(id ?? null);
+    if (target === 'executor' && id) setSelected({ type: 'executor', id });
+    if (target === 'models' && id) {
+      const card = executors.find((ex) => sameModel(ex.model, id));
+      setSelected(card ? { type: 'executor', id: card.id } : null);
     }
-    if (next === 'models' && id) setModelId(id);
-    if (next === 'sources' && id) setSourceId(id);
-    if (next === 'runs') setRunId(id ?? null);
-    if (next === 'scheme') selectEntity(null);
-  };
-  const openSelection = () => {
-    setView('graph');
-    setPanel('auto');
   };
   const edit = (type, id) => {
-    setView('scheme');
-    selectEntity(type ? { type, id } : null);
+    if (type === 'executor' || type === 'orchestrator') {
+      setView('subagents');
+      setSelected({ type, id });
+    } else {
+      setSettings(type ? { type, id } : {});
+    }
   };
-  const addSource = () => {
+  const addSource = (fields) => {
     let id;
-    mutateScheme('Добавлен новый источник', (draft) => {
-      id = makeUniqueId('source', draft.sources.map((s) => s.id));
-      draft.sources.push({ id, kind: 'api', vendor: 'openrouter', name: 'Новый API', keyEnv: 'API_KEY' });
+    mutateScheme(`Добавлен аккаунт «${fields.name}»`, (draft) => {
+      id = makeUniqueId(fields.name || fields.vendor, draft.sources.map((s) => s.id));
+      draft.sources.push({ id, ...fields });
     });
-    edit('source', id);
+    setDialog(null);
+    setView('accounts');
+    setSourceId(id);
   };
   const updateProfile = (id, patch) => {
     let enabled;
-    mutateScheme(() => enabled ? 'Включён выбор по тегам' : 'Профиль модели обновлён', (draft) => {
+    mutateScheme(() => enabled ? 'Включён выбор по тегам' : 'Теги модели обновлены', (draft) => {
       enabled = updateModelProfile(draft, id, patch);
     });
     setDialog(null);
   };
-  const common = {
-    scheme, catalog, status, nowMs: Math.max(nowMs, statusUpdatedAt || 0),
-    runs, runId, onPick: setRunId, onNavigate: navigate, onEdit: edit,
-    onMutate: mutateScheme, profiles,
-    onAddModel: (id) => setDialog({ kind: 'model', model: id }),
+  const duplicateExecutor = (id) => {
+    let copy;
+    mutateScheme('Карточка скопирована', (draft) => {
+      copy = duplicateCard(draft, id);
+      return queueOrder(draft);
+    });
+    if (copy) setSelected({ type: 'executor', id: copy });
+  };
+  const deleteExecutor = (id) => {
+    mutateScheme('Карточка удалена', (draft) => deleteCard(draft, id));
+    setSelected(null);
+  };
+  const deleteSource = (id) => {
+    mutateScheme('Аккаунт удалён', (draft) => {
+      draft.sources = draft.sources.filter((source) => source.id !== id);
+    });
+    setSettings(null);
   };
 
   useEffect(() => {
-    if (view === 'scheme' || dialog) return undefined;
+    if (dialog) return undefined;
     const keyDown = (event) => {
       if (!(event.ctrlKey || event.metaKey) || event.target.closest('input,textarea,select,[contenteditable=true]')) return;
       if (event.code !== 'KeyZ' && event.code !== 'KeyY') return;
@@ -486,21 +527,23 @@ export default function App() {
     };
     window.addEventListener('keydown', keyDown);
     return () => window.removeEventListener('keydown', keyDown);
-  }, [view, dialog, handleUndo, handleRedo]);
+  }, [dialog, handleUndo, handleRedo]);
 
   const platform = api?.platform || 'win32';
+  const shownNow = Math.max(nowMs, statusUpdatedAt || 0);
 
   return (
     <div className="app-shell" data-platform={platform}>
       <TopBar
         view={view}
-        onChangeView={navigate}
+        onChangeView={(next) => navigate(next)}
         runningCount={status.running.length}
-        onOpenSettings={view === 'scheme' ? () => selectEntity(null) : openSelection}
+        onOpenSettings={() => setSettings((open) => (open ? null : {}))}
+        settingsOpen={Boolean(settings)}
         saveState={saveState}
         saveError={saveError}
-        canUndo={undoStack.length > 0}
-        canRedo={redoStack.length > 0}
+        canUndo={undoRef.current.length > 0}
+        canRedo={redoRef.current.length > 0}
         onUndo={handleUndo}
         onRedo={handleRedo}
       />
@@ -508,7 +551,7 @@ export default function App() {
       <main className="app-main">
         {loading ? (
           <div className="state-center">
-            <div className="skeleton-board" aria-label="Загрузка схемы">
+            <div className="skeleton-board" aria-label="Загрузка настроек">
               <div className="skel skel-top" />
               <div className="skel skel-lane" />
               <div className="skel skel-lane" />
@@ -518,7 +561,7 @@ export default function App() {
           <div className="state-center">
             <div className="error-box">
               <AlertCircle size={22} />
-              <h1>Не удалось открыть схему</h1>
+              <h1>Не удалось открыть настройки</h1>
               <p>{bootError}</p>
               <button type="button" className="btn btn-primary" onClick={bootstrap}>
                 <RefreshCw size={14} />
@@ -526,87 +569,114 @@ export default function App() {
               </button>
             </div>
           </div>
-        ) : view === 'graph' ? (
-          <ProfileGraph {...common} problems={problems} onPanel={setPanel}
-            panel={panel === 'default' ? (status.running.length ? 'run' : 'auto') : panel}
-            onTag={(model) => setDialog({ kind: 'tag', model })} />
-        ) : view === 'models' ? (
-          <ModelsView {...common} modelId={modelId} onUpdateProfile={updateProfile} onAuto={openSelection}
-            onMoveAccount={(id, from, to) => mutateScheme('Порядок аккаунтов изменён', (draft) => moveAccount(draft, id, from, to))} />
-        ) : view === 'sources' ? (
-          <SourcesView {...common} sourceId={sourceId} onAddSource={addSource} />
-        ) : view === 'agents' ? (
-          <AgentsView {...common} agentUpdates={agentUpdates} updatingAgents={updatingAgents} onUpdateAgent={updateAgent} />
-        ) : view === 'runs' ? (
-          <RunsView {...common} />
-        ) : view === 'scheme' ? (
-          <SchemeView
-            onBack={() => navigate('graph')}
-            onAddSource={addSource}
-            scheme={scheme}
-            schemeSource={schemeSource}
-            catalog={catalog}
-            status={status}
-            problems={problems}
-            selected={selected}
-            inspectorCollapsed={inspectorCollapsed}
-            libCollapsed={libraryCollapsed}
-            onToggleLibrary={() => {
-              if (narrowEditor.matches && libraryCollapsed) setInspectorCollapsed(true);
-              setLibraryCollapsed(!libraryCollapsed);
-            }}
-            onToggleInspector={() => {
-              if (narrowEditor.matches && inspectorCollapsed) setLibraryCollapsed(true);
-              setInspectorCollapsed(!inspectorCollapsed);
-            }}
-            onSelect={selectEntity}
-            onClearSelection={() => setSelected(null)}
-            onMutate={mutateScheme}
-            onNotify={showToast}
-            onUndo={handleUndo}
-            onRedo={handleRedo}
-            nowMs={Math.max(nowMs, statusUpdatedAt || 0)}
-            agentUpdates={agentUpdates}
-            updatingAgents={updatingAgents}
-            onUpdateAgent={updateAgent}
-          />
-        ) : view === 'monitoring' ? (
-          <MonitoringView
-            scheme={scheme}
-            status={status}
-            statusUpdatedAt={statusUpdatedAt}
-            statusLoading={statusLoading}
-            statusError={statusError}
-            recentEvents={recentEvents}
-            catalog={catalog}
-            onRefreshStatus={() => {
-              refreshStatus(true);
-              loadHistory(1, { updateEvents: true });
-            }}
-            onSelectSourceOnScheme={(id) => edit('source', id)}
-            nowMs={nowMs}
-          />
         ) : (
-          <StatsView
-            scheme={scheme}
-            catalog={catalog}
-            days={statsDays}
-            onChangeDays={setStatsDays}
-            history={statsHistory}
-            loading={statsLoading}
-            error={statsError}
-            onRefresh={() => loadHistory(statsDays)}
-          />
+          <div className="app-page">
+            {readOnly && (
+              <div className="app-banner" role="alert" data-testid="read-only-banner">
+                <TriangleAlert size={17} aria-hidden="true" />
+                <span>{READ_ONLY_TEXT[readOnly] || 'Файл настроек нельзя перезаписать.'}</span>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    if (window.confirm('Заменить файл настроек тем, что показано в окне? Старый файл будет перезаписан.')) {
+                      dirtyRef.current = true;
+                      flushSave({ force: true });
+                    }
+                  }}
+                >
+                  Заменить файл
+                </button>
+              </div>
+            )}
+            {view === 'subagents' ? (
+              <SubagentsView
+                scheme={scheme}
+                catalog={catalog}
+                status={status}
+                statusPending={statusUpdatedAt === null && !statusError}
+                nowMs={shownNow}
+                runs={runs}
+                events={recentEvents}
+                problems={problems}
+                selected={panel}
+                onSelect={setSelected}
+                onMutate={mutateScheme}
+                onAddCard={() => setDialog({ kind: 'model', model: '' })}
+                onOpenRun={(id) => navigate('history', id)}
+                onDuplicateExecutor={duplicateExecutor}
+                onDeleteExecutor={deleteExecutor}
+                onDeleteSource={deleteSource}
+              />
+            ) : view === 'accounts' ? (
+              <AccountsView
+                scheme={scheme}
+                catalog={catalog}
+                status={status}
+                nowMs={shownNow}
+                statusUpdatedAt={statusUpdatedAt}
+                statusLoading={statusLoading}
+                statusError={statusError}
+                onRefreshStatus={() => refreshStatus(true)}
+                sourceId={sourceId}
+                onNavigate={navigate}
+                onEdit={edit}
+                onMutate={mutateScheme}
+                onAddSource={() => setDialog({ kind: 'source' })}
+                agentUpdates={agentUpdates}
+                updatingAgents={updatingAgents}
+                onUpdateAgent={updateAgent}
+              />
+            ) : (
+              <HistoryView
+                scheme={scheme}
+                catalog={catalog}
+                status={status}
+                nowMs={shownNow}
+                runs={runs}
+                runId={runId}
+                onPick={setRunId}
+                onNavigate={navigate}
+                days={statsDays}
+                onChangeDays={setStatsDays}
+                history={statsHistory}
+                loading={statsLoading}
+                error={statsError}
+                onRefresh={() => loadHistory(statsDays)}
+              />
+            )}
+          </div>
         )}
       </main>
 
-      {dialog && (
+      {settings && scheme && (
+        <SettingsDrawer
+          scheme={scheme}
+          catalog={catalog}
+          status={status}
+          problems={problems}
+          selected={settings.type ? settings : null}
+          nowMs={shownNow}
+          onSelect={(entity) => setSettings(entity || {})}
+          onMutate={mutateScheme}
+          onDeleteSource={deleteSource}
+          onClose={() => setSettings(null)}
+        />
+      )}
+
+      {dialog?.kind === 'source' ? (
+        <SourceDialog onCancel={() => setDialog(null)} onAdd={addSource} />
+      ) : dialog && (
         <ModelDialog dialog={dialog} scheme={scheme} catalog={catalog} onCancel={() => setDialog(null)}
           onTag={updateProfile}
           onAdd={(model, agent, source, tasks) => {
-            mutateScheme('Исполнитель добавлен', (draft) => addBinding(draft, model, agent, source, tasks));
+            let id;
+            mutateScheme('Карточка добавлена', (draft) => {
+              id = addBinding(draft, model, agent, source, tasks);
+            });
             setDialog(null);
-            navigate('models', model);
+            setView('subagents');
+            if (id) setSelected({ type: 'executor', id });
           }} />
       )}
       <Toast

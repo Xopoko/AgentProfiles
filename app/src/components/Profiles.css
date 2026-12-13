@@ -20,7 +20,10 @@
 .ap-page h3 { font-size: 16px; font-weight: 570; letter-spacing: -.25px; }
 .ap-main { min-width: 0; overflow: auto; padding: 32px 3vw; background: light-dark(#f6f7fa, #14151b); }
 .ap-side { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-left: 1px solid var(--line); background: var(--panel-bg); overflow: hidden; }
-.ap-side-title, .ap-row, .ap-button, .ap-link, .ap-balance { display: flex; align-items: center; gap: 10px; }
+.ap-side-title,
+.ap-row,
+.ap-button,
+.ap-link { display: flex; align-items: center; gap: 10px; }
 .ap-side-title { padding: 10px var(--ap-pad); min-height: 70px; border-bottom: 1px solid var(--line); }
 .ap-side-title > svg { color: var(--text-2); }
 .ap-side-body { padding: 0 var(--ap-pad) 24px; flex: 1; min-height: 0; overflow: auto; }
@@ -38,12 +41,6 @@
   max-width: 100%; font-size: 13.5px; font-weight: 470; line-height: 1.2; white-space: nowrap;
 }
 .ap-tag.match { color: var(--accent); background: var(--ap-soft); }
-.ap-faint { color: var(--text-3); }
-.ap-balance { gap: 7px; font-weight: 495; }
-.ap-balance > span {
-  width: 15px; height: 15px; border-radius: 50%; background: conic-gradient(var(--ok) var(--percent),var(--line-strong) 0);
-  mask: radial-gradient(circle,transparent 4px,#000 5px);
-}
 .ap-page button:focus-visible { outline-offset: -2px; }
 @media(max-height: 800px) {
   .ap-side-title { min-height: 59px; }
@@ -55,5 +52,3 @@
   .ap-page h1 { font-size: 24px; }
   .ap-main { padding-inline: 22px; }
 }
-
-.levels-back { position: absolute; top: 10px; left: 12px; z-index: 20; min-height: 32px; font-size: 13px; padding-inline: 10px; }

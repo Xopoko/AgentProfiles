@@ -43,7 +43,7 @@
   justify-content: center;
   gap: 11px;
   position: relative;
-  padding-inline: clamp(8px, .75vw, 18px);
+  padding-inline: clamp(12px, 1.1vw, 20px);
   min-width: max-content;
   background: none;
   border: 0;
@@ -99,19 +99,13 @@
 
 .topbar-tabs small { display: flex; align-items: center; gap: 6px; font-size: 13px; }
 @media (max-width: 1640px) {
-  .topbar-tabs button { font-size: 14px; padding-inline: 8px; gap: 7px; }
+  .topbar-tabs button { font-size: 15px; padding-inline: 14px; gap: 9px; }
   .topbar-controls { gap: 7px; padding-inline-start: 10px; }
   .topbar-controls .icon-btn { width: 32px; }
   .topbar-history { padding-inline-start: 7px; }
 }
-@media (max-width: 1510px) {
-  .topbar-tabs button:nth-last-child(-n+2) > span { display: none; }
-  .topbar-tabs button:nth-last-child(-n+2) { min-width: 42px; }
-}
 @media (max-width: 1340px) {
   .topbar-save > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .topbar-tabs button > svg { display: none; }
-  .topbar-tabs button:nth-last-child(-n+2) > svg { display: block; }
 }
 @media (max-width: 1200px) {
   .topbar-tabs { gap: 4px; }

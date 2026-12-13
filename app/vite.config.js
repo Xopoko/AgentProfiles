@@ -22,11 +22,6 @@ export default defineConfig({
   base: './',
   build: {
     target: 'chrome140',
-    rolldownOptions: {
-      output: {
-        codeSplitting: { groups: [{ name: 'flow', test: /[\\/]node_modules[\\/](@xyflow|d3-[^\\/]+)[\\/]/ }] },
-      },
-    },
   },
   server: { host: '127.0.0.1', port: 5173, strictPort: true },
   preview: { host: '127.0.0.1', port: 4173, strictPort: true },

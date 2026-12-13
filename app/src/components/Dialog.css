@@ -1,0 +1,41 @@
+.profile-dialog {
+  width: min(460px, 96vw);
+  padding: 25px;
+  border: 1px solid var(--line-strong);
+  border-radius: 15px;
+  background: var(--panel-bg);
+  color: var(--text);
+  box-shadow: var(--shadow-pop);
+}
+
+.profile-dialog::backdrop { background: rgb(5 6 12 / .58); }
+.profile-dialog form { display: grid; gap: 20px; }
+.profile-dialog h2 { font-size: 19px; font-weight: 620; letter-spacing: -.4px; }
+.profile-dialog .field > span { font-size: 14px; }
+.profile-dialog .field select,
+.profile-dialog .field input { height: 42px; border: 1px solid var(--line-strong); background: var(--bg); font-size: 14px; }
+.profile-dialog .field small { min-height: 1lh; color: var(--text-3); font-size: 13px; }
+.profile-dialog .primary { border-color: transparent; background: var(--accent); color: var(--on-ink); }
+.profile-dialog .primary:enabled:hover { background: var(--switch-on); color: white; }
+.profile-dialog .primary:disabled { opacity: .5; cursor: default; }
+
+.source-kinds { display: grid; gap: 6px; margin: 0; padding: 0; border: 0; }
+.source-kinds legend { margin-bottom: 6px; padding: 0; color: var(--text-2); font-size: 14px; font-weight: 550; }
+
+.source-kind {
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  cursor: pointer;
+  transition: background 150ms var(--ease), border-color 150ms var(--ease);
+}
+
+.source-kind:hover { background: var(--inset); }
+.source-kind:has(input:checked) { border-color: var(--ap-border); background: var(--accent-soft); }
+.source-kind input { flex: none; width: 16px; height: 16px; margin: 3px 0 0; accent-color: var(--switch-on); }
+.source-kind > span { display: grid; gap: 2px; }
+.source-kind strong { font-size: 14.5px; font-weight: 570; }
+.source-kind small { color: var(--text-2); font-size: 13px; line-height: 1.4; }

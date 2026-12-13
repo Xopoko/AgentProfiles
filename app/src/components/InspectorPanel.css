@@ -214,172 +214,6 @@
   font-variant-numeric: tabular-nums;
 }
 
-.settings-limits {
-  padding-top: 18px;
-}
-
-.settings-limits-title {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.settings-limits-title h3 {
-  font-size: 18px;
-  font-weight: 620;
-  letter-spacing: -.015em;
-}
-
-.settings-limits-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  min-height: 38px;
-  padding: 0 0 0 10px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--accent);
-  font-size: 14px;
-  font-weight: 520;
-}
-
-.settings-limits-toggle:hover {
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
-.settings-limits-toggle[aria-expanded="true"] svg {
-  transform: rotate(90deg);
-}
-
-.settings-source-columns,
-.settings-source {
-  display: grid;
-  grid-template-columns: minmax(75px, 110fr) minmax(88px, 138fr) minmax(46px, 64fr);
-  align-items: center;
-  gap: 16px;
-}
-
-.settings-source-columns {
-  min-height: 38px;
-  color: var(--text-3);
-  font-size: 13px;
-}
-
-.settings-source-columns span:last-child {
-  text-align: right;
-}
-
-.settings-source {
-  --meter-fill: var(--text-3);
-  width: calc(100% + 16px);
-  min-height: 42px;
-  margin-inline: -8px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--text);
-  text-align: left;
-  font-size: 14px;
-}
-
-.settings-source:hover,
-.settings-source[data-highlighted] {
-  background: var(--inset);
-}
-
-.settings-source[data-tone="ok"] { --meter-fill: var(--ok); }
-.settings-source[data-tone="warn"] { --meter-fill: var(--warn); }
-.settings-source[data-tone="danger"] { --meter-fill: var(--danger); }
-
-.settings-source-name {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  gap: 10px;
-  font-weight: 520;
-}
-
-.settings-source-name > span:not([aria-hidden]) {
-  min-width: 0;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.settings-source-name > .agent-glyph:not(.is-mask),
-.settings-source-name > svg {
-  color: var(--text-2);
-}
-
-.settings-source-usage {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  min-width: 0;
-}
-
-.settings-meter {
-  flex: 1 1 0;
-  min-width: 10px;
-  height: 5px;
-  overflow: hidden;
-  border-radius: 3px;
-  background: var(--line-strong);
-}
-
-.settings-meter > span {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--meter-fill);
-}
-
-.settings-source-reading {
-  min-width: 43px;
-  text-align: right;
-  font-weight: 560;
-  font-variant-numeric: tabular-nums;
-}
-
-.settings-source[data-tone="danger"] .settings-source-reading,
-.settings-source[data-tone="warn"] .settings-source-reading {
-  color: var(--meter-fill);
-}
-
-.settings-source[data-tone="unknown"] .settings-source-reading,
-.settings-source-reset {
-  color: var(--text-3);
-  font-size: 13px;
-  font-weight: 450;
-}
-
-.settings-source-reset {
-  text-align: right;
-  white-space: nowrap;
-  font-variant-numeric: tabular-nums;
-}
-
-.settings-add-source.btn {
-  min-height: 43px;
-  margin-top: 20px;
-  font-size: 14.5px;
-  font-weight: 520;
-}
-
-.settings-limits-empty {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 12px;
-  color: var(--text-3);
-  font-size: 14px;
-}
-
 @container (max-width: 350px) {
   .scheme-settings .panel-head,
   .scheme-settings .insp-scroll {
@@ -389,19 +223,6 @@
   .scheme-settings .insp-scroll {
     padding-right: 16px;
   }
-
-  .settings-source-columns,
-  .settings-source {
-    gap: 9px;
-  }
-
-  .settings-source-name {
-    gap: 7px;
-  }
-
-  .settings-source-reset {
-    font-size: 12px;
-  }
 }
 
 @media (max-height: 1008px) {
@@ -410,8 +231,25 @@
   .settings-access { margin-top: 10px; padding-block: 6px 10px; }
   .settings-option { min-height: 48px; margin-bottom: 3px; padding-block: 4px; }
   .settings-rules { min-height: 51px; }
-  .settings-limits { padding-top: 11px; }
-  .settings-source-columns { min-height: 31px; }
-  .settings-source { min-height: 35px; }
-  .settings-add-source.btn { margin-top: 12px; }
+}
+
+.insp-note:not(.notice-error) {
+  background: var(--accent-soft);
+  color: var(--text);
+}
+
+.insp-note svg {
+  flex: none;
+  margin-top: 1px;
+}
+
+.insp-custom-model {
+  margin-top: -4px;
+}
+
+.insp-static {
+  min-height: 32px;
+  display: flex;
+  align-items: center;
+  color: var(--text);
 }

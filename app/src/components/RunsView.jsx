@@ -1,14 +1,16 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity, ArrowLeft, ArrowRight, ArrowUpRight, Check, CircleAlert, CircleHelp,
-  Eye, Pause, PencilLine, Workflow, X,
+  Eye, ListOrdered, Pause, PencilLine, X,
 } from 'lucide-react';
 import { agentLabel, modelLabel } from '../domain/catalog.js';
 import { formatShortDate, formatShortDateTime, shortFolderName } from '../domain/format.js';
+import { queueExecutors } from '../domain/queue.js';
 import { ModelGlyph } from './nodes/AgentGlyph.jsx';
 import './RunsView.css';
 
 const EMPTY_RUNS = [];
+const PAGE_SIZE = 15;
 const TIME_FORMAT = new Intl.DateTimeFormat('ru-RU', {
   hour: '2-digit',
   minute: '2-digit',
@@ -34,36 +36,36 @@ const SELECTION_LABELS = {
 };
 
 const EVENT_LABELS = {
-  assigned: 'Назначен исполнитель',
+  assigned: 'Назначена карточка',
   skipped: 'Пропущен',
   fallback: 'Переход на резерв',
   failed: 'Ошибка',
 };
 
 const REASON_LABELS = {
-  'source-exhausted': 'Лимит источника исчерпан',
+  'source-exhausted': 'Лимит аккаунта исчерпан',
   'model-exhausted': 'Лимит модели исчерпан',
   'local-unavailable': 'Локальная модель недоступна',
   'local-no-match': 'Локальная модель не нашла совпадения',
-  'source-unavailable': 'Источник недоступен',
+  'source-unavailable': 'Аккаунт недоступен',
   'model-unavailable': 'Предпочтительная модель недоступна',
   'execution-failed': 'Ошибка выполнения',
   'exhausted': 'Лимиты исчерпаны',
-  'no-eligible': 'Нет подходящих исполнителей',
-  'model-not-offered': 'Модель недоступна у подходящих исполнителей',
+  'no-eligible': 'Нет подходящих карточек',
+  'model-not-offered': 'Модель недоступна у подходящих карточек',
   'preference-unavailable': 'Предпочтительная модель недоступна',
   'no-match': 'Нет подходящей модели',
-  'model-not-on-scheme': 'Запрошенной модели нет на схеме',
-  'no-available-executor': 'Нет доступных исполнителей',
-  'executor-failed': 'Исполнитель завершился с ошибкой',
+  'model-not-on-scheme': 'Запрошенной модели нет среди карточек',
+  'no-available-executor': 'Нет доступных карточек',
+  'executor-failed': 'Агент завершился с ошибкой',
   'reserve': 'Достигнут личный резерв',
   'reserve-threshold': 'Достигнут личный резерв',
   'reserve-unknown': 'Нет свежих данных для проверки резерва',
   'tasks-mismatch': 'Не подходит по доступу к файлам',
-  'source-off': 'Источник выключен',
-  'executor-off': 'Исполнитель выключен',
-  'missing-source': 'Источник отсутствует',
-  'unsupported-agent': 'Агент не подключён как исполнитель',
+  'source-off': 'Аккаунт выключен',
+  'executor-off': 'Карточка выключена',
+  'missing-source': 'Аккаунт не найден',
+  'unsupported-agent': 'Агент не подключён к маршрутизатору',
   'gateway-down': 'Шлюз недоступен',
   'fallback': 'Переход на резерв',
 };
@@ -178,14 +180,12 @@ function RunTimeline({ run, names, catalog }) {
   );
 }
 
-function RunDetails({ runs, run, onPick, onNavigate, onClose, names, catalog, nowMs, inHistory }) {
+function RunDetails({ runs, run, onPick, onNavigate, onClose, names, catalog, nowMs, cardIds }) {
   const active = run?.status === 'running';
-  const peers = active && !inHistory ? runs.filter((item) => item.status === 'running') : runs;
+  const peers = runs;
   const index = run ? peers.indexOf(run) : -1;
-  const title = active && !run.agent ? 'Подбор исполнителя'
+  const title = active && !run.agent ? 'Подбор карточки'
     : run ? STATUS_LABELS[run.status] || STATUS_LABELS.other : 'В работе';
-  const destination = inHistory ? 'graph' : 'runs';
-  const ForwardIcon = inHistory ? Workflow : ArrowRight;
   const selection = run?.selection;
   const requested = selection?.requestedModel && selection.requestedModel !== run.model
     ? selection.requestedModel : null;
@@ -222,7 +222,7 @@ function RunDetails({ runs, run, onPick, onNavigate, onClose, names, catalog, no
       <div className="ap-side-body">
         {!run ? (
           <p className="ap-run-empty">
-            {inHistory ? 'Выберите запуск в списке.' : 'Сейчас субагенты не запущены.'}
+            Выберите запуск в списке.
           </p>
         ) : (
           <>
@@ -272,12 +272,10 @@ function RunDetails({ runs, run, onPick, onNavigate, onClose, names, catalog, no
           </>
         )}
       </div>
-      {(!inHistory || run) && (
+      {run?.executor && cardIds.has(run.executor) && (
         <footer className="ap-run-footer">
-          <button type="button" className="ap-button" onClick={() => onNavigate(destination, run?.id)}>
-            {inHistory && <ForwardIcon size={17} />}
-            {inHistory ? 'Показать на схеме' : 'Все запуски'}
-            {!inHistory && <ForwardIcon size={17} />}
+          <button type="button" className="ap-button" onClick={() => onNavigate('executor', run.executor)}>
+            <ListOrdered size={17} aria-hidden="true" /> Открыть карточку
           </button>
         </footer>
       )}
@@ -285,19 +283,33 @@ function RunDetails({ runs, run, onPick, onNavigate, onClose, names, catalog, no
   );
 }
 
-export function RunInspector({ runs = EMPTY_RUNS, runId, onPick, onNavigate, onClose, scheme, catalog, nowMs = Date.now() }) {
-  const names = useMemo(() => routeNames(scheme), [scheme]);
-  const run = runs.find((item) => item.id === runId) || runs[0];
-  return <RunDetails {...{ runs, run, onPick, onNavigate, onClose, names, catalog, nowMs }} />;
-}
-
-export function RunsView({ runs = EMPTY_RUNS, runId, onPick, onNavigate, onClose, scheme, catalog, nowMs = Date.now() }) {
+export function RunsView({
+  runs = EMPTY_RUNS, runId, onPick, onNavigate, onClose, scheme, catalog, nowMs = Date.now(),
+  title = 'Запуски', actions, before, after,
+}) {
   const [activeOnly, setActiveOnly] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [limit, setLimit] = useState(PAGE_SIZE);
+  const listRef = useRef(null);
+  const mounted = useRef(false);
   const names = useMemo(() => routeNames(scheme), [scheme]);
+  const cardIds = useMemo(() => new Set(queueExecutors(scheme).map((executor) => executor.id)), [scheme]);
   const activeRuns = runs.filter((run) => run.status === 'running');
   const visible = activeOnly ? activeRuns : runs;
   const picked = visible.find((run) => run.id === runId) || visible[0];
+  const shown = visible.slice(0, Math.max(limit, visible.indexOf(picked) + 1));
+  const rest = visible.length - shown.length;
+
+  // A run picked from the details pager or opened from another section may sit
+  // below the fold; the first default pick must not scroll the overview away.
+  useEffect(() => {
+    const first = !mounted.current;
+    mounted.current = true;
+    if (!picked || (first && !runId)) return;
+    listRef.current?.querySelector(`[data-run-id="${CSS.escape(picked.id)}"]`)
+      ?.scrollIntoView({ block: 'nearest' });
+  }, [picked?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
   function pick(id) {
     setInspectorOpen(true);
     onPick(id);
@@ -305,79 +317,96 @@ export function RunsView({ runs = EMPTY_RUNS, runId, onPick, onNavigate, onClose
 
   return (
     <div className={`ap-page ap-runs ${inspectorOpen ? '' : 'is-wide'}`} data-testid="runs-view">
-      <section className="ap-main ap-run-list" aria-label="Запуски субагентов">
-        <header className="ap-run-list-head">
-          <h1>Запуски</h1>
-          <div className="ap-run-filters" role="group" aria-label="Фильтр запусков">
-            <button type="button" aria-pressed={!activeOnly} onClick={() => setActiveOnly(false)}>Все</button>
-            <button type="button" aria-pressed={activeOnly} onClick={() => setActiveOnly(true)}>
-              В работе <span>· {activeRuns.length}</span>
-            </button>
-          </div>
+      <div className="ap-main ap-run-list">
+        <header className="ap-run-page-head">
+          <h1>{title}</h1>
+          {actions && <div className="ap-run-actions">{actions}</div>}
         </header>
-        {!visible.length ? (
-          <div className="ap-run-list-empty">
-            <Activity size={23} />
-            <p>{activeOnly ? 'Сейчас субагенты не запущены.' : 'Пока нет запусков субагентов.'}</p>
-          </div>
-        ) : (
-          <table className="ap-run-table">
-            <colgroup><col /><col /><col /><col /><col /></colgroup>
-            <thead>
-              <tr><th scope="col">Поручение</th><th scope="col">Модель</th><th scope="col">Источник</th>
-                <th scope="col">Начало</th><th scope="col">Время</th></tr>
-            </thead>
-            <tbody>
-              {visible.map((run) => {
-                const title = run.task || 'Поручение без названия';
-                const subtitle = [run.orchestrator && agentLabel(run.orchestrator, catalog),
-                  run.cwd && shortFolderName(run.cwd)].filter(Boolean).join(' · ');
-                const name = modelLabel(run.model, catalog);
-                const source = names.sources.get(run.source) || run.account || run.source || '—';
-                const started = parseTime(run.startedAt);
-                const earlier = Number.isFinite(started)
-                  && new Date(started).toDateString() !== new Date(nowMs).toDateString();
-                const selected = inspectorOpen && picked?.id === run.id;
-                return (
-                  <tr key={run.id} className={selected ? 'is-selected' : ''} data-testid={`run-row-${run.id}`}
-                    onClick={() => pick(run.id)}>
-                    <td>
-                      <button type="button" className="ap-run-pick" aria-current={selected ? 'true' : undefined}
-                        onClick={(event) => { event.stopPropagation(); pick(run.id); }}>
-                        <StatusMark status={run.status} />
-                        <span className="ap-run-summary">
-                          <strong title={title}>{title}</strong>
-                          {subtitle && <small title={subtitle}>{subtitle}</small>}
-                        </span>
-                      </button>
-                    </td>
-                    <td><span className="ap-row ap-run-model-cell" title={name}>
-                      {run.model && <ModelGlyph modelId={run.model} agentId={run.agent} size={21} catalog={catalog} />}
-                      <span>{name}</span>
-                    </span></td>
-                    <td className="ap-run-source" title={source}>{source}</td>
-                    <td>
-                      <time dateTime={run.startedAt || undefined} title={formatShortDateTime(run.startedAt) || undefined}>
-                        {timeLabel(run.startedAt)}
-                      </time>
-                      {earlier && <small>{formatShortDate(started)}</small>}
-                    </td>
-                    <td>{elapsedLabel(run, nowMs)}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        )}
-      </section>
+        {before}
+        <section className="ap-run-section" aria-label="Запуски субагентов" ref={listRef}>
+          <header className="ap-run-list-head">
+            <h2>Запуски</h2>
+            <div className="ap-run-filters" role="group" aria-label="Фильтр запусков">
+              <button type="button" aria-pressed={!activeOnly} onClick={() => setActiveOnly(false)}>
+                Все <span>· {runs.length}</span>
+              </button>
+              <button type="button" aria-pressed={activeOnly} onClick={() => setActiveOnly(true)}>
+                В работе <span>· {activeRuns.length}</span>
+              </button>
+            </div>
+          </header>
+          {!visible.length ? (
+            <div className="ap-run-list-empty">
+              <Activity size={23} />
+              <p>{activeOnly ? 'Сейчас субагенты не запущены.' : 'Пока нет запусков субагентов.'}</p>
+            </div>
+          ) : (
+            <table className="ap-run-table">
+              <colgroup><col /><col /><col /><col /><col /></colgroup>
+              <thead>
+                <tr><th scope="col">Поручение</th><th scope="col">Модель</th><th scope="col">Аккаунт</th>
+                  <th scope="col">Начало</th><th scope="col">Время</th></tr>
+              </thead>
+              <tbody>
+                {shown.map((run) => {
+                  const task = run.task || 'Поручение без названия';
+                  const subtitle = [run.orchestrator && agentLabel(run.orchestrator, catalog),
+                    run.cwd && shortFolderName(run.cwd)].filter(Boolean).join(' · ');
+                  const name = modelLabel(run.model, catalog);
+                  const source = names.sources.get(run.source) || run.account || run.source || '—';
+                  const started = parseTime(run.startedAt);
+                  const earlier = Number.isFinite(started)
+                    && new Date(started).toDateString() !== new Date(nowMs).toDateString();
+                  const selected = inspectorOpen && picked?.id === run.id;
+                  return (
+                    <tr key={run.id} className={selected ? 'is-selected' : ''} data-testid={`run-row-${run.id}`}
+                      data-run-id={run.id} onClick={() => pick(run.id)}>
+                      <td>
+                        <button type="button" className="ap-run-pick" aria-current={selected ? 'true' : undefined}
+                          onClick={(event) => { event.stopPropagation(); pick(run.id); }}>
+                          <StatusMark status={run.status} />
+                          <span className="ap-run-summary">
+                            <strong title={task}>{task}</strong>
+                            {subtitle && <small title={subtitle}>{subtitle}</small>}
+                          </span>
+                        </button>
+                      </td>
+                      <td><span className="ap-row ap-run-model-cell" title={name}>
+                        {run.model && <ModelGlyph modelId={run.model} agentId={run.agent} size={21} catalog={catalog} />}
+                        <span>{name}</span>
+                      </span></td>
+                      <td className="ap-run-source" title={source}>{source}</td>
+                      <td>
+                        <time dateTime={run.startedAt || undefined} title={formatShortDateTime(run.startedAt) || undefined}>
+                          {timeLabel(run.startedAt)}
+                        </time>
+                        {earlier && <small>{formatShortDate(started)}</small>}
+                      </td>
+                      <td>{elapsedLabel(run, nowMs)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+          {rest > 0 && (
+            <div className="ap-run-more">
+              <span>Показано {shown.length} из {visible.length}</span>
+              <button type="button" className="ap-button" onClick={() => setLimit(shown.length + PAGE_SIZE)}>
+                Показать ещё {Math.min(PAGE_SIZE, rest)}
+              </button>
+            </div>
+          )}
+        </section>
+        {after}
+      </div>
       {inspectorOpen && (
         <RunDetails
           runs={visible}
           run={picked}
           onPick={pick}
           onClose={() => { setInspectorOpen(false); onClose?.(); }}
-          {...{ onNavigate, names, catalog, nowMs }}
-          inHistory
+          {...{ onNavigate, names, catalog, nowMs, cardIds }}
         />
       )}
     </div>

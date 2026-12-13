@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { executorStatus } from '../src/domain/executorStatus.js';
+import { accountStatus } from '../src/domain/format.js';
 
 const now = Date.parse('2026-12-12T12:00:00Z');
 const future = '2026-12-13T14:00:00Z';
@@ -84,4 +85,21 @@ test('only the affected Antigravity pool or protected account is unavailable', (
   const reserve = { blocked: true, percent: 20, reason: 'threshold', resetsAt: future };
   expect(executorStatus(codex, openai, { ...healthy, reserve }, now).kind).toBe('reserved');
   expect(executorStatus(codex, openai, { ...healthy, reserve: { ...reserve, resetsAt: past } }, now).kind).toBe('unknown');
+});
+
+test('agents and pairings the routers skip are never ready', () => {
+  const ollama = { vendor: 'ollama', kind: 'local' };
+  expect(executorStatus({ agent: 'opencode', model: 'qwen4' }, ollama, { ok: true, loaded: true }, now).kind).toBe('unavailable');
+  const router = { vendor: 'openrouter', kind: 'api' };
+  expect(executorStatus(codex, router, healthy, now).kind).toBe('unavailable');
+});
+
+test('an exhaustion mark on another source of the account blocks this one', () => {
+  const statuses = {
+    a: { ...healthy, reserve: { accountSources: ['a', 'b'] } },
+    b: { ok: false, exhaustedUntil: future, reserve: { accountSources: ['a', 'b'] } },
+  };
+  expect(executorStatus(codex, openai, statuses.a, now).kind).toBe('ready');
+  expect(executorStatus(codex, openai, statuses.a, now, { statuses }).kind).toBe('exhausted');
+  expect(accountStatus({ id: 'a', ...openai }, statuses).exhaustedUntil).toBe(new Date(future).toISOString());
 });

@@ -147,6 +147,47 @@ export function modelQuota(source, reading, modelId) {
   return reading;
 }
 
+function markTime(value) {
+  const ms = typeof value === 'number' ? value : typeof value === 'string' ? Date.parse(value) : NaN;
+  return Number.isFinite(ms) ? ms : null;
+}
+
+// An exhaustion mark on any source of a shared account, even a switched-off one, blocks the whole account.
+export function sharedExhaustedUntil(reading, statuses) {
+  const ids = reading?.reserve?.accountSources;
+  const marks = [reading?.exhaustedUntil, ...(Array.isArray(ids) ? ids : []).map((id) => statuses?.[id]?.exhaustedUntil)];
+  let latest = null;
+  for (const mark of marks) {
+    const ms = markTime(mark);
+    if (ms !== null && (latest === null || ms > latest)) latest = ms;
+  }
+  return latest === null ? reading?.exhaustedUntil ?? null : new Date(latest).toISOString();
+}
+
+// Status of a source with the freshest limits and the latest exhaustion mark of its account.
+export function accountStatus(source, statuses, modelId) {
+  if (!source) return undefined;
+  const reading = statuses?.[source.id];
+  if (!reading) return reading;
+  const accountSources = reading.reserve?.accountSources;
+  if (!Array.isArray(accountSources) || accountSources.length < 2) return modelQuota(source, reading, modelId);
+
+  let latest = null;
+  let latestAt = -Infinity;
+  for (const id of accountSources) {
+    const candidate = statuses[id];
+    if (candidate?.ok !== true || !Array.isArray(candidate.windows)) continue;
+    const at = markTime(candidate.observedAt ?? candidate.at) ?? 0;
+    if (at > latestAt) {
+      latest = candidate;
+      latestAt = at;
+    }
+  }
+  const merged = latest ? { ...reading, ok: true, plan: latest.plan ?? reading.plan, windows: latest.windows } : reading;
+  const exhaustedUntil = sharedExhaustedUntil(reading, statuses);
+  return modelQuota(source, exhaustedUntil ? { ...merged, exhaustedUntil } : merged, modelId);
+}
+
 export function accountReserve(reading, now = Date.now()) {
   const reserve = reading?.reserve;
   if (!reserve?.blocked || !reserve.resetsAt || !(new Date(reserve.resetsAt).getTime() <= now)) return reserve;

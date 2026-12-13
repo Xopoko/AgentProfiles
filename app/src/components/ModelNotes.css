@@ -1,0 +1,106 @@
+.mn {
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+}
+
+.mn h3 { font-size: 15px; font-weight: 600; letter-spacing: -.2px; }
+
+.mn-help {
+  margin-top: 4px;
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 1.45;
+  text-wrap: pretty;
+}
+
+.mn-tags {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-height: 46px;
+  margin-top: 10px;
+  padding: 7px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--bg);
+  transition: border-color 150ms var(--ease);
+}
+
+.mn-tags:focus-within { border-color: var(--accent); }
+
+.mn-tags .ap-tag {
+  gap: 2px;
+  height: 28px;
+  max-width: 100%;
+  padding-inline: 9px 2px;
+  font-size: 13.5px;
+}
+
+.mn-tags .ap-tag > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mn-tags .ap-tag .icon-btn { flex: none; width: 22px; height: 22px; margin: 0; color: inherit; }
+
+.mn-tags input {
+  flex: 1;
+  min-width: 90px;
+  min-height: 28px;
+  padding: 0 4px;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  font-size: 14px;
+}
+
+.mn-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  margin-top: 6px;
+}
+
+.mn-suggestions button {
+  min-height: 26px;
+  max-width: 100%;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  transition: color 150ms var(--ease);
+}
+
+.mn-suggestions button:hover { color: var(--accent); }
+
+.mn-note { display: block; margin-top: 16px; }
+
+.mn-note > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+  font-size: 13.5px;
+  font-weight: 570;
+}
+
+.mn-note-strong svg { color: var(--ok); }
+.mn-note-avoid svg { color: var(--warn); }
+
+.mn-note textarea {
+  display: block;
+  width: 100%;
+  min-height: 74px;
+  padding: 9px 11px;
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.mn-note textarea:focus { border-color: var(--accent); outline: 0; }

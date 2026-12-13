@@ -19,7 +19,9 @@ import {
   SANDBOX_MODES,
   TASK_SCOPES,
   SOURCE_KINDS,
+  VENDOR_GROUPS,
   agentLabel,
+  checkModelCompatibility,
   compatibleModelsFor,
   compatibleSourcesFor,
   defaultEffortFor,
@@ -27,13 +29,16 @@ import {
   defaultSourceForAgent,
   executorDisplayTitle,
   getMainLockState,
+  hasEffortSuffix,
+  inferModelVendor,
   isMainSource,
   modelEfforts,
   modelLabel,
 } from '../domain/catalog.js';
-import { formatCountdown, getSourceUsage, quotaPercent, windowLabel } from '../domain/format.js';
-import { AgentGlyph } from './nodes/AgentGlyph.jsx';
-import { SourceLimits } from './SourceLimits.jsx';
+import { RUNNERS, fitExecutor, isRoutablePair, retargetExecutor } from '../domain/selection.js';
+import { accountStatus, formatCountdown, getSourceUsage, quotaPercent, windowLabel } from '../domain/format.js';
+import { queueExecutors, queueOrder } from '../domain/queue.js';
+import { AgentGlyph, ModelGlyph } from './nodes/AgentGlyph.jsx';
 import './InspectorPanel.css';
 
 export function InspectorPanel({
@@ -47,36 +52,22 @@ export function InspectorPanel({
   onMutate,
   onDuplicateExecutor,
   onDeleteExecutor,
-  onDeleteLevel,
-  onAddExecutor,
-  onMoveLevel,
-  onAddSource,
   onDeleteSource,
   onCollapse,
-  hoveredSourceId,
-  onHoverSource,
+  renderExecutorExtra,
   nowMs,
 }) {
-  const [showAllSources, setShowAllSources] = useState(false);
   if (!scheme) return null;
 
-  const sources = scheme.sources || [];
-  const levels = scheme.subagents?.levels || [];
-  const orchestrators = scheme.orchestrators || [];
+  const isObject = (value) => value !== null && typeof value === 'object';
+  const sources = (Array.isArray(scheme.sources) ? scheme.sources : []).filter(isObject);
+  const orchestrators = (Array.isArray(scheme.orchestrators) ? scheme.orchestrators : []).filter(isObject);
 
   // Resolve selected entity
   let entity = null;
   if (selected?.type === 'executor') {
-    for (const lvl of levels) {
-      const found = (lvl.executors || []).find((e) => e.id === selected.id);
-      if (found) {
-        entity = { type: 'executor', executor: found, level: lvl };
-        break;
-      }
-    }
-  } else if (selected?.type === 'level') {
-    const idx = levels.findIndex((l) => l.id === selected.id);
-    if (idx >= 0) entity = { type: 'level', level: levels[idx], index: idx };
+    const found = queueExecutors(scheme).find((e) => e.id === selected.id);
+    if (found) entity = { type: 'executor', executor: found };
   } else if (selected?.type === 'orchestrator') {
     const found = orchestrators.find((o) => o.id === selected.id);
     if (found) entity = { type: 'orchestrator', orchestrator: found };
@@ -92,48 +83,29 @@ export function InspectorPanel({
       {!entity && (
         <GlobalInspector
           scheme={scheme}
-          status={status}
           problems={problems}
           onMutate={onMutate}
           onSelect={onSelect}
-          onAddSource={onAddSource}
           onCollapse={onCollapse}
-          hoveredSourceId={hoveredSourceId}
-          onHoverSource={onHoverSource}
-          nowMs={nowMs}
-          showAllSources={showAllSources}
-          onToggleSources={() => setShowAllSources((value) => !value)}
         />
       )}
       {entity?.type === 'executor' && (
         <ExecutorInspector
+          key={entity.executor.id}
           executor={entity.executor}
-          level={entity.level}
+          scheme={scheme}
           sources={sources}
           catalog={catalog}
           onClose={onClearSelection}
           onMutate={onMutate}
           onDuplicate={() => onDuplicateExecutor(entity.executor.id)}
           onDelete={() => onDeleteExecutor(entity.executor.id)}
-        />
-      )}
-      {entity?.type === 'level' && (
-        <LevelInspector
-          level={entity.level}
-          index={entity.index}
-          total={levels.length}
-          sources={sources}
-          catalog={catalog}
-          onClose={onClearSelection}
-          onSelect={onSelect}
-          onMutate={onMutate}
-          onAddExecutor={onAddExecutor}
-          onMoveLevel={onMoveLevel}
-          onDeleteLevel={onDeleteLevel}
+          extra={renderExecutorExtra?.(entity.executor)}
         />
       )}
       {entity?.type === 'orchestrator' && (
         <OrchestratorInspector
+          key={entity.orchestrator.id}
           orchestrator={entity.orchestrator}
           sources={sources}
           catalog={catalog}
@@ -144,7 +116,7 @@ export function InspectorPanel({
       {entity?.type === 'source' && (
         <SourceInspector
           source={entity.source}
-          sourceStatus={status?.sources?.[entity.source.id] || null}
+          sourceStatus={accountStatus(entity.source, status?.sources) || null}
           scheme={scheme}
           onClose={onClearSelection}
           onMutate={onMutate}
@@ -164,20 +136,7 @@ export function InspectorPanel({
   );
 }
 
-function GlobalInspector({
-  scheme,
-  status,
-  problems,
-  onMutate,
-  onSelect,
-  onAddSource,
-  onCollapse,
-  hoveredSourceId,
-  onHoverSource,
-  nowMs,
-  showAllSources,
-  onToggleSources,
-}) {
+function GlobalInspector({ scheme, problems, onMutate, onSelect, onCollapse }) {
   const enabled = scheme.subagents?.enabled !== false;
   const sandbox = scheme.subagents?.sandbox || 'workspace-write';
 
@@ -185,7 +144,7 @@ function GlobalInspector({
     <div className="insp-body scheme-settings">
       <div className="panel-head">
         <Sliders size={20} className="insp-head-icon" aria-hidden="true" />
-        <h2>Настройки схемы</h2>
+        <h2>Настройки</h2>
         <button
           type="button"
           className="icon-btn"
@@ -202,7 +161,7 @@ function GlobalInspector({
           <div className="notice notice-error">
             <AlertCircle size={15} />
             <div>
-              <strong>Ошибки схемы</strong>
+              <strong>Ошибки в настройках</strong>
               <ul className="notice-list">
                 {problems.map((p, i) => (
                   <li key={i}>{typeof p === 'string' ? p : p?.message || String(p)}</li>
@@ -234,8 +193,8 @@ function GlobalInspector({
           </div>
           <p id="routing-hint">
             {enabled
-              ? 'Если лимит исчерпан, задача переходит на следующий уровень.'
-              : 'Субагенты используют модели оркестратора.'}
+              ? 'Поручения берут карточки по очереди. Если у карточки кончился лимит, задачу берёт следующая.'
+              : 'Поручения выполняет сам ведущий агент.'}
           </p>
         </section>
 
@@ -273,22 +232,11 @@ function GlobalInspector({
           onClick={() => onSelect({ type: 'rules' })}
         >
           <BookOpen size={19} aria-hidden="true" />
-          <span>Правила выбора</span>
+          <span>Указания ведущему</span>
           <span className="settings-count">{scheme.rules?.models?.length || 0}</span>
           <ChevronRight size={16} aria-hidden="true" />
         </button>
 
-        <SourceLimits
-          sources={scheme.sources || []}
-          status={status?.sources}
-          nowMs={nowMs}
-          onSelect={onSelect}
-          onAddSource={onAddSource}
-          hoveredSourceId={hoveredSourceId}
-          onHoverSource={onHoverSource}
-          showAll={showAllSources}
-          onToggle={onToggleSources}
-        />
       </div>
     </div>
   );
@@ -302,33 +250,56 @@ function takesAnyModel(executor, src) {
   return false;
 }
 
+function modelGroups(models, catalog) {
+  return VENDOR_GROUPS.map((group) => ({
+    ...group,
+    models: models.filter((m) => inferModelVendor(m.id, catalog) === group.id),
+  })).filter((group) => group.models.length);
+}
+
+function retargetNote(result, model, sources, catalog) {
+  if (!result.ok) return `Ни один агент не запускает ${modelLabel(model, catalog)}`;
+  if (!result.switched) return '';
+  const source = sources.find((s) => s.id === result.source);
+  const title = executorDisplayTitle({ agent: result.agent }, source, catalog);
+  return `${modelLabel(result.model, catalog)} запускает ${agentLabel(result.agent, catalog)} — карточка переведена на ${title}`;
+}
+
 function ExecutorInspector({
   executor,
-  level,
+  scheme,
   sources,
   catalog,
   onClose,
   onMutate,
   onDuplicate,
   onDelete,
+  extra,
 }) {
+  const [note, setNote] = useState('');
+  const [customModel, setCustomModel] = useState('');
   const src = sources.find((s) => s.id === executor.source) || null;
   const compatSources = compatibleSourcesFor(executor.agent, sources, catalog);
-  const allSources = compatSources.length ? compatSources : sources;
-  const sourceList = allSources.some((s) => s.id === executor.source)
-    ? allSources
-    : [src, ...allSources].filter(Boolean);
+  const sourceList = compatSources.some((s) => s.id === executor.source)
+    ? compatSources
+    : [src, ...compatSources].filter(Boolean);
+  const agentList = (catalog?.agents || []).filter((a) => RUNNERS.has(a.id) || a.id === executor.agent);
+  const supported = isRoutablePair(executor.agent, src, catalog);
 
   const compatModels = compatibleModelsFor(executor.agent, src, catalog);
-  const modelList = compatModels.some((m) => m.id === executor.model)
-    ? compatModels
-    : [{ id: executor.model, label: modelLabel(executor.model, catalog) }, ...compatModels];
+  const catalogModels = (catalog?.models || []).filter((m) => m?.id && !m.hidden);
+  const modelList = catalogModels.some((m) => m.id === executor.model)
+    ? catalogModels
+    : [{ id: executor.model, label: modelLabel(executor.model, catalog) }, ...catalogModels];
+  const runsHere = (modelId) => supported && checkModelCompatibility(executor.agent, modelId, src, catalog).ok;
 
   const efforts = modelEfforts(executor.model, executor.agent, catalog);
+  const showEffort = efforts.length > 0 || (Boolean(executor.effort) && !hasEffortSuffix(executor.model));
   const allowedModels = Array.isArray(executor.models) ? executor.models : null;
   const allAllowed = !allowedModels || allowedModels.length === 0;
   const anyModel = takesAnyModel(executor, src);
   const isOff = Boolean(executor.off);
+  const position = queueOrder(scheme).findIndex((e) => e.id === executor.id) + 1;
 
   const updateExecutor = (label, patchFn) => {
     onMutate(label, (draft) => {
@@ -350,35 +321,37 @@ function ExecutorInspector({
       defaultSourceForAgent(nextAgent, sources, catalog);
     const nextModel = defaultModelFor(nextAgent, nextSrc, catalog);
     const nextEffort = defaultEffortFor(nextModel, nextAgent, catalog);
+    setNote('');
     updateExecutor(`Агент: ${agentLabel(nextAgent, catalog)}`, (ex) => {
       ex.agent = nextAgent;
       if (nextSrc) ex.source = nextSrc.id;
       ex.model = nextModel;
       if (nextEffort) ex.effort = nextEffort;
       else delete ex.effort;
-      if (nextAgent !== 'codex') delete ex.clean;
+      if (nextAgent === 'codex') ex.clean = true;
       delete ex.models;
+      fitExecutor(ex, nextSrc, catalog);
     });
   };
 
   const handleSourceChange = (nextSourceId) => {
     const nextSrc = sources.find((s) => s.id === nextSourceId) || null;
-    const compat = compatibleModelsFor(executor.agent, nextSrc, catalog);
-    const keepModel = compat.some((m) => m.id === executor.model);
-    const nextModel = keepModel ? executor.model : defaultModelFor(executor.agent, nextSrc, catalog);
-    updateExecutor(`Источник: ${nextSrc?.name || nextSourceId}`, (ex) => {
+    setNote('');
+    updateExecutor(`Аккаунт: ${nextSrc?.name || nextSourceId}`, (ex) => {
       ex.source = nextSourceId;
-      ex.model = nextModel;
+      fitExecutor(ex, nextSrc, catalog);
     });
   };
 
-  const handleModelChange = (nextModel) => {
-    const nextEfforts = modelEfforts(nextModel, executor.agent, catalog);
-    updateExecutor(`Модель: ${modelLabel(nextModel, catalog)}`, (ex) => {
-      ex.model = nextModel;
-      if (ex.effort && nextEfforts.length && !nextEfforts.includes(ex.effort)) {
-        ex.effort = nextEfforts[nextEfforts.length - 1];
-      }
+  // Every model choice, typed or picked, goes through retargetExecutor.
+  const handleModelChange = (rawModel) => {
+    const nextModel = rawModel.trim();
+    if (!nextModel) return;
+    const preview = retargetExecutor(structuredClone(scheme), executor.id, nextModel, catalog);
+    setNote(retargetNote(preview, nextModel, sources, catalog));
+    if (!preview.ok || (preview.model === executor.model && !preview.switched)) return;
+    onMutate(`Модель: ${modelLabel(preview.model, catalog)}`, (draft) => {
+      retargetExecutor(draft, executor.id, nextModel, catalog);
     });
   };
 
@@ -401,10 +374,9 @@ function ExecutorInspector({
   return (
     <div className="insp-body">
       <div className="panel-head">
-        <AgentGlyph agentId={executor.agent} size={20} />
-        <h2>{agentLabel(executor.agent, catalog)}</h2>
-        <span className="insp-id">{executor.id}</span>
-        <button type="button" className="icon-btn" onClick={onClose} aria-label="Закрыть инспектор">
+        <ModelGlyph modelId={executor.model} agentId={executor.agent} size={22} catalog={catalog} />
+        <h2 title={executor.id}>{modelLabel(executor.model, catalog)}</h2>
+        <button type="button" className="icon-btn" onClick={onClose} aria-label="Закрыть карточку">
           <X size={15} />
         </button>
       </div>
@@ -413,9 +385,13 @@ function ExecutorInspector({
         <div className="insp-section">
           <div className="switch-row">
             <div>
-              <div className="row-label">Включён</div>
+              <div className="row-label">Берёт задачи</div>
               <div className="row-hint">
-                {isOff ? 'Пропускается в маршруте, остаётся на месте' : `Участвует в маршруте (${level.id})`}
+                {isOff
+                  ? 'Выключена и пропускается, место в очереди сохраняется'
+                  : supported
+                    ? `${position}-я в очереди`
+                    : 'Маршрутизатор пропускает эту связку'}
               </div>
             </div>
             <button
@@ -423,9 +399,9 @@ function ExecutorInspector({
               className="switch"
               role="switch"
               aria-checked={!isOff}
-              aria-label="Исполнитель включён"
+              aria-label="Карточка берёт задачи"
               onClick={() =>
-                updateExecutor(isOff ? 'Исполнитель включён' : 'Исполнитель выключен', (ex) => {
+                updateExecutor(isOff ? 'Карточка включена' : 'Карточка выключена', (ex) => {
                   if (isOff) delete ex.off;
                   else ex.off = true;
                 })
@@ -436,19 +412,66 @@ function ExecutorInspector({
 
         <div className="insp-section insp-fields">
           <label className="field">
+            <span>Модель</span>
+            <select value={executor.model} onChange={(e) => handleModelChange(e.target.value)}>
+              {modelGroups(modelList, catalog).map((group) => (
+                <optgroup key={group.id} label={group.label}>
+                  {group.models.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {modelLabel(m.id, catalog)} ({m.id}){m.id !== executor.model && !runsHere(m.id) ? ' · другой агент' : ''}
+                    </option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+          </label>
+          <form
+            className="field insp-custom-model"
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleModelChange(customModel);
+              setCustomModel('');
+            }}
+          >
+            <input
+              type="text"
+              value={customModel}
+              placeholder="Другая модель: id"
+              aria-label="Другая модель"
+              onChange={(e) => setCustomModel(e.target.value)}
+            />
+          </form>
+          {note && (
+            <div className="notice insp-note" role="status" data-testid="executor-retarget-note">
+              <AlertCircle size={15} />
+              <span>{note}</span>
+            </div>
+          )}
+
+          <label className="field">
             <span>Агент</span>
             <select value={executor.agent} onChange={(e) => handleAgentChange(e.target.value)}>
-              {(catalog?.agents || []).map((a) => (
-                <option key={a.id} value={a.id}>
+              {agentList.map((a) => (
+                <option key={a.id} value={a.id} disabled={!RUNNERS.has(a.id)}>
                   {a.name}
-                  {!a.installed ? ' (не установлен)' : ''}
+                  {!RUNNERS.has(a.id) ? ' (не поддерживается)' : !a.installed ? ' (не установлен)' : ''}
                 </option>
               ))}
             </select>
           </label>
+          {!supported && (
+            <div className="notice notice-error insp-note" role="status">
+              <AlertCircle size={15} />
+              <span>
+                {!RUNNERS.has(executor.agent)
+                  ? 'Маршрутизатор пропускает этого агента. Выберите другой.'
+                  : 'Этот агент не работает с выбранным аккаунтом.'}
+              </span>
+            </div>
+          )}
 
           <label className="field">
-            <span>Источник</span>
+            <span>Аккаунт</span>
             <select value={executor.source} onChange={(e) => handleSourceChange(e.target.value)}>
               {sourceList.map((s) => (
                 <option key={s.id} value={s.id}>
@@ -459,18 +482,7 @@ function ExecutorInspector({
             </select>
           </label>
 
-          <label className="field">
-            <span>Модель по умолчанию</span>
-            <select value={executor.model} onChange={(e) => handleModelChange(e.target.value)}>
-              {modelList.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {modelLabel(m.id, catalog)} ({m.id})
-                </option>
-              ))}
-            </select>
-          </label>
-
-          {(efforts.length > 0 || executor.effort) && (
+          {showEffort && (
             <label className="field">
               <span>Effort</span>
               <select
@@ -528,14 +540,13 @@ function ExecutorInspector({
                 type="button"
                 className="switch sm"
                 role="switch"
-                aria-checked={Boolean(executor.clean)}
+                aria-checked={executor.clean !== false}
                 aria-label="Чистый профиль Codex"
                 onClick={() =>
                   updateExecutor(
-                    executor.clean ? 'Чистый профиль выключен' : 'Чистый профиль включён',
+                    executor.clean !== false ? 'Чистый профиль выключен' : 'Чистый профиль включён',
                     (ex) => {
-                      if (ex.clean) delete ex.clean;
-                      else ex.clean = true;
+                      ex.clean = ex.clean === false;
                     }
                   )
                 }
@@ -547,7 +558,7 @@ function ExecutorInspector({
         <div className="insp-section">
           <div className="field">
             <div className="field-row">
-              <span>Разрешённые модели по тегу</span>
+              <span>Модели по тегу</span>
               <button
                 type="button"
                 className="link-btn"
@@ -566,7 +577,7 @@ function ExecutorInspector({
             </div>
             {allAllowed ? (
               <div className="row-hint">
-                {anyModel ? 'Берёт все совместимые модели агента на этом источнике' : 'Запускает только свою модель, другие теги не берёт'}
+                {anyModel ? 'Берёт все совместимые модели агента на этом аккаунте' : 'Запускает только свою модель, другие теги не берёт'}
               </div>
             ) : (
               <div className="check-chips">
@@ -587,6 +598,7 @@ function ExecutorInspector({
             )}
           </div>
         </div>
+        {extra}
       </div>
 
       <div className="insp-foot">
@@ -603,131 +615,6 @@ function ExecutorInspector({
   );
 }
 
-function LevelInspector({
-  level,
-  index,
-  total,
-  sources,
-  catalog,
-  onClose,
-  onSelect,
-  onMutate,
-  onAddExecutor,
-  onMoveLevel,
-  onDeleteLevel,
-}) {
-  const execs = level.executors || [];
-  const anyOn = execs.some((e) => !e.off);
-  const canDelete = execs.length === 0;
-
-  return (
-    <div className="insp-body">
-      <div className="panel-head">
-        <h2>Уровень {index + 1}</h2>
-        <button type="button" className="icon-btn" onClick={onClose} aria-label="Закрыть инспектор">
-          <X size={15} />
-        </button>
-      </div>
-
-      <div className="insp-scroll">
-        <div className="insp-section">
-          <div className="btn-row">
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={index === 0}
-              onClick={() => onMoveLevel(index, index - 1)}
-              title="Переместить выше (Alt+↑)"
-            >
-              <ArrowUp size={13} />
-              Выше
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm"
-              disabled={index >= total - 1}
-              onClick={() => onMoveLevel(index, index + 1)}
-              title="Переместить ниже (Alt+↓)"
-            >
-              <ArrowDown size={13} />
-              Ниже
-            </button>
-          </div>
-        </div>
-
-        {execs.length > 0 && (
-          <div className="insp-section">
-            <div className="switch-row compact">
-              <div>
-                <div className="row-label">Все исполнители уровня</div>
-              </div>
-              <button
-                type="button"
-                className="switch sm"
-                role="switch"
-                aria-checked={anyOn}
-                aria-label="Переключить весь уровень"
-                onClick={() =>
-                  onMutate(
-                    anyOn ? `Уровень ${index + 1} выключен` : `Уровень ${index + 1} включён`,
-                    (draft) => {
-                      const target = draft.subagents.levels.find((l) => l.id === level.id);
-                      if (!target) return;
-                      for (const ex of target.executors) {
-                        if (anyOn) ex.off = true;
-                        else delete ex.off;
-                      }
-                    }
-                  )
-                }
-              />
-            </div>
-
-            <ul className="insp-list">
-              {execs.map((ex) => {
-                const src = sources.find((s) => s.id === ex.source);
-                return (
-                  <li key={ex.id}>
-                    <button
-                      type="button"
-                      className={`insp-list-btn ${ex.off ? 'is-off' : ''}`}
-                      onClick={() => onSelect({ type: 'executor', id: ex.id })}
-                    >
-                      <AgentGlyph agentId={ex.agent} size={13} />
-                      <span>{executorDisplayTitle(ex, src, catalog)}</span>
-                      <small>{modelLabel(ex.model, catalog)}</small>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          </div>
-        )}
-
-        <button type="button" className="btn btn-full" onClick={(event) => onAddExecutor(level.id, event.currentTarget)}>
-          <Plus size={16} /> Добавить исполнителя
-        </button>
-        {execs.length === 0 && (
-          <p className="insp-tip">Уровень пуст. Перетащите сюда агента из библиотеки или исполнителя с другого уровня.</p>
-        )}
-      </div>
-
-      <div className="insp-foot">
-        <button
-          type="button"
-          className="btn btn-sm btn-danger-ghost"
-          disabled={!canDelete}
-          title={canDelete ? 'Удалить пустой уровень' : 'Сначала перенесите или удалите исполнителей'}
-          onClick={() => onDeleteLevel(level.id)}
-        >
-          <Trash2 size={13} />
-          Удалить уровень
-        </button>
-      </div>
-    </div>
-  );
-}
-
 function OrchestratorInspector({ orchestrator, sources, catalog, onClose, onMutate }) {
   const isCodex = orchestrator.agent === 'codex' || orchestrator.id === 'codex';
   const isOff = Boolean(orchestrator.off);
@@ -735,10 +622,11 @@ function OrchestratorInspector({ orchestrator, sources, catalog, onClose, onMuta
   const compatSources = compatibleSourcesFor(orchestrator.agent, sources, catalog);
   const sourceList = compatSources.length ? compatSources : sources;
   const compatModels = compatibleModelsFor(orchestrator.agent, src, catalog);
-  const models = orchestrator.models || [];
-  const [addModelId, setAddModelId] = useState(
-    () => compatModels.find((m) => !models.some((x) => x.model === m.id))?.id || compatModels[0]?.id || ''
-  );
+  const models = Array.isArray(orchestrator.models) ? orchestrator.models : [];
+  // Only a model offered for this card and not yet in its chain can be added.
+  const addable = compatModels.filter((m) => !models.some((x) => x?.model === m.id));
+  const [addModelId, setAddModelId] = useState('');
+  const addValue = addable.some((m) => m.id === addModelId) ? addModelId : addable[0]?.id || '';
 
   const updateOrch = (label, patchFn) => {
     onMutate(label, (draft) => {
@@ -797,30 +685,17 @@ function OrchestratorInspector({ orchestrator, sources, catalog, onClose, onMuta
         </div>
 
         <div className="insp-section insp-fields">
-          <label className="field">
+          <div className="field">
             <span>Агент</span>
-            <select
-              value={orchestrator.agent}
-              onChange={(e) =>
-                updateOrch(`Агент оркестратора: ${agentLabel(e.target.value, catalog)}`, (o) => {
-                  o.agent = e.target.value;
-                })
-              }
-            >
-              {(catalog?.agents || []).map((a) => (
-                <option key={a.id} value={a.id}>
-                  {a.name}
-                </option>
-              ))}
-            </select>
-          </label>
+            <div className="insp-static">{agentLabel(orchestrator.agent, catalog)}</div>
+          </div>
 
           <label className="field">
-            <span>Источник</span>
+            <span>Аккаунт</span>
             <select
               value={orchestrator.source}
               onChange={(e) =>
-                updateOrch('Источник оркестратора изменён', (o) => {
+                updateOrch('Аккаунт ведущего изменён', (o) => {
                   o.source = e.target.value;
                 })
               }
@@ -844,6 +719,7 @@ function OrchestratorInspector({ orchestrator, sources, catalog, onClose, onMuta
 
           <div className="chain-editor">
             {models.map((entry, idx) => {
+              if (!entry || typeof entry !== 'object') return null;
               const effList = modelEfforts(entry.model, orchestrator.agent, catalog);
               return (
                 <div className={`chain-row ${entry.off ? 'is-off' : ''}`} key={`${entry.model}-${idx}`}>
@@ -937,8 +813,9 @@ function OrchestratorInspector({ orchestrator, sources, catalog, onClose, onMuta
           </div>
 
           <div className="add-row">
-            <select value={addModelId} onChange={(e) => setAddModelId(e.target.value)}>
-              {compatModels.map((m) => (
+            <select value={addValue} onChange={(e) => setAddModelId(e.target.value)} disabled={!addable.length}>
+              {!addable.length && <option value="">Нет моделей для добавления</option>}
+              {addable.map((m) => (
                 <option key={m.id} value={m.id}>
                   {modelLabel(m.id, catalog)}
                 </option>
@@ -947,12 +824,14 @@ function OrchestratorInspector({ orchestrator, sources, catalog, onClose, onMuta
             <button
               type="button"
               className="btn btn-sm"
-              disabled={!addModelId}
+              disabled={!addValue}
+              aria-label="Добавить модель в цепочку"
               onClick={() => {
-                if (!addModelId) return;
-                updateOrch(`Добавлена модель ${modelLabel(addModelId, catalog)}`, (o) => {
-                  const defEff = isCodex ? defaultEffortFor(addModelId, orchestrator.agent, catalog) : undefined;
-                  o.models.push(defEff ? { model: addModelId, effort: defEff } : { model: addModelId });
+                if (!addValue) return;
+                updateOrch(`Добавлена модель ${modelLabel(addValue, catalog)}`, (o) => {
+                  if (o.models.some((m) => m?.model === addValue)) return;
+                  const defEff = isCodex ? defaultEffortFor(addValue, orchestrator.agent, catalog) : undefined;
+                  o.models.push(defEff ? { model: addValue, effort: defEff } : { model: addValue });
                 });
               }}
             >
@@ -1012,9 +891,9 @@ function SourceInspector({ source, sourceStatus, scheme, onClose, onMutate, onDe
         <div className="insp-section">
           <div className="switch-row">
             <div>
-              <div className="row-label">Источник включён</div>
+              <div className="row-label">Аккаунт включён</div>
               <div className="row-hint">
-                {isOff ? 'Исполнители на этом источнике пропускаются' : 'Доступен для исполнителей'}
+                {isOff ? 'Карточки этого аккаунта пропускаются' : 'Карточки этого аккаунта берут задачи'}
               </div>
             </div>
             <button
@@ -1022,7 +901,7 @@ function SourceInspector({ source, sourceStatus, scheme, onClose, onMutate, onDe
               className="switch"
               role="switch"
               aria-checked={!isOff}
-              aria-label="Источник включён"
+              aria-label="Аккаунт включён"
               onClick={() =>
                 updateSource(isOff ? `${source.name} включён` : `${source.name} выключен`, (s) => {
                   if (isOff) delete s.off;
@@ -1040,7 +919,7 @@ function SourceInspector({ source, sourceStatus, scheme, onClose, onMutate, onDe
               type="text"
               value={source.name || ''}
               onChange={(e) =>
-                updateSource('Название источника изменено', (s) => {
+                updateSource('Название аккаунта изменено', (s) => {
                   s.name = e.target.value;
                 })
               }
@@ -1055,7 +934,7 @@ function SourceInspector({ source, sourceStatus, scheme, onClose, onMutate, onDe
                 value={source.home || ''}
                 placeholder="C:\Users\…\.codex"
                 onChange={(e) =>
-                  updateSource('Путь источника изменён', (s) => {
+                  updateSource('Папка аккаунта изменена', (s) => {
                     if (e.target.value) s.home = e.target.value;
                     else delete s.home;
                   })
@@ -1072,7 +951,7 @@ function SourceInspector({ source, sourceStatus, scheme, onClose, onMutate, onDe
                 value={source.url || ''}
                 placeholder="http://127.0.0.1:8081"
                 onChange={(e) =>
-                  updateSource('URL источника изменён', (s) => {
+                  updateSource('Адрес сервера изменён', (s) => {
                     s.url = e.target.value;
                   })
                 }
@@ -1093,7 +972,7 @@ function SourceInspector({ source, sourceStatus, scheme, onClose, onMutate, onDe
                   })
                 }
               />
-              <small className="row-hint">Сам ключ в схеме не хранится — указывается только имя переменной.</small>
+              <small className="row-hint">Сам ключ в настройках не хранится — указывается только имя переменной.</small>
             </label>
           )}
 
@@ -1102,12 +981,12 @@ function SourceInspector({ source, sourceStatus, scheme, onClose, onMutate, onDe
               <div>
                 <div className="row-label">
                   {mainLock.locked && <Lock size={12} className="inline-lock" aria-hidden="true" />}
-                  Автоматические ресеты
+                  Автосброс лимита
                 </div>
                 <div className="row-hint" data-testid="source-resets-hint">
                   {mainLock.locked
                     ? mainLock.hint
-                    : 'Тратить кредит ресета, когда кончились источники уровня'}
+                    : 'Тратить кредит сброса, когда у карточек этого аккаунта кончился лимит'}
                 </div>
               </div>
               <button
@@ -1115,14 +994,14 @@ function SourceInspector({ source, sourceStatus, scheme, onClose, onMutate, onDe
                 className="switch sm"
                 role="switch"
                 data-testid="source-resets-switch"
-                disabled={mainLock.locked}
-                aria-disabled={mainLock.locked}
-                aria-checked={mainLock.locked ? false : Boolean(source.resets)}
-                aria-label="Автоматические ресеты"
+                disabled={mainLock.locked && !source.resets}
+                aria-disabled={mainLock.locked && !source.resets}
+                aria-checked={Boolean(source.resets)}
+                aria-label="Автосброс лимита"
                 onClick={() => {
-                  if (mainLock.locked) return;
+                  if (mainLock.locked && !source.resets) return;
                   updateSource(
-                    source.resets ? `${source.name}: ресеты выкл` : `${source.name}: ресеты авто`,
+                    source.resets ? `${source.name}: автосброс выключен` : `${source.name}: автосброс включён`,
                     (s) => {
                       if (s.resets) delete s.resets;
                       else s.resets = true;
@@ -1161,7 +1040,7 @@ function SourceInspector({ source, sourceStatus, scheme, onClose, onMutate, onDe
               ))}
               {sourceStatus.resetCredits != null && (
                 <div className="insp-stat-line">
-                  <span>Кредиты ресета</span>
+                  <span>Кредиты сброса</span>
                   <strong>{sourceStatus.resetCredits}</strong>
                 </div>
               )}
@@ -1185,13 +1064,13 @@ function SourceInspector({ source, sourceStatus, scheme, onClose, onMutate, onDe
           disabled={usedCount > 0}
           title={
             usedCount > 0
-              ? `Источник используется (${usedCount}) — сначала переключите исполнителей`
-              : 'Удалить источник'
+              ? `Аккаунт используют карточки (${usedCount}) — сначала переключите их`
+              : 'Удалить аккаунт'
           }
           onClick={onDelete}
         >
           <Trash2 size={13} />
-          Удалить источник
+          Удалить аккаунт
         </button>
       </div>
     </div>
@@ -1217,7 +1096,7 @@ function RulesInspector({ rules, catalog, onClose, onMutate }) {
   return (
     <div className="insp-body">
       <div className="panel-head">
-        <h2>Правила выбора</h2>
+        <h2>Указания ведущему</h2>
         <button type="button" className="icon-btn" onClick={onClose} aria-label="Закрыть инспектор">
           <X size={15} />
         </button>

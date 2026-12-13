@@ -99,6 +99,29 @@ export function isMainSource(source) {
   return false;
 }
 
+// Same rule as route.mjs: Antigravity takes the effort from the model id suffix.
+const EFFORT_SUFFIX = /^gemini-[a-z0-9.-]+-(low|medium|high|xhigh)$/i;
+
+export function hasEffortSuffix(modelId) {
+  return typeof modelId === 'string' && EFFORT_SUFFIX.test(modelId.trim());
+}
+
+const CLAUDE_ALIASES = new Set(['sonnet', 'opus', 'fable', 'haiku']);
+
+// Same rule as resolveModelAlias in route.mjs: a Claude family name is its catalog id.
+export function resolveModelAlias(modelId) {
+  if (typeof modelId !== 'string') return '';
+  const trimmed = modelId.trim();
+  const lower = trimmed.toLowerCase();
+  if (!CLAUDE_ALIASES.has(lower)) return trimmed;
+  return KNOWN_MODELS.find((m) => m.id.startsWith(`claude-${lower}-`))?.id || trimmed;
+}
+
+export function sameModel(a, b) {
+  const left = resolveModelAlias(a).toLowerCase();
+  return Boolean(left) && left === resolveModelAlias(b).toLowerCase();
+}
+
 export function getMainLockState(source, sourceStatus) {
   if (isMainSource(source)) {
     return {
@@ -114,6 +137,14 @@ export function getMainLockState(source, sourceStatus) {
       isMainName: false,
       label: 'ресеты: нельзя',
       hint: 'тот же аккаунт, что Main — ресеты нельзя',
+    };
+  }
+  if (sourceStatus?.accountUnknown === true) {
+    return {
+      locked: true,
+      isMainName: false,
+      label: 'ресеты: нельзя',
+      hint: 'Аккаунт не определён — ресеты нельзя',
     };
   }
   return { locked: false, isMainName: false, label: '', hint: '' };
@@ -153,7 +184,7 @@ export function inferModelVendor(modelId, catalog) {
 }
 
 export function modelLabel(modelId, catalog) {
-  if (!modelId) return '—';
+  if (!modelId || typeof modelId !== 'string') return '—';
   if (modelId === 'unknown') return 'Не указана';
   const bare = modelId.includes('/') ? modelId.slice(modelId.lastIndexOf('/') + 1) : modelId;
 
@@ -171,7 +202,7 @@ export function modelLabel(modelId, catalog) {
     const base = `${family[0].toUpperCase()}${family.slice(1)} ${major}.${minor}`;
     return eff ? `${base} (${eff})` : base;
   }
-  const gptMatch = /^gpt-(\d+(?:\.\d+)?)-([a-z][a-z0-9-]*)$/i.exec(bare);
+  const gptMatch = /^gpt-(\d+(?:\.\d+)?)-([a-z][a-z0-9]*(?:-[a-z0-9]+)*)$/i.exec(bare);
   if (gptMatch) {
     const [, ver, family] = gptMatch;
     const pretty = family
@@ -205,6 +236,7 @@ export function vendorHumanName(vendor) {
 }
 
 export function modelEfforts(modelId, agentId, catalog) {
+  if (hasEffortSuffix(modelId)) return [];
   const fromCat = catalog?.models?.find((m) => m.id === modelId);
   if (Array.isArray(fromCat?.efforts)) return fromCat.efforts;
   const known = KNOWN_MODELS.find((m) => m.id === modelId);
@@ -219,6 +251,9 @@ export function modelEfforts(modelId, agentId, catalog) {
 
 export function checkSourceCompatibility(agentId, source, catalog) {
   if (!source) return { ok: false, reason: 'Источник не найден' };
+  if (agentId === 'codex' && source.kind !== 'subscription') {
+    return { ok: false, reason: 'Codex работает только с подпиской OpenAI' };
+  }
   const agentCat = catalog?.agents?.find((a) => a.id === agentId);
   const vendor = source.vendor || (source.kind === 'local' ? 'local' : 'other');
   if (Array.isArray(agentCat?.vendors) && agentCat.vendors.length) {
@@ -230,7 +265,7 @@ export function checkSourceCompatibility(agentId, source, catalog) {
   }
   if (agentId === 'opencode') return { ok: true };
   if (agentId === 'codex') {
-    if (vendor === 'openai' || vendor === 'openrouter' || source.kind === 'api') return { ok: true };
+    if (vendor === 'openai') return { ok: true };
     return { ok: false, reason: `Codex не работает с источником «${source.name}»` };
   }
   if (agentId === 'claude-code') {
@@ -257,10 +292,11 @@ export function checkModelCompatibility(agentId, modelId, source, catalog) {
     return { ok: false, reason: `${aLabel} не запускает ${vendorHumanName(mVendor)}` };
   }
 
-  const agentCat = catalog?.agents?.find((a) => a.id === agentId);
-  if (source && agentCat?.modelsBySource && agentCat.modelsBySource[source.id]) {
-    const allowed = agentCat.modelsBySource[source.id];
-    if (Array.isArray(allowed) && allowed.length && !allowed.includes(modelId)) {
+  // A local source runs only the models it offers; Claude Code reaches them as `local`.
+  const byAgent = catalog?.modelsByAgentSource?.[agentId];
+  if (source?.kind === 'local' && byAgent && !(agentId === 'claude-code' && modelId === 'local')) {
+    const offered = byAgent[source.id] || byAgent[source.vendor] || [];
+    if (!offered.some((m) => m?.id === modelId)) {
       return { ok: false, reason: `${aLabel} на ${source.name} не запускает ${modelLabel(modelId, catalog)}` };
     }
   }
@@ -273,10 +309,11 @@ export function checkModelCompatibility(agentId, modelId, source, catalog) {
   }
   if (agentId === 'claude-code') {
     if (source?.kind === 'local') {
-      if (modelId === 'local' || mVendor === 'local') return { ok: true };
+      if (modelId === 'local') return { ok: true };
       return { ok: false, reason: `На локальном источнике Claude Code запускает только локальную модель` };
     }
-    if (mVendor === 'anthropic' || modelId === 'local') return { ok: true };
+    if (mVendor === 'anthropic') return { ok: true };
+    if (modelId === 'local') return { ok: false, reason: 'Локальная модель запускается только на локальном источнике' };
     return { ok: false, reason: `Claude Code не запускает ${vendorHumanName(mVendor)}` };
   }
   if (agentId === 'antigravity') {
@@ -297,42 +334,45 @@ export function checkModelCompatibility(agentId, modelId, source, catalog) {
 }
 
 export function compatibleModelsFor(agentId, source, catalog) {
+  if (source && !checkSourceCompatibility(agentId, source, catalog).ok) return [];
   const byAgent = catalog?.modelsByAgentSource?.[agentId];
   if (byAgent && source) {
-    const direct = byAgent[source.id] || byAgent[source.vendor];
-    if (Array.isArray(direct) && direct.length) {
+    const direct = (byAgent[source.id] || byAgent[source.vendor] || []).filter((m) => m?.id);
+    if (direct.length) {
       const visible = direct.filter((m) => !m.hidden);
       if (visible.length) return visible;
       return direct;
     }
   }
-  const all = (catalog?.models?.length ? catalog.models : KNOWN_MODELS).filter((m) => !m.hidden);
-  const filtered = all.filter((m) => checkModelCompatibility(agentId, m.id, source, catalog).ok);
-  if (filtered.length) return filtered;
-  return all;
+  if (agentId === 'claude-code' && source?.kind === 'local') {
+    return [KNOWN_MODELS.find((m) => m.id === 'local')];
+  }
+  const all = (catalog?.models?.length ? catalog.models : KNOWN_MODELS).filter((m) => m?.id && !m.hidden);
+  return all.filter((m) => checkModelCompatibility(agentId, m.id, source, catalog).ok);
 }
 
 export function compatibleSourcesFor(agentId, sources, catalog) {
-  return (sources || []).filter((s) => checkSourceCompatibility(agentId, s, catalog).ok);
+  return (sources || []).filter((s) => s && typeof s === 'object' && checkSourceCompatibility(agentId, s, catalog).ok);
 }
 
 export function defaultSourceForAgent(agentId, sources, catalog) {
   const compat = compatibleSourcesFor(agentId, sources, catalog);
   const active = compat.find((s) => !s.off);
-  return active || compat[0] || sources?.[0] || null;
+  return active || compat[0] || null;
 }
 
+const PREFERRED_MODELS = {
+  codex: () => 'gpt-6.2-sol',
+  antigravity: () => 'gemini-4-neon-high',
+  copilot: (source) => source?.kind === 'local' ? 'qwen4' : 'auto',
+  'claude-code': (source) => source?.kind === 'local' ? 'local' : 'claude-sonnet-5-5',
+};
+
 export function defaultModelFor(agentId, source, catalog) {
-  if (agentId === 'codex') return 'gpt-6.2-sol';
-  if (agentId === 'antigravity') return 'gemini-4-neon-high';
-  if (agentId === 'copilot') {
-    return source?.kind === 'local' ? 'qwen4' : 'auto';
-  }
-  if (agentId === 'claude-code') {
-    return source?.kind === 'local' ? 'local' : 'claude-sonnet-5-5';
-  }
+  const preferred = PREFERRED_MODELS[agentId]?.(source);
   const compat = compatibleModelsFor(agentId, source, catalog);
-  return compat[0]?.id || 'gpt-6.2-sol';
+  if (preferred && (!compat.length || compat.some((m) => m.id === preferred))) return preferred;
+  return compat[0]?.id || preferred || 'gpt-6.2-sol';
 }
 
 export function defaultEffortFor(modelId, agentId, catalog) {

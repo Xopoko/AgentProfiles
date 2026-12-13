@@ -1,0 +1,25 @@
+.settings-drawer {
+  position: fixed;
+  z-index: 40;
+  top: var(--titlebar-h);
+  right: 0;
+  bottom: 0;
+  width: min(clamp(340px, 24vw, 420px), 100vw);
+  display: flex;
+  background: var(--panel-bg);
+  box-shadow: -12px 0 32px rgb(0 0 0 / .1), -1px 0 0 var(--line);
+  animation: settings-drawer-in 200ms var(--ease);
+}
+
+.settings-drawer > .inspector {
+  flex: 1;
+  border-left: 0;
+}
+
+@keyframes settings-drawer-in {
+  from { opacity: 0; transform: translateX(18px); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .settings-drawer { animation: none; }
+}

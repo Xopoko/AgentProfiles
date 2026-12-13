@@ -1,5 +1,8 @@
 import { inferModelVendor } from './catalog.js';
-import { accountReserve, currentWindows, formatResetLabel, modelQuota, quotaPercent, windowLabel } from './format.js';
+import {
+  accountReserve, currentWindows, formatResetLabel, modelQuota, quotaPercent, sharedExhaustedUntil, windowLabel,
+} from './format.js';
+import { RUNNERS } from './selection.js';
 
 const states = {
   ready: { tone: 'ok', label: 'Готов' },
@@ -37,12 +40,17 @@ export function executorStatus(
   source,
   sourceStatus,
   nowMs = Date.now(),
-  { subagentsEnabled = true, gateway } = {},
+  { subagentsEnabled = true, gateway, statuses } = {},
 ) {
+  if (!executor || typeof executor !== 'object') return state('unavailable', 'Некорректная запись исполнителя');
   if (executor.off) return state('disabled', 'Исполнитель выключен');
   if (source?.off) return state('disabled', 'Источник выключен');
   if (!subagentsEnabled) return state('disabled', 'Маршрутизация выключена');
+  if (!RUNNERS.has(executor.agent)) return state('unavailable', 'Маршрутизатор не запускает этого агента');
   if (!source) return state('unavailable', 'Источник не настроен');
+  if (executor.agent === 'codex' && source.kind !== 'subscription') {
+    return state('unavailable', 'Codex работает только с подпиской OpenAI');
+  }
 
   const model = typeof executor.model === 'string' ? executor.model.trim() : '';
   const needsGateway = executor.agent === 'claude-code' &&
@@ -51,6 +59,9 @@ export function executorStatus(
     return state('offline', 'Не отвечает шлюз Claude Code');
   }
 
+  if (statuses && sourceStatus) {
+    sourceStatus = { ...sourceStatus, exhaustedUntil: sharedExhaustedUntil(sourceStatus, statuses) };
+  }
   sourceStatus = modelQuota(source, sourceStatus, model);
   const reserve = accountReserve(sourceStatus, nowMs);
   const until = timestamp(sourceStatus?.exhaustedUntil);

@@ -19,13 +19,23 @@
 
 .accounts-page-title {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 14px;
   min-height: 48px;
   margin-bottom: 32px;
 }
+
+.accounts-heading { min-width: 0; }
+.accounts-heading h1 { margin-bottom: 4px; }
+.accounts-status .ap-row { gap: 6px; flex-wrap: wrap; margin: 0; font-size: 14px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.accounts-view .accounts-status .accounts-message { margin-top: 2px; }
+.accounts-refresh { min-height: 30px; padding: 4px 8px; }
+.accounts-refresh:disabled { color: var(--text-3); }
+
+.accounts-section { margin-top: 44px; }
+.accounts-section > h2 { margin-bottom: 6px; }
 
 .accounts-tools {
   display: flex;
@@ -105,9 +115,17 @@
 .accounts-source-table col:nth-child(2) { width: 23%; }
 .accounts-source-table col:nth-child(3) { width: 24%; }
 .accounts-source-table col:nth-child(4) { width: 14%; }
-.accounts-agent-table col:nth-child(1) { width: 25%; }
-.accounts-agent-table col:nth-child(2) { width: 27%; }
-.accounts-agent-table col:nth-child(3) { width: 23%; }
+.accounts-agent-table col:nth-child(1),
+.accounts-service-table col:nth-child(1) { width: 25%; }
+.accounts-agent-table col:nth-child(2),
+.accounts-service-table col:nth-child(2) { width: 23%; }
+.accounts-agent-table col:nth-child(3) { width: 24%; }
+.accounts-view :is(.accounts-agent-table, .accounts-service-table) td { height: 60px; }
+.accounts-identity strong, .accounts-service-table strong { font-weight: 560; }
+.ap-dot[data-up="false"] { background: var(--danger); }
+.accounts-version { flex-wrap: wrap; gap: 6px 12px; }
+.accounts-lead { gap: 10px; }
+.accounts-lead .icon-btn { margin-left: -4px; color: var(--text-3); }
 
 .accounts-balance, .accounts-identity, .accounts-update {
   display: flex;
@@ -250,11 +268,6 @@ button.accounts-identity {
 }
 .accounts-detail-list dt { color: var(--text-2); }
 .accounts-detail-list dd { font-weight: 570; overflow-wrap: anywhere; }
-.accounts-lead-name { min-height: 28px; }
-.accounts-side-footer { padding: 10px 24px 23px; }
-.accounts-full { width: 100%; }
-.accounts-lead-switch span { min-width: 0; }
-.accounts-install { display: grid; justify-items: start; gap: 5px; }
 .accounts-update {
   gap: 6px;
   min-height: 27px;
@@ -290,8 +303,13 @@ button.accounts-identity {
   .accounts-source-table col:nth-child(2) { width: 21%; }
   .accounts-source-table col:nth-child(3) { width: 24%; }
   .accounts-source-table col:nth-child(4) { width: 13%; }
+  .accounts-agent-table col:nth-child(1),
+  .accounts-service-table col:nth-child(1) { width: 29%; }
+  .accounts-agent-table col:nth-child(2),
+  .accounts-service-table col:nth-child(2) { width: 21%; }
   .accounts-identity > .agent-glyph { zoom: .82; }
-  .accounts-lead-switch { flex-wrap: wrap; gap: 4px; }
+  .accounts-lead { flex-wrap: wrap; gap: 4px; }
+  .accounts-view :is(.accounts-agent-table, .accounts-service-table) td { height: 54px; }
 }
 
 @media (max-width: 770px) {

@@ -1,21 +1,18 @@
 import React, { useRef } from 'react';
-import { Activity, Box, ChartColumn, CloudCheck, Monitor, Redo2, Server, Settings2, SquareTerminal, Undo2, Workflow } from 'lucide-react';
+import { CloudCheck, History, ListOrdered, Redo2, Settings2, Undo2, UsersRound } from 'lucide-react';
 import './TopBar.css';
 
 const VIEWS = [
-  { id: 'graph', label: 'Схема', Icon: Workflow },
-  { id: 'models', label: 'Модели', Icon: Box },
-  { id: 'sources', label: 'Источники', Icon: Server },
-  { id: 'agents', label: 'Агенты', Icon: SquareTerminal },
-  { id: 'runs', label: 'Запуски', Icon: Activity },
-  { id: 'monitoring', label: 'Мониторинг', Icon: Monitor },
-  { id: 'stats', label: 'Статистика', Icon: ChartColumn },
+  { id: 'subagents', label: 'Субагенты', Icon: ListOrdered },
+  { id: 'accounts', label: 'Аккаунты', Icon: UsersRound },
+  { id: 'history', label: 'История', Icon: History },
 ];
 
 export function TopBar({
   view,
   onChangeView,
   onOpenSettings,
+  settingsOpen,
   runningCount,
   saveState,
   saveError,
@@ -24,7 +21,7 @@ export function TopBar({
   onUndo,
   onRedo,
 }) {
-  const active = view === 'scheme' ? 'graph' : view;
+  const active = view;
   const tabsRef = useRef(null);
 
   const saveLabel =
@@ -77,7 +74,7 @@ export function TopBar({
           >
             <Icon size={20} strokeWidth={1.85} aria-hidden="true" />
             <span>{label}</span>
-            {id === 'runs' && runningCount > 0 && <small><i className="ap-dot" />{runningCount}</small>}
+            {id === 'subagents' && runningCount > 0 && <small title="Субагентов в работе"><i className="ap-dot" />{runningCount}</small>}
           </button>
         ))}
       </nav>
@@ -119,8 +116,10 @@ export function TopBar({
           type="button"
           className="icon-btn"
           onClick={onOpenSettings}
-          title={view === 'scheme' ? 'Настройки схемы' : 'Настроить автовыбор'}
-          aria-label={view === 'scheme' ? 'Настройки схемы' : 'Настроить автовыбор'}
+          title="Настройки"
+          aria-label="Настройки"
+          aria-expanded={settingsOpen}
+          data-testid="open-settings"
         >
           <Settings2 size={20} aria-hidden="true" />
         </button>

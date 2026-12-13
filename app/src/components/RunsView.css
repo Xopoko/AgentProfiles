@@ -3,25 +3,33 @@
 }
 
 .ap-runs .ap-run-list {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(22px, 2.4vw, 32px);
   overflow: auto;
   min-width: 0;
-  padding: clamp(24px, 2.7vw, 46px) clamp(24px, 3.2vw, 64px);
+  padding: clamp(22px, 2.4vw, 40px) clamp(22px, 3vw, 56px) clamp(32px, 4vw, 56px);
   background: color-mix(in srgb, var(--panel-bg) 67%, var(--bg));
 }
 
+.ap-run-page-head,
 .ap-run-list-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  margin-bottom: clamp(24px, 4vw, 53px);
+  flex-wrap: wrap;
 }
 
-.ap-run-list-head h1 {
+.ap-run-page-head h1 {
   font-size: clamp(24px, 2vw, 34px);
   font-weight: 650;
   letter-spacing: -.04em;
 }
+
+.ap-run-list-head { margin-bottom: 10px; }
+.ap-run-actions { display: flex; align-items: center; gap: 10px; }
 
 .ap-run-filters {
   flex: none;
@@ -36,7 +44,7 @@
 
 .ap-run-filters button {
   flex: none;
-  min-height: 34px;
+  min-height: 32px;
   padding: 0 12px;
   border: 0;
   border-radius: 6px;
@@ -47,21 +55,26 @@
   white-space: nowrap;
 }
 
+.ap-run-filters button span { color: var(--text-3); font-variant-numeric: tabular-nums; }
+
 .ap-run-filters button:hover {
   background: var(--inset);
   color: var(--text);
 }
 
-.ap-run-filters button[aria-pressed="true"] {
+.ap-run-filters button[aria-pressed="true"],
+.ap-run-filters button[aria-checked="true"] {
   background: var(--accent-soft);
   color: var(--accent);
 }
+
+.ap-run-filters button[aria-pressed="true"] span { color: inherit; }
 
 .ap-run-list-empty {
   display: grid;
   justify-items: center;
   gap: 12px;
-  padding: clamp(60px, 12vh, 118px) 20px;
+  padding: clamp(40px, 8vh, 80px) 20px;
   border-top: 1px solid var(--line);
   color: var(--text-2);
   font-size: 15px;
@@ -91,14 +104,14 @@
 }
 
 .ap-run-table th {
-  padding-bottom: 15px;
+  padding-bottom: 10px;
   border-bottom: 1px solid var(--line-strong);
   color: var(--text-3);
   font-weight: 470;
 }
 
 .ap-run-table td {
-  height: clamp(63px, 9.2vh, 99px);
+  height: clamp(56px, 7vh, 72px);
   padding-block: 10px;
   border-bottom: 1px solid var(--line);
   color: var(--text-2);
@@ -127,9 +140,20 @@
 .ap-run-table tbody td time { display: block; }
 .ap-run-table small { display: block; margin-top: 4px; color: var(--text-3); font-size: .9em; }
 
+.ap-run-more {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-top: 14px;
+  color: var(--text-3);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+
 .ap-run-pick {
   width: 100%;
-  padding: 13px clamp(8px, 1.2vw, 22px);
+  padding: 10px clamp(8px, 1.2vw, 22px);
   display: flex;
   align-items: center;
   gap: clamp(9px, 1vw, 16px);

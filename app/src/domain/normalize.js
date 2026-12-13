@@ -30,7 +30,7 @@ export function normalizeCatalog(raw) {
   const agentsRaw = raw?.agents;
   let agents = [];
   if (Array.isArray(agentsRaw)) {
-    agents = agentsRaw.map((a) => ({
+    agents = agentsRaw.filter((a) => a && typeof a === 'object' && a.id).map((a) => ({
       id: a.id,
       name: a.name || a.label || AGENT_META[a.id]?.label || a.id,
       installed: Boolean(a.installed ?? a.path ?? a.version),
@@ -107,7 +107,7 @@ export function normalizeCatalog(raw) {
       modelsByAgentSource[agentId] = {};
       for (const [sourceId, list] of Object.entries(bySource)) {
         if (!Array.isArray(list)) continue;
-        modelsByAgentSource[agentId][sourceId] = list.map((m) => {
+        modelsByAgentSource[agentId][sourceId] = list.filter((m) => m && typeof m === 'object' && m.id).map((m) => {
           registerModel(m, agentId, sourceId);
           return {
             id: m.id,
@@ -132,7 +132,7 @@ export function normalizeCatalog(raw) {
   const sourcesRaw = raw?.sources;
   let sources = [];
   if (Array.isArray(sourcesRaw)) {
-    sources = sourcesRaw.map((s) => ({ ...s }));
+    sources = sourcesRaw.filter((s) => s && typeof s === 'object').map((s) => ({ ...s }));
   } else if (sourcesRaw && typeof sourcesRaw === 'object') {
     sources = Object.entries(sourcesRaw).map(([id, s]) => ({ id, ...s }));
   }
@@ -167,6 +167,50 @@ function toMs(entry) {
   if (typeof entry?.medianSec === 'number') return entry.medianSec * 1000;
   if (typeof entry?.durationSec === 'number') return entry.durationSec * 1000;
   return null;
+}
+
+const REASON_TEXT = {
+  'source-exhausted': 'Лимит источника исчерпан',
+  'model-exhausted': 'Лимит модели исчерпан',
+  reserve: 'Достигнут личный резерв',
+  'reserve-threshold': 'Достигнут личный резерв',
+  'reserve-unknown': 'Нет данных для проверки резерва',
+};
+const LIMIT_REASONS = new Set(['source-exhausted', 'model-exhausted', 'reserve', 'reserve-threshold']);
+
+function reasonText(reason) {
+  return REASON_TEXT[reason] || reason || '';
+}
+
+// Fallbacks and limits come from the routing events of each run, with their own time.
+// A limit seen by several runs is shown once, at the moment it was first met.
+function routingEvents(runs) {
+  const events = [];
+  const limits = new Map();
+  runs.forEach((run, r) => {
+    if (!run || typeof run !== 'object') return;
+    const list = Array.isArray(run.events) ? run.events.filter((e) => e && typeof e === 'object' && e.at) : [];
+    list.forEach((e, i) => {
+      const base = { source: e.source || null, executor: e.executor || null, from: null, to: null, detail: reasonText(e.reason) };
+      if (e.kind === 'fallback') {
+        events.push({ id: `fb-${run.id || r}-${i}`, at: e.at, type: 'fallback', ...base });
+      } else if (e.kind === 'skipped' && LIMIT_REASONS.has(e.reason)) {
+        const key = [e.source, e.reason, e.resetsAt || ''].join('|');
+        const seen = limits.get(key);
+        if (!seen || Date.parse(e.at) < Date.parse(seen.at)) {
+          limits.set(key, { id: `lm-${key}`, at: e.at, type: 'limit', ...base });
+        }
+      }
+    });
+    const at = run.startedAt || run.updatedAt;
+    if (run.fallback && at && !list.some((e) => e.kind === 'fallback')) {
+      events.push({
+        id: `fb-${run.id || r}`, at, type: 'fallback', source: run.source || null, executor: run.executor || null,
+        from: null, to: null, detail: reasonText(run.fallback),
+      });
+    }
+  });
+  return [...events, ...limits.values()];
 }
 
 export function normalizeHistory(raw, days = 7) {
@@ -358,6 +402,7 @@ export function normalizeHistory(raw, days = 7) {
   if (Array.isArray(raw.events)) {
     for (let i = 0; i < raw.events.length; i++) {
       const e = raw.events[i];
+      if (!e || typeof e !== 'object') continue;
       events.push({
         id: e.id || `ev-${i}`,
         at: e.at || e.ts || e.time || null,
@@ -414,18 +459,21 @@ export function normalizeHistory(raw, days = 7) {
           detail: e.detail || e.reason || '',
         });
       }
+    } else if (Array.isArray(raw.recentRuns)) {
+      events.push(...routingEvents(raw.recentRuns));
     } else if (raw.fallbacks?.byReason && typeof raw.fallbacks.byReason === 'object') {
+      // Old reports carry only counts: show them without an invented time.
       let idx = 0;
       for (const [reason, count] of Object.entries(raw.fallbacks.byReason)) {
         events.push({
           id: `fbr-${idx++}`,
-          at: raw.to || null,
+          at: null,
           type: 'fallback',
           source: null,
           executor: null,
           from: null,
           to: null,
-          detail: `${reason} (${count})`,
+          detail: `${reasonText(reason)} (${count})`,
         });
       }
     }
