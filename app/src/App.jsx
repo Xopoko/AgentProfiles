@@ -601,14 +601,26 @@ export default function App() {
 
   // The core answers where the next task goes for the scheme on screen, saved or not.
   // It waits for the first status: without it the gateway would read as down.
-  const [routePreview, setRoutePreview] = useState(null);
+  const [routeResult, setRouteResult] = useState(null);
+  const previous = routeResult?.scheme !== scheme ? routeResult : null;
+  useEffect(() => {
+    if (!previous) return undefined;
+    const timer = setTimeout(() => {
+      setRouteResult((result) => result === previous ? null : result);
+    }, 600);
+    return () => clearTimeout(timer);
+  }, [previous]);
+
   useEffect(() => {
     if (!scheme || !api?.routePreview || statusUpdatedAt === null) return undefined;
     let current = true;
+    const accept = (preview) => {
+      if (current) setRouteResult({ scheme, preview });
+    };
     const timer = setTimeout(() => {
       api.routePreview(scheme)
-        .then((next) => { if (current) setRoutePreview(next || { error: 'ядро не ответило' }); })
-        .catch((err) => { if (current) setRoutePreview({ error: err?.message || 'ядро не ответило' }); });
+        .then((next) => accept(next || { error: 'ядро не ответило' }))
+        .catch((err) => accept({ error: err?.message || 'ядро не ответило' }));
     }, 120);
     return () => {
       current = false;
@@ -841,7 +853,8 @@ export default function App() {
                   statusPending={statusUpdatedAt === null && !statusError}
                   statusError={statusUpdatedAt === null ? statusError || '' : ''}
                   statusStale={statusStale}
-                  routePreview={api?.routePreview ? routePreview : undefined}
+                  routePreview={api?.routePreview ? (previous ? null : routeResult?.preview ?? null) : undefined}
+                  previousPreview={previous?.preview}
                   nowMs={shownNow}
                   runs={runs}
                   events={recentEvents}

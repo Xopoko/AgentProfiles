@@ -257,7 +257,7 @@ const NOTES = {
  * tag mode changes. leads: the switched-on lead agents, [{ agent }].
  */
 export function routeSummary(cards, roles, {
-  preview, enabled = true, leads = [], mode = 'priority', catalog, statusPending = false, statusError = '',
+  preview, previousPreview, enabled = true, leads = [], mode = 'priority', catalog, statusPending = false, statusError = '',
   statusStale = null, services, resetOf = () => '',
 } = {}) {
   const stale = statusStale && Number.isFinite(Number(statusStale.at))
@@ -273,13 +273,27 @@ export function routeSummary(cards, roles, {
   if (gaps.size === leads.length) return say('warn', [...gaps.values()].join(' '));
   if (statusPending) return say('default', 'Проверяю лимиты аккаунтов…', { pending: true });
   if (statusError) return say('warn', `Не удалось прочитать лимиты: ${statusError}. Повторяю каждые 15 с.`);
-  if (preview === null) return say('default', 'Проверяю, кто возьмёт задачу…', { pending: true });
+  const byId = new Map(cards.map((card) => [card.executor.id, card]));
+  const pending = preview === null;
+  if (pending) {
+    const plans = previousPreview && !previewError(previousPreview)
+      ? [previousPreview.writers, previousPreview.readOnly].filter((plan) => plan.ok)
+      : [];
+    const stillReady = (plan) => {
+      const card = byId.get(plan.executor);
+      return card?.state?.kind === 'ready' && !localProblem(card)
+        && (!plan.source || plan.source === card.executor.source)
+        && (!plan.model || plan.model === card.executor.model);
+    };
+    if (!plans.length || !plans.every(stillReady)) {
+      return say('default', 'Проверяю, кто возьмёт задачу…', { pending: true });
+    }
+  }
   const failure = previewError(preview);
   if (failure) return say('warn', `Маршрут не проверен: ${failure}.`);
 
-  const byId = new Map(cards.map((card) => [card.executor.id, card]));
   const takers = cards.filter((card) => roles.get(card.executor.id)?.kind === 'taker');
-  const usable = preview || null;
+  const usable = pending ? previousPreview : preview;
   const lines = [];
   if (usable) {
     const writer = usable.writers.ok ? byId.get(usable.writers.executor) : null;
@@ -293,6 +307,8 @@ export function routeSummary(cards, roles, {
   } else if (takers[0]) {
     lines.push({ label: 'Задачи берёт', ...who(takers[0], catalog) });
   }
+
+  if (pending) return say('default', 'Проверяю, кто возьмёт задачу…', { pending, lines });
 
   const first = lines.length ? cards.findIndex((card) => card.executor.id === lines[0].id) : cards.length;
   const above = cards.slice(0, first < 0 ? cards.length : first);

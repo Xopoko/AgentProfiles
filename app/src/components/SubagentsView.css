@@ -45,6 +45,7 @@
   font-size: 17px;
 }
 
+.sa-route[aria-busy="true"] .sa-route-line { opacity: .65; }
 .sa-route-label { color: var(--text-2); }
 
 .sa-route-who {

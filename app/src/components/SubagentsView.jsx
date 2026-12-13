@@ -334,7 +334,7 @@ function EventList({ events, executors, sources, catalog }) {
 }
 
 export function SubagentsView({
-  scheme, catalog, status, statusPending, statusError, statusStale, routePreview, nowMs, runs, events, problems, selected,
+  scheme, catalog, status, statusPending, statusError, statusStale, routePreview, previousPreview, nowMs, runs, events, problems, selected,
   onSelect, onMutate, onAddCard, onOpenRun, onOpenAccount, onDuplicateExecutor, onDeleteExecutor, onDeleteSource,
 }) {
   const rootRef = useRef(null);
@@ -388,7 +388,7 @@ export function SubagentsView({
 
   const leads = leadSummary(scheme, catalog);
   const summary = routeSummary(cards, roles, {
-    preview: routePreview, enabled, leads, mode, catalog, statusPending, statusError, statusStale,
+    preview: routePreview, previousPreview, enabled, leads, mode, catalog, statusPending, statusError, statusStale,
     services: status.services, resetOf,
   });
   const running = (runs || []).filter((run) => run.status === 'running');
