@@ -825,7 +825,7 @@ function planSelectionRoute({ eligible, skipped, selection, task, envState, now,
     ok: false,
     reason,
     error: reportRequested || routingSkipped.length > 0
-      ? describeRouteSkips(reportRequested ? requestedSkips : routingSkipped)
+      ? describeRouteSkips(reportRequested && requestedSkips.length ? requestedSkips : routingSkipped)
       : buildNoExecutorError(eligible, skipped, { ...envState, usage, now }, requestedModel,
         reason === 'model-not-offered' && requestedModel ? `Ни одна доступная карточка не предлагает модель «${requestedModel}»` : undefined),
     ...(primary ? { requestedModel: primary } : {}),
@@ -853,7 +853,7 @@ function describeRouteSkips(skipped) {
     'reserve-threshold': 'достигнут личный резерв',
     'reserve-unknown': 'не удалось проверить личный резерв',
   };
-  return 'Не осталось доступных исполнителей. ' + skipped.slice(0, 8).map((item) => {
+  return 'Не осталось доступных исполнителей. ' + skipped.map((item) => {
     const time = typeof item.resetsAt === 'number' && item.resetsAt <= 8.64e15
       ? new Date(item.resetsAt).toISOString()
       : '';

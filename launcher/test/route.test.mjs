@@ -681,6 +681,36 @@ describe('rules shared by both routers', () => {
     assert.doesNotMatch(mixed.error, /other/);
   });
 
+  it('reports both exhausted accounts when the lead suggests an unavailable model', () => {
+    const model = 'gpt-6.2-sol';
+    const config = scheme([
+      card('first', 'codex', 'openai-main', model),
+      card('second', 'codex', 'openai-second', model),
+    ], { selection: { mode: 'lead', models: [{ model }] } });
+    const sources = {
+      'openai-main': { exhaustedUntil: 60_000 },
+      'openai-second': { exhaustedUntil: 120_000 },
+    };
+    const task = { model: 'unavailable', allowModelFallback: true };
+    const route = planRoute(config, task, { now: 1000, usage: { sources } });
+    assert.equal(route.reason, 'exhausted');
+    assert.match(route.error, /first.*00:01:00/);
+    assert.match(route.error, /second.*00:02:00/);
+  });
+
+  it('keeps the ninth reset time after eight tried cards for the requested model', () => {
+    const model = 'gpt-6.2-sol';
+    const triedExecutorIds = Array.from({ length: 8 }, (_, i) => 'tried-' + i);
+    const config = scheme([
+      ...triedExecutorIds.map((id) => card(id, 'codex', 'openai-main', model)),
+      card('ninth', 'codex', 'openai-second', model),
+    ]);
+    const usage = { sources: { 'openai-second': { exhaustedUntil: 60_000 } } };
+    const route = planRoute(config, { model, allowModelFallback: false }, { now: 1000, usage, triedExecutorIds });
+    assert.equal(route.error.match(/уже попробован/g)?.length, 8);
+    assert.match(route.error, /ninth .*до 1970-01-01T00:01:00/);
+  });
+
   it('limits local Copilot requests to provider models and checks the loaded family', async () => {
     const config = scheme([card('local', 'copilot', 'strata', 'qwen4', { models: ['qwen4', 'gpt'] })]);
     const opts = { ...makeModelData(), scheme: config, usage: {} };
