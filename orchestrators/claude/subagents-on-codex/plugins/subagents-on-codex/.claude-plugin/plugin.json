@@ -1,6 +1,6 @@
 {
   "name": "subagents-on-codex",
-  "version": "0.20.1",
+  "version": "0.20.2",
   "description": "Runs Claude Code subagents on Codex with Antigravity, Copilot, Claude and local model fallbacks.",
   "author": { "name": "Xopoko" },
   "homepage": "https://github.com/Xopoko/AgentProfiles/tree/main/orchestrators/claude/subagents-on-codex",

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.20.2 — 2026-12-13
+
+- A scheme card with a set model runs only that model; its `models` list allows more. Before, a Codex card took any model of its account by tag, so a stale `[model: …]` ran a model that was on no card.
+- A tagged model that no card on the scheme runs warns once and is replaced by the scheme's choice instead of failing the task. Reports record it as `model-not-on-scheme`.
+
 ## 0.20.1 — 2026-12-12
 
 - Keep the scheme’s file access setting when switching to Antigravity or Copilot.

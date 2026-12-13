@@ -188,7 +188,7 @@ if (args[0] === 'features' && args[1] === 'list') {
             {
               id: 'l1',
               executors: [
-                { id: 'codex-second', agent: 'codex', source: 'openai-second', model: 'gpt-6.2-sol', effort: 'high', clean: true },
+                { id: 'codex-second', agent: 'codex', source: 'openai-second', model: 'gpt-6.2-sol', models: ['gpt-6.2-sol', 'gpt-6.1-terra'], effort: 'high', clean: true },
               ],
             },
             {

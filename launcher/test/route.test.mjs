@@ -32,8 +32,8 @@ function makeScheme() {
         {
           id: 'l1',
           executors: [
-            { id: 'codex-second', agent: 'codex', source: 'openai-second', model: 'gpt-6.2-sol', effort: 'xhigh', clean: true },
-            { id: 'codex-main', agent: 'codex', source: 'openai-main', model: 'gpt-6.2-sol', effort: 'xhigh', clean: true },
+            { id: 'codex-second', agent: 'codex', source: 'openai-second', model: 'gpt-6.2-sol', models: ['gpt-6.2-sol', 'gpt-6.1-terra'], effort: 'xhigh', clean: true },
+            { id: 'codex-main', agent: 'codex', source: 'openai-main', model: 'gpt-6.2-sol', models: ['gpt-6.2-sol', 'gpt-6.1-terra'], effort: 'xhigh', clean: true },
           ],
         },
         {
@@ -178,6 +178,23 @@ describe('routing algorithm (core/route.mjs)', () => {
     assert.equal(r4.model, 'local');
     assert.equal(r4.level, 4);
     assert.equal(r4.substituted, true);
+  });
+
+  it('runs only the card model on a Codex card unless its models list allows more', () => {
+    const scheme = makeScheme();
+    for (const exec of scheme.subagents.levels[0].executors) delete exec.models;
+    const data = { ...makeModelData(), now: 1_000_000 };
+
+    assert.equal(planRoute(scheme, { model: 'gpt-6.2-sol' }, data).executor, 'codex-second');
+    const terra = planRoute(scheme, { model: 'gpt-6.1-terra' }, data);
+    assert.equal(terra.ok, false);
+    assert.equal(terra.reason, 'model-not-offered');
+
+    // Without a set model the card takes the account's catalog.
+    delete scheme.subagents.levels[0].executors[0].model;
+    const catalog = planRoute(scheme, { model: 'gpt-6.1-terra' }, data);
+    assert.equal(catalog.executor, 'codex-second');
+    assert.equal(catalog.model, 'gpt-6.1-terra');
   });
 
   it('handles aliases (sonnet/opus/fable/haiku/local/qwen4), tasks filter, and gateway check for local', () => {

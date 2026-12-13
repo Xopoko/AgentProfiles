@@ -307,7 +307,8 @@ export function offeredModelsForExecutor(exec, source, modelData = {}) {
   let allowsAnyClaude = false;
 
   if (exec.agent === 'codex') {
-    for (const m of codexList) {
+    // A card with a set model runs only that model; `models` allows more.
+    for (const m of defaultModel ? [] : codexList) {
       if (typeof m?.id !== 'string' || !m.id.trim()) continue;
       const slug = m.id.trim();
       ids.add(slug);

@@ -2553,9 +2553,9 @@ check('named model routes to its offering executor and substitutes after the fir
     subagents: {
       levels: [
         { id: 'l1', executors: [{ id: 'qwen', agent: 'copilot', source: 'strata', model: 'qwen4' }] },
-        { id: 'l2', executors: [{ id: 'codex-main', agent: 'codex', source: 'openai-main', model: 'gpt-6.2-sol' }] },
+        { id: 'l2', executors: [{ id: 'codex-main', agent: 'codex', source: 'openai-main', model: 'gpt-6.2-sol', models: ['gpt-6.2-sol', 'gpt-6.1-terra'] }] },
         { id: 'l3', executors: [{ id: 'agy', agent: 'antigravity', source: 'google', model: 'gemini-4-neon-high' }] },
-        { id: 'l4', executors: [{ id: 'codex-second', agent: 'codex', source: 'openai-second', model: 'gpt-6.2-sol' }] },
+        { id: 'l4', executors: [{ id: 'codex-second', agent: 'codex', source: 'openai-second', model: 'gpt-6.2-sol', models: ['gpt-6.2-sol', 'gpt-6.1-terra'] }] },
         { id: 'l5', executors: [{ id: 'copilot', agent: 'copilot', source: 'github', model: 'auto' }] },
       ],
     },
@@ -2797,7 +2797,7 @@ check('rules section in prompt.compose includes syntax, guide and only models of
     ],
     subagents: {
       levels: [
-        { id: 'l1', executors: [{ id: 'codex-main', agent: 'codex', source: 'openai-main', model: 'gpt-6.2-sol' }] },
+        { id: 'l1', executors: [{ id: 'codex-main', agent: 'codex', source: 'openai-main', model: 'gpt-6.2-sol', models: ['gpt-6.2-sol', 'gpt-6.1-terra'] }] },
         { id: 'l2', executors: [{ id: 'agy', agent: 'antigravity', source: 'google', model: 'gemini-4-neon-high' }] },
         { id: 'l3', executors: [{ id: 'claude-w', agent: 'claude-code', source: 'anthropic', model: 'claude-sonnet-5-5', tasks: 'writers' }] },
       ],
@@ -2879,6 +2879,26 @@ check('lead matching uses free tags and notes but account failover keeps the cho
     ['skipped', 'openai-second', 'source-exhausted'], ['assigned', 'openai-main', undefined],
   ])
 })
+
+for (const mode of ['lead', 'levels']) {
+  check(`a tagged model that no card runs warns and takes the scheme choice (${mode})`, async (_, f) => {
+    const { rules, ...levels } = preferenceScheme(f)
+    const scheme = mode === 'lead' ? { ...levels, rules } : levels
+    const { main, second } = testAccounts(f)
+    const cache = JSON.stringify({ models: [{ slug: 'gpt-6.3-astra' }, { slug: 'gpt-6.2-sol' }] })
+    for (const home of [main, second]) f.put(`${home}/models_cache.json`, cache)
+    f.put(schemePath(f), JSON.stringify(scheme))
+    await f.start()
+    await f.spawn({ prompt: '[model: gpt-6.2-sol] fix filter' })
+    await f.step()
+    expect(option(f.calls[0]!.argv, '-m')).toBe('gpt-6.3-astra')
+    expect(f.calls[0]?.input).not.toContain('[model:')
+    expect(f.toasts).toEqual(['Model "gpt-6.2-sol" in [model: …] is not on the scheme; using the scheme\'s choice.'])
+    if (mode === 'lead') {
+      expect(routingFrom(f.report()).selection).toEqual({ mode: 'lead', requestedModel: 'gpt-6.3-astra', reason: 'model-not-on-scheme' })
+    }
+  })
+}
 
 check('an explicit model uses the configured accounts before other compatible executors', async (_, f) => {
   const scheme = preferenceScheme(f)

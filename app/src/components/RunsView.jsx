@@ -53,6 +53,7 @@ const REASON_LABELS = {
   'model-not-offered': 'Модель недоступна у подходящих исполнителей',
   'preference-unavailable': 'Предпочтительная модель недоступна',
   'no-match': 'Нет подходящей модели',
+  'model-not-on-scheme': 'Запрошенной модели нет на схеме',
   'no-available-executor': 'Нет доступных исполнителей',
   'executor-failed': 'Исполнитель завершился с ошибкой',
   'reserve': 'Достигнут личный резерв',

@@ -294,6 +294,14 @@ function GlobalInspector({
   );
 }
 
+// Without a `models` list a card takes a tagged model only in these cases; otherwise only its own model.
+function takesAnyModel(executor, src) {
+  if (executor.agent === 'codex') return !executor.model;
+  if (executor.agent === 'claude-code') return src?.vendor === 'anthropic';
+  if (executor.agent === 'copilot') return Boolean(src) && src.vendor !== 'github';
+  return false;
+}
+
 function ExecutorInspector({
   executor,
   level,
@@ -319,6 +327,7 @@ function ExecutorInspector({
   const efforts = modelEfforts(executor.model, executor.agent, catalog);
   const allowedModels = Array.isArray(executor.models) ? executor.models : null;
   const allAllowed = !allowedModels || allowedModels.length === 0;
+  const anyModel = takesAnyModel(executor, src);
   const isOff = Boolean(executor.off);
 
   const updateExecutor = (label, patchFn) => {
@@ -374,11 +383,14 @@ function ExecutorInspector({
   };
 
   const toggleAllowedModel = (modelId) => {
-    const base = allAllowed ? compatModels.map((m) => m.id) : [...allowedModels];
+    const base = allAllowed ? (anyModel ? compatModels.map((m) => m.id) : [executor.model]) : [...allowedModels];
     const has = base.includes(modelId);
     const next = has ? base.filter((id) => id !== modelId) : [...base, modelId];
+    const asWithout = anyModel
+      ? next.length === compatModels.length
+      : next.length === 1 && next[0] === executor.model;
     updateExecutor('Разрешённые модели обновлены', (ex) => {
-      if (next.length === 0 || next.length === compatModels.length) {
+      if (next.length === 0 || asWithout) {
         delete ex.models;
       } else {
         ex.models = next;
@@ -541,19 +553,21 @@ function ExecutorInspector({
                 className="link-btn"
                 onClick={() =>
                   updateExecutor(
-                    allAllowed ? 'Ограничено моделью по умолчанию' : 'Разрешены все модели агента',
+                    allAllowed ? 'Выбор моделей по тегу' : anyModel ? 'Разрешены все модели агента' : 'Только своя модель',
                     (ex) => {
-                      if (allAllowed) ex.models = [executor.model];
+                      if (allAllowed) ex.models = [executor.model || compatModels[0]?.id].filter(Boolean);
                       else delete ex.models;
                     }
                   )
                 }
               >
-                {allAllowed ? 'выбрать вручную' : 'все доступные'}
+                {allAllowed ? (anyModel ? 'выбрать вручную' : 'добавить модели') : anyModel ? 'все доступные' : 'только своя'}
               </button>
             </div>
             {allAllowed ? (
-              <div className="row-hint">Берёт все совместимые модели агента на этом источнике</div>
+              <div className="row-hint">
+                {anyModel ? 'Берёт все совместимые модели агента на этом источнике' : 'Запускает только свою модель, другие теги не берёт'}
+              </div>
             ) : (
               <div className="check-chips">
                 {compatModels.map((m) => {

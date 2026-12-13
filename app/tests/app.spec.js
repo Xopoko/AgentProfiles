@@ -157,6 +157,19 @@ test('toggling an executor off keeps the card in place and saves off: true', asy
   expect(ex.off).toBe(true);
 });
 
+test('a Codex card with a set model runs only it until more models are added', async ({ page }) => {
+  await installFakeApi(page);
+  await openLevels(page);
+  await page.getByTestId('executor-codex-second').click();
+  await expect(page.getByText('Запускает только свою модель')).toBeVisible();
+  await page.getByRole('button', { name: 'добавить модели' }).click();
+  await page.locator('.check-chip', { hasText: 'Terra 6.1' }).click();
+
+  await expect
+    .poll(async () => page.evaluate(() => window.__savedCalls.at(-1)?.scheme.subagents.levels[0].executors[0].models))
+    .toEqual(['gpt-6.2-sol', 'gpt-6.1-terra']);
+});
+
 test('Main source resets switch is locked', async ({ page }) => {
   await installFakeApi(page);
   await openLevels(page);

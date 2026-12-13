@@ -507,6 +507,8 @@ const matchExecutorModel = (
   }
   if (exec.agent === 'codex') {
     if (exec.model && exec.model.toLowerCase() === reqLower) return req
+    // A scheme card with a set model runs only that model; `models` allows more.
+    if (settings.fromScheme && exec.model) return undefined
     const levels = codexLevelsFor(settings, exec.source)
     if (levels.size > 0) return levels.has(reqLower) ? req : undefined
     if (allowEmptyCodexCache && MODEL_SLUG.test(req) && !CLAUDE_MODEL_TAG.test(req) && !LOCAL_MODEL_TAGS.has(reqLower) && copilotModels.get(reqLower) === undefined) {
@@ -586,6 +588,10 @@ const findOfferingExecutors = (
   return matches
 }
 
+// A model some card on the scheme runs, even one that is off or not permitted for this task.
+const isOnScheme = (settings: RoutingSettings, model: string) =>
+  findOfferingExecutors(settings.executors, model, settings).length > 0
+
 // Env-mode direct tag resolution for models outside the active fallback order
 // (e.g. a non-strata Copilot BYOK provider or `[model: sonnet]`/`[model: local]`
 // when `claude`/`local` is absent or writer-filtered in CODEX_SUBAGENTS_FALLBACK).
@@ -613,6 +619,9 @@ const warnUnknownModel = ($: EngineInterface, slug: string, agent?: Routed) => {
   if (agent && agent.harness !== 'codex') {
     $.ui.toast(`Unknown ${name} model ${JSON.stringify(slug)} in [model: …]; keeping ${modelOf(agent)}.`)
     debug($, { ev: 'model.fallback', value: slug, fallback: modelOf(agent) })
+  } else if (routingSettings.fromScheme) {
+    $.ui.toast(`Model ${JSON.stringify(slug)} in [model: …] is not on the scheme; using the scheme's choice.`)
+    debug($, { ev: 'model.fallback', value: slug, fallback: 'scheme' })
   } else {
     $.ui.toast(`Unknown Codex model ${JSON.stringify(slug)} in [model: …]; using the default.`)
     debug($, { ev: 'model.fallback', value: slug, fallback: codexDefaultsOf(agent).model || 'Codex config' })
@@ -3967,8 +3976,12 @@ async function routeDecision(
 ): Promise<RoutingRecord | undefined> {
   const selection = settings.rules?.selection
   if (!selection) return undefined
-  if (tags.model) return { selection: { mode: 'explicit', requestedModel: tags.model }, events: [] }
   const decision: SelectionDecision = { mode: selection.mode }
+  if (tags.model) {
+    if (isOnScheme(settings, tags.model)) return { selection: { mode: 'explicit', requestedModel: tags.model }, events: [] }
+    warnUnknownModel($, tags.model)
+    decision.reason = 'model-not-on-scheme'
+  }
   const record = { selection: decision, events: [] }
   if (selection.mode === 'priority') return record
   const eligible = eligibleExecutors(settings, readOnly, nativeReadOnly)
@@ -4207,7 +4220,8 @@ export const register: Register = on => {
           level: cliExec?.level,
           account: cliExec?.agent === 'codex' ? (cliSrc?.name || undefined) : undefined,
           startedAt,
-          requestedModel: routing?.selection.requestedModel ?? (selection.kind === 'cli' ? selection.requestedModel : tagged.model),
+          requestedModel: routing?.selection.requestedModel ??
+            (selection.kind === 'cli' ? selection.requestedModel : selection.unknownModel ? undefined : tagged.model),
           routing,
           directEnvCopilot: selection.kind === 'direct-copilot',
           settings,
@@ -4400,7 +4414,7 @@ export const register: Register = on => {
             const storedTags = {
               ...currentTask,
               model: currentTask.model ?? (stored.mode === 'explicit' ? stored.requestedModel : undefined),
-              routeModel: currentTask.routeModel ?? (stored.mode === 'lead' && stored.reason !== 'no-match' ? stored.requestedModel : undefined),
+              routeModel: currentTask.routeModel ?? (stored.mode === 'lead' && stored.reason !== 'no-match' && stored.reason !== 'model-not-on-scheme' ? stored.requestedModel : undefined),
               routeTags: currentTask.routeTags ?? stored.tags,
               routeReason: currentTask.routeReason ?? stored.reason,
             }
@@ -4408,8 +4422,12 @@ export const register: Register = on => {
             r.requestedModel = r.routing?.selection.requestedModel
           }
           if (tagged?.model && r.routing) {
-            r.routing.selection = { mode: 'explicit', requestedModel: tagged.model }
-            r.requestedModel = tagged.model
+            if (isOnScheme(r.settings, tagged.model)) {
+              r.routing.selection = { mode: 'explicit', requestedModel: tagged.model }
+              r.requestedModel = tagged.model
+            } else {
+              warnUnknownModel($, tagged.model)
+            }
           }
           if (tagged?.model && !r.routing) {
             if (!r.threadId && !r.fallback) {
