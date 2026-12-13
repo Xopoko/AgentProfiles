@@ -1,11 +1,10 @@
-import { readCodexModelsCache, readCopilotProviders } from './catalog.mjs';
+import { readCodexModelsCache, readCopilotProviders, resolveAgentBinary } from './catalog.mjs';
 import { createContext } from './paths.mjs';
 import { loadScheme, readUsage } from './scheme.mjs';
 import { CLAUDE_MODELS, DEFAULT_STRATA_URL } from './seed.mjs';
 import {
   antigravityQuotaGroup, assembleReserveSnapshot, readReserveSnapshot, resolveReserveAccounts, sourceReserve,
 } from './reserve.mjs';
-import { refreshReserveSnapshot } from './status.mjs';
 import { selectLocally } from './local-selector.mjs';
 
 export const SUPPORTED_AGENTS = new Set([
@@ -181,9 +180,13 @@ function sourceRunsModel(exec, source, model) {
 }
 
 /**
- * Codex runs only on a subscription login (its own CODEX_HOME), never on an API key or a local server.
+ * Claude inherits the lead login unless it uses the local gateway. Codex requires a subscription.
  */
-function unsupportedSource(exec, source) {
+function unsupportedSource(exec, source, lead) {
+  if (exec.agent === 'claude-code') {
+    return source.kind !== 'local' && (source.vendor !== 'anthropic' || source.kind !== 'subscription' ||
+      Boolean(lead?.source && lead.source !== source.id));
+  }
   return exec.agent === 'codex' && source?.kind !== undefined && source.kind !== 'subscription';
 }
 
@@ -306,6 +309,7 @@ export function offeredModelsForExecutor(exec, source, modelData = {}) {
       ? resolveModelAlias(raw)
       : raw;
     const cliModel = resolveCopilotCliModel(exec, source, model, byokEntries);
+    if (byokProviderName && isLocalSource(source) && !cliModel) return null;
     register(raw, model, cliModel, entries);
     register(model, model, cliModel, entries);
     if (byokProviderName) {
@@ -404,17 +408,19 @@ function resolveCopilotCliModel(exec, source, model, byokEntries) {
   if (exec.agent !== 'copilot' || !source || source.vendor === 'github') return undefined;
   const trimmed = model.trim();
   if (!trimmed) return undefined;
-  const lower = trimmed.toLowerCase();
+  const normalize = (id) => source.vendor === 'ollama' ? id.toLowerCase().replace(/:latest$/, '') : id.toLowerCase();
+  const lower = normalize(trimmed);
   for (const entry of byokEntries) {
     const bare = typeof entry?.id === 'string' ? entry.id.trim() : '';
     const canonical =
       typeof entry?.canonical === 'string' && entry.canonical.trim()
         ? entry.canonical.trim()
         : `${source.vendor}/${bare}`;
-    if (bare.toLowerCase() === lower || canonical.toLowerCase() === lower) {
+    if (normalize(bare) === lower || normalize(canonical) === lower) {
       return canonical;
     }
   }
+  if (isLocalSource(source)) return undefined;
   if (trimmed.includes('/')) return trimmed;
   return `${source.vendor}/${trimmed}`;
 }
@@ -534,25 +540,42 @@ function finalizeSelection(candidate, selectedModel, requestedEffort, substitute
 }
 
 /**
- * Determine active exhaustion timestamp (ms) for a candidate on a given model.
+ * Old marks may carry a context suffix or family alias.
  */
-function sourceExhaustedUntil(usage, source, now, accountSources = [source.id]) {
-  const limits = [...new Set([source.id, ...accountSources])].map((id) => usage?.sources?.[id]?.exhaustedUntil);
-  return Math.max(0, ...limits.filter((until) => Number.isFinite(until) && until > now && until <= 8.64e15));
+export function claudeLimitKey(model) {
+  return resolveModelAlias(model.trim().replace(/\[[^\]]*\]$/, '')).toLowerCase();
 }
 
-function getCandidateExhaustedUntil(usage, source, agent, model, now, accountSources) {
-  let until = sourceExhaustedUntil(usage, source, now, accountSources);
-  let modEntry;
-  if (agent === 'claude-code' && source.vendor === 'anthropic' && model) {
-    const key = resolveModelAlias(model).toLowerCase();
-    modEntry = usage?.models?.[key] ?? usage?.models?.[model];
-  } else if (agent === 'antigravity' && source.vendor === 'google') {
-    modEntry = usage?.models?.[`antigravity:${antigravityQuotaGroup(model)}`];
+function activeMark(entry, now) {
+  const until = typeof entry === 'number' ? entry : entry?.exhaustedUntil;
+  return Number.isFinite(until) && until > now && until <= 8.64e15
+    ? { resetsAt: until, ...(entry?.estimated === true && { estimated: true }),
+        ...(entry?.unknownReset === true && { unknownReset: true }) }
+    : null;
+}
+
+function candidateLimit(usage, source, agent, model, now, accountSources) {
+  let latest = null;
+  for (const id of [source.id, ...accountSources]) {
+    const mark = activeMark(usage?.sources?.[id], now);
+    if (mark && mark.resetsAt > (latest?.resetsAt ?? 0)) latest = { reason: 'source-exhausted', ...mark };
   }
-  const modUntil = typeof modEntry === 'number' ? modEntry : modEntry?.exhaustedUntil;
-  if (Number.isFinite(modUntil) && modUntil > now && modUntil <= 8.64e15) until = Math.max(until, modUntil);
-  return until > now ? until : null;
+  const models = usage?.models ?? {};
+  let mark;
+  if (agent === 'claude-code' && source.vendor === 'anthropic' && model) {
+    const key = claudeLimitKey(model);
+    mark = activeMark(models[key], now);
+    if (!mark) {
+      for (const [id, entry] of Object.entries(models)) {
+        if (claudeLimitKey(id) !== key) continue;
+        const old = activeMark(entry, now);
+        if (old && old.resetsAt > (mark?.resetsAt ?? 0)) mark = old;
+      }
+    }
+  } else if (agent === 'antigravity' && source.vendor === 'google') {
+    mark = activeMark(models['antigravity:' + antigravityQuotaGroup(model)], now);
+  }
+  return mark && mark.resetsAt > (latest?.resetsAt ?? 0) ? { reason: 'model-exhausted', ...mark } : latest;
 }
 
 /**
@@ -560,19 +583,18 @@ function getCandidateExhaustedUntil(usage, source, agent, model, now, accountSou
  */
 function accountExhaustedUntil(cand, { usage, now, reserveSnapshot }) {
   const { accountSources } = sourceReserve(cand.source, reserveSnapshot, now);
-  return getCandidateExhaustedUntil(usage, cand.source, cand.executor.agent, cand.executor.model, now, accountSources);
+  return candidateLimit(usage, cand.source, cand.executor.agent, cand.executor.model, now, accountSources)?.resetsAt;
 }
 
 function buildNoExecutorError(eligible, skipped, state, requestedModel, extraReason) {
   const details = [];
-  const seenSources = new Set();
+  if (extraReason) return extraReason;
 
   for (const cand of eligible) {
     const until = accountExhaustedUntil(cand, state);
     const label = `${cand.executor.id} (${cand.source.name || cand.source.id})`;
     if (until) {
       details.push(`${label} — до ${new Date(until).toISOString()}`);
-      seenSources.add(cand.source.id);
     } else {
       details.push(`${label} — уже попробован или недоступен`);
     }
@@ -585,9 +607,6 @@ function buildNoExecutorError(eligible, skipped, state, requestedModel, extraRea
     );
   }
 
-  if (extraReason) {
-    return details.length > 0 ? `${extraReason} (${details.join('; ')}).` : extraReason;
-  }
   if (details.length === 0) {
     return 'Нет ни одного подходящего включённого исполнителя в схеме.';
   }
@@ -664,11 +683,13 @@ function candidateBlock(candidate, model, state) {
   const { usage, reserveSnapshot, now } = state;
   const { source, executor } = candidate;
   const reserve = sourceReserve(source, reserveSnapshot, now, model);
-  const sourceUntil = sourceExhaustedUntil(usage, source, now, reserve.accountSources);
-  const until = Math.max(sourceUntil,
-    getCandidateExhaustedUntil(usage, source, executor.agent, model, now, reserve.accountSources));
-  if (until) {
-    return { reason: sourceUntil >= until ? 'source-exhausted' : 'model-exhausted', resetsAt: until };
+  const limit = candidateLimit(usage, source, executor.agent, model, now, reserve.accountSources);
+  if (limit) return limit;
+  if (executor.agent === 'copilot' && isLocalSource(source)) {
+    const served = candidate.offered.match(model) || candidate.offered.matchDefault(model);
+    if (!served || !localModelAvailable(source, model, state.localStatus?.[source.id])) {
+      return { reason: 'source-unavailable' };
+    }
   }
   if (reserve.blocked) {
     const exhaustion = executor.agent === 'antigravity' ? 'model-exhausted' : 'source-exhausted';
@@ -793,7 +814,7 @@ function planSelectionRoute({ eligible, skipped, selection, task, envState, now,
     error: routingSkipped.length > 0
       ? describeRouteSkips(routingSkipped)
       : buildNoExecutorError(eligible, skipped, { ...envState, usage, now }, requestedModel,
-        requestedModel ? `Ни один доступный исполнитель не предлагает модель «${requestedModel}»` : undefined),
+        requestedModel ? `Ни одна доступная карточка не предлагает модель «${requestedModel}»` : undefined),
     ...(primary ? { requestedModel: primary } : {}),
     eligible: eligible.map((c) => c.executor.id),
     skipped: [...skipped, ...routingSkipped.filter((item) => !skipped.includes(item))],
@@ -806,18 +827,19 @@ function describeRouteSkips(skipped) {
     'executor-off': 'исполнитель выключен',
     'source-off': 'источник выключен',
     'missing-source': 'источник отсутствует',
+    'agent-missing': 'программа не установлена',
     'unsupported-agent': 'агент недоступен для этой схемы',
     'unsupported-source': 'агент не работает с этим источником',
     'tasks-mismatch': 'права на файлы не подходят',
     'gateway-down': 'локальный шлюз не запущен',
-    'source-unavailable': 'источник не отвечает',
+    'source-unavailable': 'сервер или модель недоступны',
     'source-exhausted': 'лимит источника исчерпан',
     'model-exhausted': 'лимит модели исчерпан',
     'reserve-threshold': 'достигнут личный резерв',
     'reserve-unknown': 'не удалось проверить личный резерв',
   };
   return 'Не осталось доступных исполнителей. ' + skipped.slice(0, 8).map((item) => {
-    const reset = typeof item.resetsAt === 'number' && item.resetsAt <= 8.64e15
+    const reset = !item.estimated && typeof item.resetsAt === 'number' && item.resetsAt <= 8.64e15
       ? ` (сброс ${new Date(item.resetsAt).toISOString()})`
       : '';
     return `${item.executor}: ${descriptions[item.reason] ?? item.reason}${reset}.`;
@@ -841,6 +863,7 @@ function collectRouteCandidates(scheme, task, envState) {
   const gatewayUp = envState.gatewayUp === true;
   const readOnly = Boolean(task?.readOnly) || scheme?.subagents?.sandbox === 'read-only';
   const subagents = scheme?.subagents;
+  const lead = scheme?.orchestrators?.find((o) => o?.agent === 'claude-code' && !o.off);
   const sourcesById = new Map();
   for (const src of Array.isArray(scheme?.sources) ? scheme.sources : []) {
     if (src && typeof src.id === 'string') sourcesById.set(src.id, src);
@@ -890,8 +913,13 @@ function collectRouteCandidates(scheme, task, envState) {
         });
         continue;
       }
-      if (unsupportedSource(exec, source)) {
+      if (unsupportedSource(exec, source, lead)) {
         skip('unsupported-source');
+        continue;
+      }
+
+      if (envState.missingAgents?.has(exec.agent) || (envState.resolveAgentBinary && !envState.resolveAgentBinary(envState, exec.agent))) {
+        skip('agent-missing');
         continue;
       }
 
@@ -944,6 +972,8 @@ function collectRouteCandidates(scheme, task, envState) {
  *   selectionPlan?: { metadata: object, order: string[] },
  *   reserveSnapshot?: object,
  *   unavailableSources?: Set<string>,
+ *   missingAgents?: Set<string>,
+ *   localStatus?: Record<string, object>,
  * }} [envState]
  */
 export function planRoute(scheme, task = {}, envState = {}) {
@@ -1158,21 +1188,30 @@ export async function loadRoutingModelData(scheme, ctx, overrides = {}) {
   };
 }
 
-async function findUnavailableLocalSources(scheme, ctx, opts) {
+function localModelAvailable(source, model, reading) {
+  const id = model.toLowerCase().replace(/^(strata|ollama)\//, '');
+  if (source.vendor === 'strata') return typeof reading?.family !== 'string' || reading.family.toLowerCase() === id;
+  if (source.vendor !== 'ollama' || !Array.isArray(reading?.models)) return true;
+  const normalize = (name) => name.toLowerCase().replace(/:latest$/, '');
+  return reading.models.some((name) => normalize(name) === normalize(id));
+}
+
+async function findUnavailableLocalSources(scheme, ctx, opts, localStatus) {
   if (opts.unavailableSources) return new Set(opts.unavailableSources);
-  if (!scheme.rules?.selection || opts.skipPreRunProbe || opts.customRunner) return new Set();
+  if (opts.skipPreRunProbe || opts.customRunner) return new Set();
   const activeSourceIds = new Set(scheme.subagents?.levels?.flatMap((level) =>
-    level.executors.filter((executor) => !executor.off).map((executor) => executor.source),
+    level.executors.filter((executor) => !executor.off && (scheme.rules?.selection || executor.agent === 'copilot')).map((executor) => executor.source),
   ) ?? []);
   const sources = scheme.sources?.filter((s) =>
-    !s.off && s.kind === 'local' && s.vendor === 'strata' && activeSourceIds.has(s.id),
+    !s.off && s.kind === 'local' && ['strata', 'ollama'].includes(s.vendor) && activeSourceIds.has(s.id),
   ) ?? [];
   const checks = new Map();
   const unavailable = new Set();
   await Promise.all(sources.map(async (source) => {
+    const ollama = source.vendor === 'ollama';
     let url;
     try {
-      url = new URL(source.url || DEFAULT_STRATA_URL);
+      url = new URL(source.url || (ollama ? 'http://127.0.0.1:11434' : DEFAULT_STRATA_URL));
     } catch {
       unavailable.add(source.id);
       return;
@@ -1180,7 +1219,7 @@ async function findUnavailableLocalSources(scheme, ctx, opts) {
     // Probe the configured local server. Other endpoints are handled by their
     // executor, without forwarding a request from the model selector.
     if (!['http:', 'https:'].includes(url.protocol) || !['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || url.username || url.password) return;
-    const endpoint = url.origin + url.pathname.replace(/\/+$/, '').replace(/\/v1$/, '') + '/health';
+    const endpoint = url.origin + url.pathname.replace(/\/+$/, '').replace(/\/v1$/, '') + (ollama ? '/api/tags' : '/health');
     if (!checks.has(endpoint)) {
       checks.set(endpoint, (async () => {
         try {
@@ -1191,13 +1230,16 @@ async function findUnavailableLocalSources(scheme, ctx, opts) {
           });
           if (!response.ok) return false;
           const health = await response.json();
-          return health != null && typeof health === 'object' && health.loaded !== false && health.status !== 'error';
+          if (ollama) return Array.isArray(health?.models) && { models: health.models.map((m) => m.name).filter(Boolean) };
+          return health != null && typeof health === 'object' && health.loaded !== false && health.status !== 'error' && health;
         } catch {
           return false;
         }
       })());
     }
-    if (!await checks.get(endpoint)) unavailable.add(source.id);
+    const reading = await checks.get(endpoint);
+    if (!reading) unavailable.add(source.id);
+    else localStatus[source.id] = reading;
   }));
   return unavailable;
 }
@@ -1206,12 +1248,40 @@ async function findUnavailableLocalSources(scheme, ctx, opts) {
 // mark still has to close every source of the same account.
 async function accountMap(scheme, ctx, usage, now) {
   const marked = Object.values(usage?.sources ?? {}).some((entry) =>
-    Number.isFinite(entry?.exhaustedUntil) && entry.exhaustedUntil > now);
+    activeMark(entry, now));
   if (!marked) return null;
   return assembleReserveSnapshot(await resolveReserveAccounts(ctx, scheme.sources ?? []), null);
 }
 
-async function planningState(scheme, ctx, opts) {
+const binaries = new Map();
+
+export function binaryLookup(ctx, opts) {
+  const lookup = opts.resolveAgentBinary ?? resolveAgentBinary;
+  const cacheable = !ctx.isCustom && !ctx.bypassCache && !opts.resolveAgentBinary;
+  const cache = cacheable ? binaries : new Map();
+  return (agent) => {
+    let hit = cache.get(agent);
+    if (!hit || ctx.now() - hit.at >= 60_000) {
+      hit = { at: ctx.now(), value: lookup(ctx, agent) };
+      cache.set(agent, hit);
+    }
+    return hit.value;
+  };
+}
+
+export async function missingAgentIds(scheme, ctx, opts, lookup = binaryLookup(ctx, opts)) {
+  if (opts.missingAgents) return new Set(opts.missingAgents);
+  const missing = new Set();
+  if (!opts.resolveAgentBinary && opts.customRunner) return missing;
+  const agents = new Set(scheme.subagents?.levels?.flatMap((level) =>
+    (level?.executors ?? []).filter((e) => e && !e.off && SUPPORTED_AGENTS.has(e.agent)).map((e) => e.agent)));
+  await Promise.all([...agents].map(async (agent) => {
+    if (!await lookup(agent)) missing.add(agent);
+  }));
+  return missing;
+}
+
+export async function planningState(scheme, ctx, opts) {
   const hasSelection = Boolean(scheme.rules?.selection);
   const usesReserves = scheme.sources?.some((source) => source.reservePercent > 0);
   const readSnapshot = () => readReserveSnapshot(ctx, scheme);
@@ -1219,10 +1289,11 @@ async function planningState(scheme, ctx, opts) {
   let reserveSnapshot = opts.reserveSnapshot;
   if (reserveSnapshot == null && (usesReserves || hasSelection)) {
     reserveSnapshot = needsRefresh
-      ? refreshReserveSnapshot(ctx, scheme).catch(readSnapshot)
+      ? import('./status.mjs').then(({ refreshReserveSnapshot }) => refreshReserveSnapshot(ctx, scheme)).catch(readSnapshot)
       : readSnapshot();
   }
-  const [usage, modelData, reserve, unavailableSources] = await Promise.all([
+  const localStatus = opts.localStatus ?? {};
+  const [usage, modelData, reserve, unavailableSources, missingAgents] = await Promise.all([
     opts.usage ?? readUsage(ctx),
     loadRoutingModelData(scheme, ctx, {
       ...opts,
@@ -1231,7 +1302,8 @@ async function planningState(scheme, ctx, opts) {
       skipGatewayProbe: !hasSelection || Boolean(opts.skipPreRunProbe || opts.customRunner),
     }),
     reserveSnapshot,
-    findUnavailableLocalSources(scheme, ctx, opts),
+    findUnavailableLocalSources(scheme, ctx, opts, localStatus),
+    missingAgentIds(scheme, ctx, opts),
   ]);
   const now = ctx.now();
   return {
@@ -1239,7 +1311,7 @@ async function planningState(scheme, ctx, opts) {
     usage,
     now,
     reserveSnapshot: reserve ?? await accountMap(scheme, ctx, usage, now),
-    unavailableSources,
+    unavailableSources, localStatus, missingAgents,
     triedExecutorIds: opts.triedExecutorIds,
     afterExecutorId: opts.afterExecutorId,
     substituted: opts.substituted,
@@ -1347,6 +1419,7 @@ export async function routeNext(task, state, opts = {}) {
 export function isModelOfferedByEnabledExecutors(scheme, modelSlug, modelData = {}) {
   if (!scheme || typeof modelSlug !== 'string' || !modelSlug.trim()) return false;
   if (scheme.subagents?.enabled === false) return false;
+  const lead = scheme.orchestrators?.find((o) => o?.agent === 'claude-code' && !o.off);
   const sourcesById = new Map(
     (Array.isArray(scheme.sources) ? scheme.sources : [])
       .filter((s) => s?.id)
@@ -1358,7 +1431,7 @@ export function isModelOfferedByEnabledExecutors(scheme, modelSlug, modelData = 
       if (!exec || exec.off === true) continue;
       const src = sourcesById.get(exec.source);
       if (!src || src.off === true) continue;
-      if (!SUPPORTED_AGENTS.has(exec.agent) || unsupportedSource(exec, src)) continue;
+      if (!SUPPORTED_AGENTS.has(exec.agent) || unsupportedSource(exec, src, lead)) continue;
       if (executorNeedsGateway(exec, src) && modelData.gatewayUp === false) continue;
       const offered = offeredModelsForExecutor(exec, src, modelData);
       if (offered.match(modelSlug)) return true;

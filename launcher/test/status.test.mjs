@@ -149,7 +149,7 @@ describe('status probes, mapping, and running agents', () => {
         'utf8',
       );
 
-      // Fresh running report in claude reports (10 min ago)
+      // Quiet running report in claude reports (one hour ago)
       const freshPath = path.join(claudeReports, 'fresh1.md');
       await fs.writeFile(
         freshPath,
@@ -158,8 +158,8 @@ describe('status probes, mapping, and running agents', () => {
           '',
           '- Task: Active task',
           '- Status: running',
-          '- Updated: 2026-12-11T11:50:00.000Z',
-          '- Started: 2026-12-11T11:45:00.000Z',
+          '- Updated: 2026-12-11T11:00:00.000Z',
+          '- Started: 2026-12-11T10:45:00.000Z',
           '- Working directory: D:\\Repo',
           '- Harness: codex',
           '- Model: gpt-6.2-sol (default)',
@@ -172,11 +172,11 @@ describe('status probes, mapping, and running agents', () => {
       );
       await fs.utimes(freshPath, new Date(now - 600_000), new Date(now - 600_000));
 
-      // Stale running report (2 hours ago) -> must be excluded
+      // Stale running report (over 2 hours ago) -> must be excluded
       const stalePath = path.join(claudeReports, 'stale1.md');
       await fs.writeFile(
         stalePath,
-        '# Codex subagent stale1\n\n- Task: Old\n- Status: running\n- Updated: 2026-12-11T10:00:00.000Z\n',
+        '# Codex subagent stale1\n\n- Task: Old\n- Status: running\n- Updated: 2026-12-11T09:59:59.000Z\n',
         'utf8',
       );
       await fs.utimes(stalePath, new Date(now - 7_200_000), new Date(now - 7_200_000));
@@ -322,6 +322,7 @@ describe('status probes, mapping, and running agents', () => {
       assert.equal(st.running[0].finishedAt, null);
       assert.deepEqual(st.running[0].selection.tags, ['поиск']);
       assert.deepEqual(st.running[0].events.map(({ kind }) => kind), ['assigned']);
+      assert.equal(st.running[1].quietMs, 3_600_000);
       assert.equal(st.running[1].id, 'fresh1');
       assert.equal(st.running[1].orchestrator, 'claude');
       assert.equal(st.running[1].executor, 'codex-second');
@@ -332,6 +333,41 @@ describe('status probes, mapping, and running agents', () => {
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it('reads the mod and lead bridge from their configured homes and distinguishes missing data', async (t) => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-leads-'));
+    t.after(() => fs.rm(home, { recursive: true, force: true }));
+    const plugin = 'subagents-on-codex@local';
+    const lead = path.join(home, 'lead');
+    await fs.mkdir(lead);
+    await fs.mkdir(path.join(home, 'plugins'));
+    await fs.writeFile(path.join(home, 'plugins', 'installed_plugins.json'),
+      JSON.stringify({ plugins: { [plugin]: [{ version: '1.2' }] } }));
+    await fs.writeFile(path.join(home, 'settings.json'), JSON.stringify({ enabledPlugins: { [plugin]: true } }));
+    await fs.writeFile(path.join(lead, 'config.toml'), '[mcp_servers.orchestration]\ncommand = "node"\n');
+    const opts = {
+      home, env: { CLAUDE_CONFIG_DIR: home }, userEnv: {}, fetch: async () => ({ ok: false }),
+      resolveAgentBinary: () => null,
+      scheme: {
+        orchestrators: [{ agent: 'codex', source: 'lead' }],
+        sources: [
+          { id: 'lead', home: lead, vendor: 'openai', kind: 'subscription' },
+          { id: 'claude', vendor: 'anthropic', kind: 'subscription' },
+          { id: 'key', vendor: 'anthropic', kind: 'api', keyEnv: 'TEST_KEY' },
+        ],
+      },
+    };
+    const { services, sources } = await status(opts);
+    assert.deepEqual(services.claudeMod, { installed: true, enabled: true, version: '1.2' });
+    assert.equal(services.codexBridge.configured, true);
+    assert.equal(sources.claude.problem, 'no-usage-yet');
+    assert.equal(sources.key.problem, 'key-missing');
+    await fs.writeFile(path.join(home, 'settings.json'), '{}');
+    await fs.writeFile(path.join(lead, 'config.toml'), '# [mcp_servers.orchestration]\n');
+    const disabled = await status(opts);
+    assert.equal(disabled.services.claudeMod.enabled, false);
+    assert.equal(disabled.services.codexBridge.configured, false);
   });
 
   it('reads claude-usage.json and usage.json overrides, and isolates failed probes', async () => {
@@ -348,8 +384,8 @@ describe('status probes, mapping, and running agents', () => {
       await fs.writeFile(
         path.join(orchDir, 'usage.json'),
         JSON.stringify({
-          sources: { google: { exhaustedUntil: now + 900_000 }, anthropic: { exhaustedUntil: now + 60_000 } },
-          models: { 'claude-fable-5-2': { exhaustedUntil: now + 1_200_000 } },
+          sources: { google: { exhaustedUntil: now + 900_000 }, anthropic: { exhaustedUntil: now + 60_000, estimated: true } },
+          models: { 'claude-fable-5-2[1m]': { exhaustedUntil: now + 1_200_000 } },
         }),
         'utf8',
       );
@@ -375,6 +411,9 @@ describe('status probes, mapping, and running agents', () => {
       });
 
       assert.equal(st.sources.anthropic.ok, true);
+      assert.equal(st.sources.anthropic.exhaustedEstimated, true);
+      assert.equal(st.sources.anthropic.problem, 'stale');
+      assert.equal(st.sources.google.problem, 'not-installed');
       assert.equal(st.sources.anthropic.exhaustedUntil, new Date(now + 60_000).toISOString());
       assert.equal(st.sources.anthropic.windows[0].usedPercent, 12);
       assert.ok(st.sources.anthropic.models['claude-fable-5-2']);

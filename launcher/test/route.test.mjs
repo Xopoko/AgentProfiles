@@ -84,6 +84,7 @@ function makeModelData() {
       '/homes/second': codexModels,
       '/homes/main': codexModels,
     },
+    resolveAgentBinary: () => 'installed',
     copilotProviders: {
       strata: [{ id: 'qwen4', canonical: 'strata/qwen4', wireModel: 'local-model-35b' }],
     },
@@ -614,6 +615,55 @@ describe('rules shared by both routers', () => {
     const route = planRoute(scheme([codexApi, card('agy', 'antigravity', 'google', 'gemini-4-neon-high')]), {}, state);
     assert.equal(route.executor, 'agy');
     assert.deepEqual(route.skipped.map((s) => [s.executor, s.reason]), [['codex-api', 'unsupported-source']]);
+  });
+
+  it('skips missing programs, API keys and a different Claude login before assigning work', async () => {
+    const config = scheme([
+      card('api', 'claude-code', 'router', 'opus'),
+      card('other', 'claude-code', 'anthropic', 'opus'),
+      card('first', 'codex', 'openai-main', 'gpt'),
+      card('second', 'codex', 'openai-second', 'gpt'),
+      card('fallback', 'antigravity', 'google', 'gemini'),
+    ]);
+    config.orchestrators = [{ agent: 'claude-code', source: 'lead' }];
+    config.sources.push({ id: 'lead', vendor: 'anthropic', kind: 'subscription' });
+    const checked = [];
+    const result = await routeTask({}, {
+      ...makeModelData(), scheme: config, usage: {}, skipPreRunProbe: true,
+      resolveAgentBinary: async (_, id) => {
+        checked.push(id);
+        return id === 'codex' ? null : id;
+      },
+    });
+    assert.equal(result.executor, 'fallback');
+    assert.equal(checked.filter((id) => id === 'codex').length, 1);
+    assert.deepEqual(result.skipped.map((s) => s.reason),
+      ['unsupported-source', 'unsupported-source', 'agent-missing', 'agent-missing']);
+  });
+
+  it('shares Claude marks across context sizes, preferring the current key', () => {
+    const base = 'claude-opus-5-5';
+    for (const [model, key] of [[base, base + '[1m]'], ['opus[1m]', base]]) {
+      const config = scheme([card('opus', 'claude-code', 'anthropic', model)]);
+      const models = { [key]: { exhaustedUntil: 5000, estimated: true } };
+      const state = { now: 1000, usage: { models } };
+      assert.equal(planRoute(config, {}, state).skipped[0].estimated, true);
+      models[base] = 3000;
+      assert.equal(planRoute(config, {}, state).skipped[0].resetsAt, 3000);
+    }
+  });
+
+  it('limits local Copilot requests to provider models and checks the loaded family', async () => {
+    const config = scheme([card('local', 'copilot', 'strata', 'qwen4', { models: ['qwen4', 'gpt'] })]);
+    const opts = { ...makeModelData(), scheme: config, usage: {} };
+    const named = planRoute(config, { model: 'gpt', allowModelFallback: false }, opts);
+    assert.equal(named.reason, 'model-not-offered');
+    assert.doesNotMatch(named.error, /уже попробован/);
+    const run = (family) => routeTask({}, {
+      ...opts, fetch: async () => ({ ok: true, json: async () => ({ family, model: 'local-model-35b' }) }),
+    });
+    assert.equal((await run('llama')).skipped[0].reason, 'source-unavailable');
+    assert.equal((await run('qwen4')).executor, 'local');
   });
 
   it('treats an alias profile as its canonical model and checks the canonical limit', async () => {

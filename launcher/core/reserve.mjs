@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -60,9 +60,11 @@ export async function resolveReserveAccounts(ctx, sources) {
     return homes.get(key);
   }));
   const groups = new Map();
-  const unknownProtected = sources.filter((source, i) =>
-    isCodexAccount(source) && !codexIdentities[i] && reservePercent(source) > 0,
-  );
+  const unknownProtected = (await Promise.all(sources.map(async (source, i) => {
+    if (!isCodexAccount(source) || source.off || codexIdentities[i] || !reservePercent(source)) return null;
+    const auth = await readJsonFile(path.join(codexHome(ctx, source), 'auth.json'));
+    return Object.values(auth?.tokens ?? {}).some(Boolean) ? source : null;
+  }))).filter(Boolean);
   const protectedCodex = sources.filter((source) => isCodexAccount(source) && reservePercent(source) > 0);
 
   const definitions = sources.map((source, i) => {
@@ -177,6 +179,44 @@ export async function readReserveFile(ctx) {
   return readJsonFile(reservePath(ctx));
 }
 
+const busy = new Set(['EEXIST', 'EPERM', 'EACCES', 'EBUSY']);
+
+function holderAlive(token) {
+  const pid = Number(token.split('-')[0]);
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code !== 'ESRCH';
+  }
+}
+
+// Only one waiter may retire a given lock. Recheck after claiming it, since
+// another waiter might already have replaced the file we saw on the first stat.
+async function retireStaleLock(lockPath, token) {
+  const stat = await fs.stat(lockPath).catch(() => null);
+  if (!stat || Date.now() - stat.mtimeMs <= 10_000) return;
+  const claimPath = lockPath + '.reap-' + stat.ctimeMs;
+  const claim = await fs.open(claimPath, 'wx').catch(() => null);
+  if (!claim) {
+    const pending = await fs.stat(claimPath).catch(() => null);
+    if (pending && Date.now() - pending.mtimeMs > 10_000) await fs.unlink(claimPath);
+    return;
+  }
+  try {
+    const current = await fs.stat(lockPath);
+    if (current.ctimeMs !== stat.ctimeMs || current.ino !== stat.ino) return;
+    if (holderAlive(await fs.readFile(lockPath, 'utf8'))) return;
+    const stale = lockPath + '.' + token;
+    await fs.rename(lockPath, stale);
+    await fs.unlink(stale);
+  } finally {
+    await claim.close().catch(() => {});
+    await fs.unlink(claimPath).catch(() => {});
+  }
+}
+
 /**
  * Merge quota observations while holding a short file lock. All probing happens
  * before the lock, so the UI and launcher never overwrite a newer observation.
@@ -184,29 +224,40 @@ export async function readReserveFile(ctx) {
 export async function publishReserveSnapshot(ctx, accounts, observations, options) {
   const file = reservePath(ctx);
   const lockPath = file + '.lock';
+  const token = process.pid + '-' + randomUUID();
   let lock;
   try {
     await fs.mkdir(ctx.orchestrationHome, { recursive: true });
     for (let attempt = 0; attempt < 10; attempt++) {
       try {
         lock = await fs.open(lockPath, 'wx');
+        await lock.writeFile(token);
         break;
       } catch (error) {
-        if (error.code !== 'EEXIST') throw error;
-        const stat = await fs.stat(lockPath).catch(() => null);
-        if (stat && Date.now() - stat.mtimeMs > 10_000) await fs.unlink(lockPath).catch(() => {});
+        if (lock || !busy.has(error.code)) throw error;
+        await retireStaleLock(lockPath, token).catch(() => {});
         await delay(25);
       }
     }
     const snapshot = assembleReserveSnapshot(accounts, await readReserveFile(ctx), observations, options);
-    if (lock) await writeFileAtomic(file, JSON.stringify(snapshot) + '\n').catch(() => {});
+    if (lock && await fs.readFile(lockPath, 'utf8') === token) {
+      await writeFileAtomic(file, JSON.stringify(snapshot) + '\n').catch(() => {});
+    }
     return snapshot;
   } catch {
     return assembleReserveSnapshot(accounts, await readReserveFile(ctx), observations, options);
   } finally {
     if (lock) {
       await lock.close().catch(() => {});
-      await fs.unlink(lockPath).catch(() => {});
+      for (let attempt = 0; attempt < 10; attempt++) {
+        try {
+          if (await fs.readFile(lockPath, 'utf8') === token) await fs.unlink(lockPath);
+          break;
+        } catch (error) {
+          if (!busy.has(error.code)) break;
+          await delay(25);
+        }
+      }
     }
   }
 }

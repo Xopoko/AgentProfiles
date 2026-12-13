@@ -1,7 +1,8 @@
 // Where the next subagent task would go right now, for a writing and for a read-only
 // task. The window shows it on the queue; nothing is started, probed or spent.
-import { antigravityQuotaWindows } from './reserve.mjs';
-import { routeTask } from './route.mjs';
+import { antigravityQuotaGroup, antigravityQuotaWindows, assembleReserveSnapshot, resolveReserveAccounts } from './reserve.mjs';
+import { createContext } from './paths.mjs';
+import { planRoute, planningState } from './route.mjs';
 import { readUsage } from './scheme.mjs';
 
 const KINDS = Object.freeze({ writers: { readOnly: false }, readOnly: { readOnly: true } });
@@ -12,24 +13,25 @@ const QUOTA_GROUPS = ['gemini', 'claude-gpt'];
 
 const isoTime = (value) => (Number.isFinite(value) && value > 0 && value <= MAX_TIME ? new Date(value).toISOString() : undefined);
 
-function compactSkip(skip, guessed) {
+function compactSkip(skip) {
   if (!skip || typeof skip.executor !== 'string') return null;
-  const resetsAt = guessed.has(skip.source) ? undefined : isoTime(skip.resetsAt);
+  const resetsAt = skip.unknownReset ? undefined : isoTime(skip.resetsAt);
   return {
     executor: skip.executor,
     reason: String(skip.reason || 'unknown'),
     ...(typeof skip.model === 'string' && { model: skip.model }),
     ...(resetsAt && { resetsAt }),
+    ...(skip.estimated && { estimated: true }),
     ...(typeof skip.tasks === 'string' && { tasks: skip.tasks }),
     ...(Number.isFinite(skip.remaining) && { remaining: skip.remaining }),
   };
 }
 
-function compactPlan(plan, guessed) {
+function compactPlan(plan) {
   const seen = new Set();
   const skipped = [];
   for (const item of Array.isArray(plan?.skipped) ? plan.skipped : []) {
-    const skip = compactSkip(item, guessed);
+    const skip = compactSkip(item);
     const key = skip && `${skip.executor}\n${skip.reason}\n${skip.model || ''}`;
     if (!skip || seen.has(key)) continue;
     seen.add(key);
@@ -78,30 +80,50 @@ function usedUpUntil(windows, now) {
 function liveUsage(usage, scheme, status, now) {
   const sources = { ...usage.sources };
   const models = { ...usage.models };
-  const guessed = new Set();
-  const mark = (bucket, key, sourceId, windows) => {
+  const mark = (bucket, key, windows) => {
     const found = usedUpUntil(windows, now);
     if (found === 0) return;
     const at = found > 0 ? found : now + GUESS_MS;
     const entry = bucket[key];
     const known = typeof entry === 'number' ? entry : entry?.exhaustedUntil;
     if (Number.isFinite(known) && known >= at) return;
-    bucket[key] = { ...(typeof entry === 'object' && entry), exhaustedUntil: at };
-    if (found < 0) guessed.add(sourceId);
+    bucket[key] = { exhaustedUntil: at, ...(found < 0 && { estimated: true, unknownReset: true }) };
   };
   for (const source of Array.isArray(scheme?.sources) ? scheme.sources : []) {
     const reading = status?.sources?.[source?.id];
-    if (!reading || source.off || !Array.isArray(reading.windows)) continue;
+    if (!reading || reading.problem === 'stale' || source.off || !Array.isArray(reading.windows)) continue;
     if (source.vendor === 'google') {
       for (const group of QUOTA_GROUPS) {
         const windows = reading.quotaGroups?.[group]?.windows ?? antigravityQuotaWindows(reading.windows, group);
-        mark(models, `antigravity:${group}`, source.id, windows);
+        mark(models, `antigravity:${group}`, windows);
       }
     } else if ((source.vendor === 'openai' && source.kind === 'subscription') || source.vendor === 'anthropic') {
-      mark(sources, source.id, source.id, reading.windows.filter((w) => !w?.group));
+      mark(sources, source.id, reading.windows.filter((w) => !w?.group));
     }
   }
-  return { usage: { sources, models }, guessed };
+  return { sources, models };
+}
+
+function nextPlan(scheme, task, state, plan, status) {
+  const { usage, now } = state;
+  const reading = status?.sources?.[plan.source];
+  const group = plan.agent === 'antigravity' ? antigravityQuotaGroup(plan.model) : null;
+  const windows = reading?.problem !== 'stale' && Array.isArray(reading?.windows) ? reading.windows : [];
+  const relevant = group
+    ? reading?.quotaGroups?.[group]?.windows ?? antigravityQuotaWindows(windows, group)
+    : windows.filter((w) => w && !w.group);
+  const last = Math.max(0, ...relevant.filter((w) => !w.unlimited)
+    .map((w) => Date.parse(w.resetsAt)).filter((at) => at > now));
+  const mark = { exhaustedUntil: last || now + GUESS_MS };
+  const simulated = group
+    ? { ...usage, models: { ...usage.models, ['antigravity:' + group]: mark } }
+    : { ...usage, sources: { ...usage.sources, [plan.source]: mark } };
+  const next = planRoute(scheme, task, { ...state, usage: simulated });
+  return {
+    ...(next.ok ? { ok: true, executor: next.executor, source: next.source, model: next.model }
+      : { ok: false, reason: next.reason }),
+    ...(last && { takerResetsAt: isoTime(last) }),
+  };
 }
 
 /**
@@ -112,18 +134,29 @@ export async function previewRoutes(scheme, opts = {}) {
   const { status, ...rest } = opts;
   const gatewayUp = status?.services?.gateway?.up;
   const now = (rest.now ?? Date.now)();
-  const { usage, guessed } = liveUsage(rest.usage ?? await readUsage(rest), scheme, status, now);
+  const usage = liveUsage(rest.usage ?? await readUsage(rest), scheme, status, now);
   const base = {
     ...rest,
     scheme,
     usage,
     skipPreRunProbe: true,
     unavailableSources: unavailableFrom(scheme, status),
-    ...(typeof gatewayUp === 'boolean' && { gatewayUp }),
+    gatewayUp: (gatewayUp ?? rest.gatewayUp) === true,
+    localStatus: status?.sources,
+    missingAgents: rest.missingAgents ?? status?.missingAgents ?? (rest.resolveAgentBinary ? undefined : []),
   };
+  const ctx = createContext(base);
+  const prepared = planningState(scheme, ctx, base).then(async (state) => {
+    state.reserveSnapshot ??= assembleReserveSnapshot(await resolveReserveAccounts(ctx, scheme.sources ?? []), null);
+    return state;
+  });
   const entries = await Promise.all(Object.entries(KINDS).map(async ([kind, task]) => {
     try {
-      return [kind, compactPlan(await routeTask(task, base), guessed)];
+      const state = await prepared;
+      const plan = planRoute(scheme, task, state);
+      const result = compactPlan(plan);
+      if (plan.ok) result.next = nextPlan(scheme, task, state, plan, status);
+      return [kind, result];
     } catch (err) {
       return [kind, { ok: false, reason: 'error', error: String(err?.message || err), skipped: [] }];
     }

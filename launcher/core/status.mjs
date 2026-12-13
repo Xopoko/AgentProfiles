@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { parseReportHeader, reportRun, REPORT_HEADER_BYTES } from './history.mjs';
+import { binaryLookup, claudeLimitKey, missingAgentIds } from './route.mjs';
 import { resolveAgentBinary } from './catalog.mjs';
 import {
   HIDDEN_ENV,
@@ -24,7 +25,7 @@ import { DEFAULT_STRATA_URL, planFromCodexAuth } from './seed.mjs';
 
 const PROBE_TIMEOUT_MS = 15_000;
 const PROBE_CACHE_MS = 60_000;
-const RUNNING_STALE_MS = 30 * 60_000;
+const RUNNING_STALE_MS = 120 * 60_000;
 
 /** @type {Map<string, { at: number, value: any }>} */
 const probeCache = new Map();
@@ -364,7 +365,8 @@ export function parseCopilotUserQuota(data) {
  */
 async function readExhaustionMap(ctx, sources, now) {
   const usage = await readUsage(ctx);
-  const legacyAccounts = await readJsonFile(ctx.legacyAccountsPath);
+  const legacy = await fs.stat(ctx.usagePath).then(() => false, (err) => err.code === 'ENOENT');
+  const legacyAccounts = legacy && await readJsonFile(ctx.legacyAccountsPath);
   const legacyByLower = new Map();
   if (legacyAccounts && typeof legacyAccounts === 'object') {
     for (const [key, val] of Object.entries(legacyAccounts)) {
@@ -388,11 +390,12 @@ async function readExhaustionMap(ctx, sources, now) {
         entry = legacyByLower.get('fallback=local');
       }
     }
-    const untilMs = typeof entry?.exhaustedUntil === 'number' ? entry.exhaustedUntil : 0;
+    const untilMs = typeof entry === 'number' ? entry : entry?.exhaustedUntil;
     const exhaustedUntil = untilMs > now && untilMs <= 8.64e15 ? new Date(untilMs).toISOString() : null;
     bySourceId.set(src.id, {
       exhaustedUntil,
-      lastResetAttempt: entry?.lastResetAttempt ?? null,
+      estimated: exhaustedUntil && entry?.estimated === true,
+      legacy,
     });
   }
 
@@ -400,8 +403,7 @@ async function readExhaustionMap(ctx, sources, now) {
   const claudeLimits = {};
   const agyLimits = {};
   const usageModels = Object.entries(usage.models || {});
-  const legacyModels = usageModels.some(([modelId]) => !modelId.startsWith('antigravity:'))
-    ? [] : Object.entries(await readJsonFile(ctx.legacyClaudeLimitsPath) || {});
+  const legacyModels = legacy ? Object.entries(await readJsonFile(ctx.legacyClaudeLimitsPath) || {}) : [];
   for (const [modelId, val] of [...usageModels, ...legacyModels]) {
     const untilMs =
       typeof val === 'number'
@@ -411,8 +413,13 @@ async function readExhaustionMap(ctx, sources, now) {
           : 0;
     if (untilMs > now && untilMs <= 8.64e15) {
       const exhaustedUntil = new Date(untilMs).toISOString();
-      if (modelId.startsWith('antigravity:')) agyLimits[modelId.slice('antigravity:'.length)] = exhaustedUntil;
-      else claudeLimits[modelId] = { exhaustedUntil };
+      if (modelId.startsWith('antigravity:')) agyLimits[modelId.slice('antigravity:'.length)] = { exhaustedUntil, estimated: val?.estimated };
+      else {
+        const key = claudeLimitKey(modelId);
+        if (key === modelId || !Object.hasOwn(claudeLimits, key)) {
+          claudeLimits[key] = { exhaustedUntil, ...(val?.estimated && { estimated: true }) };
+        }
+      }
     }
   }
 
@@ -462,12 +469,13 @@ async function quotaProbe(ctx, key, fn) {
 
 async function probeGoogleQuota(ctx, agyBin) {
   return quotaProbe(ctx, 'google:agy', async () => {
-    if (!agyBin) return { ok: false, error: 'agy CLI не найден.' };
+    if (!agyBin) return { ok: false, problem: 'not-installed', error: 'agy CLI не найден.' };
     try {
       const res = await ctx.runCommand(agyBin, ['usage'], {
         env: { ...ctx.env, ...HIDDEN_ENV },
         timeoutMs: PROBE_TIMEOUT_MS,
       });
+      if (res.exitCode === null) return { ok: false, problem: 'timeout', error: 'Не ответил вовремя' };
       if (res.exitCode !== 0) {
         return { ok: false, error: res.stderr.trim() || `agy usage вернул код ${res.exitCode}` };
       }
@@ -485,6 +493,7 @@ async function probeCopilotQuota(ctx) {
         env: { ...ctx.env, ...HIDDEN_ENV },
         timeoutMs: PROBE_TIMEOUT_MS,
       });
+      if (res.exitCode === null) return { ok: false, problem: 'timeout', error: 'Не ответил вовремя' };
       if (res.exitCode !== 0) {
         return { ok: false, error: res.stderr.trim() || `gh api вернул код ${res.exitCode}` };
       }
@@ -497,7 +506,7 @@ async function probeCopilotQuota(ctx) {
 
 /**
  * Scan both report directories for agents with `Status: running` whose `Updated`
- * timestamp is within the last 30 minutes.
+ * timestamp is within the last two hours.
  *
  * @param {ReturnType<typeof createContext>} ctx
  * @param {number} now
@@ -533,7 +542,6 @@ async function findRunningAgents(ctx, now) {
       const item = files[cursor++];
       let fh;
       try {
-        // Quick mtime filter: a file not modified in > 35 min cannot be recently updated running
         const st = await fs.stat(item.filePath);
         if (now - st.mtimeMs > RUNNING_STALE_MS + 5 * 60_000) continue;
 
@@ -550,7 +558,7 @@ async function findRunningAgents(ctx, now) {
         });
         if (rec.status !== 'running' || !Number.isFinite(rec.reportedUpdatedMs)) continue;
         if (now - rec.reportedUpdatedMs > RUNNING_STALE_MS) continue;
-        running.push({ ...reportRun(rec), cwd: rec.cwd || '' });
+        running.push({ ...reportRun(rec), quietMs: Math.max(0, now - rec.reportedUpdatedMs), cwd: rec.cwd || '' });
       } catch {
         // Skip unreadable or vanished files.
       } finally {
@@ -571,10 +579,10 @@ async function probeOpenAiSource(ctx, codexBin, home, now, identity) {
   return quotaProbe(ctx, `openai:${home}:${identity ?? ''}`, async () => {
     const plan = await planFromCodexAuth(home);
     if (!(await isDir(home))) {
-      return { ok: false, ...(plan ? { plan } : {}), error: 'Папка аккаунта не найдена.' };
+      return { ok: false, ...(plan ? { plan } : {}), problem: 'home-missing', error: 'Папка аккаунта не найдена.' };
     }
     if (!codexBin) {
-      return { ok: false, ...(plan ? { plan } : {}), error: 'Codex CLI не найден.' };
+      return { ok: false, ...(plan ? { plan } : {}), problem: 'not-installed', error: 'Codex CLI не найден.' };
     }
     try {
       const rpcRes = await probeCodexRateLimitsRpc(ctx, codexBin, home);
@@ -586,6 +594,7 @@ async function probeOpenAiSource(ctx, codexBin, home, now, identity) {
       return {
         ok: false,
         ...(plan ? { plan } : {}),
+        ...(!identity && !await readJsonFile(path.join(home, 'auth.json')) && { problem: 'not-logged-in' }),
         error: err instanceof Error ? err.message : String(err),
       };
     }
@@ -598,11 +607,11 @@ const sourceHome = (ctx, src) => (typeof src.home === 'string' && src.home.trim(
  * Remove the exhaustion mark of a Codex source whose live limits show it lifted.
  * Returns the mark that is still in force, as an ISO string, or null.
  */
-async function settleCodexMark(ctx, src, exhaustedUntil, live) {
+async function settleCodexMark(ctx, src, exhaustedUntil, live, legacy = false) {
   if (!exhaustedUntil || !live?.ok) return exhaustedUntil;
   const untilMs = Date.parse(exhaustedUntil);
   if (!exhaustionLifted(untilMs, live.windows)) return exhaustedUntil;
-  await clearExhaustion(src.id, untilMs, ctx).catch(() => {});
+  if (!legacy) await clearExhaustion(src.id, untilMs, ctx).catch(() => {});
   return null;
 }
 
@@ -685,6 +694,37 @@ export async function refreshReserveSnapshot(ctx, scheme, { sourceIds, force = f
   return publishReserveSnapshot(ctx, accounts, observations, { fallback: cached, selection });
 }
 
+async function leadServices(ctx, scheme) {
+  const leads = (scheme.orchestrators ?? []).filter((o) => o?.agent === 'codex');
+  const lead = leads.find((o) => !o.off) ?? leads[0];
+  const home = scheme.sources?.find((s) => s.id === lead?.source)?.home?.trim() || ctx.codexHome;
+  const [installed, settings, config] = await Promise.all([
+    readJsonFile(path.join(ctx.claudeConfigDir, 'plugins', 'installed_plugins.json')),
+    readJsonFile(ctx.claudeSettingsPath),
+    fs.readFile(path.join(home, 'config.toml'), 'utf8').catch(() => ''),
+  ]);
+  const plugins = Object.entries(installed?.plugins ?? {}).filter(([key, entries]) =>
+    key.split('@')[0] === 'subagents-on-codex' && (Array.isArray(entries) ? entries.length : entries));
+  const active = plugins.find(([key]) => settings?.enabledPlugins?.[key] === true);
+  const entry = (active ?? plugins[0])?.[1];
+  const version = (Array.isArray(entry) ? entry[0] : entry)?.version;
+  const block = config.split(/^\s*\[\s*mcp_servers\s*\.\s*(?:orchestration|"orchestration"|'orchestration')\s*\]\s*(?:#.*)?$/m)[1]?.split(/^\s*\[/m)[0];
+  return {
+    claudeMod: { installed: !!entry, enabled: !!active, ...(typeof version === 'string' && { version }) },
+    codexBridge: { configured: block !== undefined && !/^\s*enabled\s*=\s*false\b/m.test(block) },
+  };
+}
+
+function sourceProblem(src, reading) {
+  const error = reading.error || '';
+  if (/timeout|timed out|таймаут|aborted|ETIMEDOUT/i.test(error)) return 'timeout';
+  if (reading.problem) return reading.problem;
+  if (/ENOENT|CLI не найден/i.test(error)) return 'not-installed';
+  if (/log.?in|logged out|not logged|sign.?in|authenticat|unauthorized|401|авториз|войдите/i.test(error)) return 'not-logged-in';
+  if ((src.kind !== 'local' || !reading.ok) && !reading.windows?.some((w) =>
+    w?.unlimited || Number.isFinite(w?.usedPercent) || Number.isFinite(w?.remaining))) return 'usage-not-reported';
+}
+
 /**
  * Probe live usage, resets, services, and running agents.
  * Read-only, parallel probes, 15s timeout per probe, 60s probe cache.
@@ -697,17 +737,20 @@ export async function status(envOpts = {}) {
   const scheme = envOpts?.scheme ?? (await loadScheme(ctx)).scheme;
   const schemeSources = Array.isArray(scheme?.sources) ? scheme.sources : [];
 
-  const [{ bySourceId, claudeLimits, agyLimits }, running] = await Promise.all([
+  const lookup = binaryLookup(ctx, envOpts);
+  const [{ bySourceId, claudeLimits, agyLimits }, running, services, missingAgents] = await Promise.all([
     readExhaustionMap(ctx, schemeSources, now),
     findRunningAgents(ctx, now),
+    leadServices(ctx, scheme),
+    missingAgentIds(scheme, ctx, envOpts, lookup),
   ]);
 
   // Resolve binaries needed for probes once
   const needCodex = schemeSources.some((s) => !s.off && s.vendor === 'openai' && s.kind === 'subscription');
-  const needAgy = schemeSources.some((s) => !s.off && s.vendor === 'google');
+  const needAgy = schemeSources.some((s) => !s.off && s.vendor === 'google' && s.kind !== 'api');
   const [codexBin, agyBin] = await Promise.all([
-    needCodex ? resolveAgentBinary(ctx, 'codex') : Promise.resolve(null),
-    needAgy ? resolveAgentBinary(ctx, 'antigravity') : Promise.resolve(null),
+    needCodex ? lookup('codex') : Promise.resolve(null),
+    needAgy ? lookup('antigravity') : Promise.resolve(null),
   ]);
 
   const [mainAccounts, accounts] = await Promise.all([
@@ -730,8 +773,16 @@ export async function status(envOpts = {}) {
 
       if (src.vendor === 'openai' && src.kind === 'subscription') {
         const result = await probeOpenAiSource(ctx, codexBin, sourceHome(ctx, src), now, identity);
-        const exhaustedUntil = await settleCodexMark(ctx, src, exh.exhaustedUntil, result);
+        const exhaustedUntil = await settleCodexMark(ctx, src, exh.exhaustedUntil, result, exh.legacy);
         return [src.id, { ...result, exhaustedUntil, ...mainFlag }];
+      }
+
+      if (src.kind === 'api') {
+        const key = src.keyEnv && await ctx.setting(src.keyEnv);
+        return [src.id, {
+          ok: false, problem: key ? 'usage-not-reported' : 'key-missing',
+          error: key ? 'нет данных' : src.keyEnv ? 'не задана переменная ' + src.keyEnv : 'Нет ключа',
+        }];
       }
 
       if (src.vendor === 'google') {
@@ -748,11 +799,18 @@ export async function status(envOpts = {}) {
         const claudeUsage = await readJsonFile(ctx.claudeUsagePath);
         const hasLimits = Object.keys(claudeLimits).length > 0;
         if (claudeUsage && typeof claudeUsage === 'object') {
+          const observedAt = claudeUsage.checkedAt ?? claudeUsage.observedAt ?? claudeUsage.at;
+          const at = typeof observedAt === 'string' ? Date.parse(observedAt) : observedAt;
+          const stale = !Number.isFinite(at) || now - at > 15 * 60_000 ||
+            (Array.isArray(claudeUsage.windows) && claudeUsage.windows.length && claudeUsage.windows.every((w) => Date.parse(w?.resetsAt) <= now));
           return [
             src.id,
             {
               ok: claudeUsage.ok !== false,
               ...claudeUsage,
+              windows: Array.isArray(claudeUsage.windows) ? claudeUsage.windows : [],
+              observedAt,
+              ...(stale && { problem: 'stale' }),
               exhaustedUntil: exh.exhaustedUntil ?? claudeUsage.exhaustedUntil ?? null,
               ...(hasLimits ? { models: claudeLimits } : {}),
             },
@@ -762,6 +820,7 @@ export async function status(envOpts = {}) {
           src.id,
           {
             ok: false,
+            problem: 'no-usage-yet',
             error: 'нет данных',
             exhaustedUntil: exh.exhaustedUntil,
             ...(hasLimits ? { models: claudeLimits } : {}),
@@ -803,18 +862,6 @@ export async function status(envOpts = {}) {
         return [src.id, result];
       }
 
-      // API or other unknown source
-      if (src.kind === 'api' && typeof src.keyEnv === 'string') {
-        const keyVal = await ctx.setting(src.keyEnv);
-        return [
-          src.id,
-          {
-            ok: false,
-            error: keyVal ? 'нет данных' : `не задана переменная ${src.keyEnv}`,
-          },
-        ];
-      }
-
       return [src.id, { ok: false, error: 'нет данных' }];
     }),
   );
@@ -828,13 +875,20 @@ export async function status(envOpts = {}) {
   const quotaNow = ctx.now();
   for (const source of schemeSources) {
     const state = sourcesStatus[source.id];
+    if (!source.off) {
+      const problem = sourceProblem(source, state);
+      if (problem) state.problem = problem;
+    }
+    if (state.exhaustedUntil && bySourceId.get(source.id)?.estimated) state.exhaustedEstimated = true;
     state.reserve = sourceReserve(source, reserveSnapshot, quotaNow);
     if (source.vendor === 'google' && !source.off) {
       state.quotaGroups = Object.fromEntries([['gemini', 'gemini'], ['claude-gpt', 'claude']].map(([group, modelId]) => [
         group, {
           windows: antigravityQuotaWindows(state.windows || [], group),
           reserve: sourceReserve(source, reserveSnapshot, quotaNow, modelId),
-          exhaustedUntil: [state.exhaustedUntil, agyLimits[group]].filter(Boolean).sort().at(-1) || null,
+          exhaustedUntil: [state.exhaustedUntil, agyLimits[group]?.exhaustedUntil].filter(Boolean).sort().at(-1) || null,
+          ...((agyLimits[group]?.exhaustedUntil > (state.exhaustedUntil || '')
+            ? agyLimits[group].estimated : state.exhaustedEstimated) && { exhaustedEstimated: true }),
         },
       ]));
     }
@@ -885,7 +939,9 @@ export async function status(envOpts = {}) {
   return {
     at: new Date(now).toISOString(),
     sources: sourcesStatus,
+    missingAgents: [...missingAgents],
     services: {
+      ...services,
       gateway: gatewayStatus,
       strata: strataService,
     },

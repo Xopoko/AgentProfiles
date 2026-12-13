@@ -107,8 +107,28 @@ describe('personal reserve', () => {
 
       await fs.unlink(path.join(ctx.codexHome, 'auth.json'));
       const unverified = await readReserveSnapshot(ctx, scheme);
-      assert.equal(sourceReserve(alias, unverified, now).reason, 'unknown');
+      assert.equal(sourceReserve(alias, unverified, now).blocked, false);
+      main.off = false;
+      assert.equal(sourceReserve(alias, await readReserveSnapshot(ctx, scheme), now).blocked, false);
       assert.equal(sourceReserve(google, unverified, now).blocked, false);
+    }));
+
+  it('leaves a slow publisher alone and recovers a stale abandoned lock', () =>
+    tempContext(async (ctx) => {
+      const accounts = await resolveReserveAccounts(ctx, [google]);
+      const lock = path.join(ctx.orchestrationHome, 'reserve.json.lock');
+      await fs.mkdir(ctx.orchestrationHome);
+      await fs.writeFile(lock, process.pid + '-active');
+      await fs.utimes(lock, 1, 1);
+      await publishReserveSnapshot(ctx, accounts, new Map());
+      assert.equal(await fs.readFile(lock, 'utf8'), process.pid + '-active');
+      assert.equal(await readReserveFile(ctx), null);
+      await fs.writeFile(lock, '');
+      await fs.utimes(lock, 1, 1);
+      await Promise.all([10, 20].map((used) => publishReserveSnapshot(ctx, accounts,
+        new Map([[google.id, measured([[used, future]], now + used)]]))));
+      assert.equal((await readReserveFile(ctx)).sources.google.checkedAt, now + 20);
+      assert.deepEqual(await fs.readdir(ctx.orchestrationHome), ['reserve.json']);
     }));
 
   it('keeps the newest observation across concurrent publishers', () =>
@@ -280,7 +300,7 @@ describe('personal reserve', () => {
       const live = await status({ ...ctx, scheme });
       assert.equal(live.sources.google.quotaGroups.gemini.reserve.blocked, false);
       assert.equal(live.sources.google.quotaGroups['claude-gpt'].exhaustedUntil, new Date(future).toISOString());
-      assert.deepEqual(Object.keys(live.sources.claude.models), ['claude-opus-5-5']);
+      assert.equal(live.sources.claude.models, undefined);
     }, {
       fetch: async () => ({ ok: false, status: 404 }),
       runCommand: async (cmd) => {

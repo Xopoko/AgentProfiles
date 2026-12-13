@@ -102,8 +102,64 @@ describe('route preview', () => {
       assert.equal(skip('codex-second').resetsAt, iso(week));
       assert.equal(skip('codex-main').reason, 'source-exhausted');
       assert.equal(skip('codex-main').resetsAt, undefined);
+      assert.equal(skip('codex-main').estimated, true);
     });
   });
+
+  it('simulates account exhaustion once per task without probes or permanent marks', () =>
+    withHome(async (opts) => {
+      const config = scheme();
+      const last = new Date(NOW + 100_000).toISOString();
+      const status = { sources: { 'openai-second': { windows: [
+        { resetsAt: new Date(NOW + 1000).toISOString() }, { resetsAt: last },
+      ] } } };
+      const aliases = ['openai-main', 'openai-second'];
+      const reserveSnapshot = { sources: Object.fromEntries(aliases.map((id) => [id, { accountSources: aliases }])) };
+      let calls = 0;
+      const probe = () => { calls++; throw Error('unexpected probe'); };
+      const preview = await previewRoutes(config, { ...opts, status, reserveSnapshot, fetch: probe, runCommand: probe });
+      assert.equal(calls, 0);
+      assert.deepEqual(preview.writers.next, {
+        ok: true, executor: 'claude-writers', source: 'anthropic', model: 'claude-sonnet-5-5', takerResetsAt: last,
+      });
+      assert.equal(preview.readOnly.next.ok, false);
+      assert.equal(preview.readOnly.next.takerResetsAt, last);
+      assert.deepEqual(opts.usage.sources, {});
+    }));
+
+  it('keeps Antigravity quota groups separate and reports estimated marks and missing programs', () =>
+    withHome(async (opts) => {
+      const config = scheme();
+      config.sources.push({ id: 'google', kind: 'subscription', vendor: 'google' });
+      config.subagents.levels.push({ executors: ['gemini', 'gpt'].map((model) =>
+        ({ id: model, agent: 'antigravity', source: 'google', model })) });
+      const until = NOW + 1000;
+      const result = await previewRoutes(config, {
+        ...opts, status: { missingAgents: ['codex'] },
+        usage: { models: { 'claude-sonnet-5-5': { exhaustedUntil: until, estimated: true } } },
+      });
+      assert.equal(result.writers.executor, 'gemini');
+      assert.equal(result.writers.next.executor, 'gpt');
+      assert.equal(result.writers.skipped[0].reason, 'agent-missing');
+      const skip = result.writers.skipped.find((s) => s.reason === 'model-exhausted');
+      assert.equal(skip.estimated, true);
+      assert.equal(skip.resetsAt, new Date(until).toISOString());
+    }));
+
+  it('matches Ollama tags with an optional latest suffix and skips unloaded models', () =>
+    withHome(async (opts) => {
+      const config = scheme();
+      config.sources.push({ id: 'ollama', vendor: 'ollama', kind: 'local' });
+      config.subagents.levels.unshift({ executors: [
+        { id: 'local', agent: 'copilot', source: 'ollama', model: 'qwen' },
+      ] });
+      const preview = (models) => previewRoutes(config, {
+        ...opts, copilotProviders: { ollama: [{ id: 'qwen:latest' }] },
+        status: { sources: { ollama: { ok: true, models } } },
+      });
+      assert.equal((await preview(['qwen:latest'])).writers.executor, 'local');
+      assert.equal((await preview(['qwen:8b'])).writers.executor, 'codex-second');
+    }));
 
   it('reports switched-off routing instead of a card', async () => {
     await withHome(async (opts) => {
