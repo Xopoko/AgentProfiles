@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.22.1 — 2026-12-13
+
+- Close the report of an agent that runs in the Claude Code loop when its turn ends. Such an agent hands its result back through a tool call, so its last step left the report running, and History later counted the run as interrupted. The report now keeps the hand-back its spawner got or the structured result as JSON, and ends completed, cut off after an interrupt, or failed with the refusal or API error as the reason. A resumed agent's report reopens before its first request. An agent the mod lost to a reload is restored from its report first, unless routing is off.
+- Keep the reason in the report of an agent that moved to the Claude Code loop. Every later write of its report dropped it, so History did not count the move.
+
 ## 0.22.0 — 2026-12-13
 
 - Resume native routing after reloads, keep reports current during tool calls and reject incompatible Claude subscriptions.

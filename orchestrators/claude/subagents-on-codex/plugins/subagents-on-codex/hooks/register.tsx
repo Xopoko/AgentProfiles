@@ -1,4 +1,4 @@
-import type { Child, Register, EngineInterface, ProcessSpawnRequest, SessionRateLimit, StreamNext, TurnStepChunk, TurnStepResult } from 'claude-code'
+import type { Child, Register, EngineInterface, ProcessSpawnRequest, SessionRateLimit, StreamNext, TurnCompleteInput, TurnStepChunk, TurnStepResult } from 'claude-code'
 
 // subagents-on-codex: routes Agent-tool subagents, teammates and Dynamic
 // Workflow agent() calls through the ordered executors of orchestration
@@ -13,6 +13,13 @@ import type { Child, Register, EngineInterface, ProcessSpawnRequest, SessionRate
 // back to the same thread or session to be fixed.
 
 type DeliveryTool = 'SubagentHandback' | 'StructuredOutput'
+const isDeliveryTool = (name: string): name is DeliveryTool => name === 'SubagentHandback' || name === 'StructuredOutput'
+// What a delivery call hands over: the hand-back's message, or the structured result as JSON.
+const deliveredText = (use: { name: string; input: unknown }) => {
+  if (use.name === 'StructuredOutput') return use.input === undefined ? '' : JSON.stringify(use.input)
+  const message = (use.input as { message?: unknown } | null)?.message
+  return typeof message === 'string' ? message : ''
+}
 type Outcome = { isError: boolean; text: string }
 const FALLBACK_HARNESSES = ['antigravity', 'copilot', 'local'] as const
 type FallbackHarness = typeof FALLBACK_HARNESSES[number]
@@ -190,6 +197,8 @@ type NativeRoute = {
   routing?: RoutingRecord
   startedExecution?: boolean
   heartbeat?: { signal: AbortSignal; stop(): void }
+  // The delivery tool the latest step called, if any.
+  delivered?: DeliveryTool
 }
 // Agents the Claude Code loop runs, with the model each of their steps goes to.
 const native = new Map<string, NativeRoute>()
@@ -1175,6 +1184,12 @@ async function* plannedNativeStep(
     heartbeat.signal = next.signal
     heartbeat.signal.addEventListener('abort', heartbeat.stop, { once: true })
   }
+  // A new turn of a native agent, a resumed one too, reopens a report its last turn closed;
+  // an interrupted one keeps what turn.complete wrote.
+  const agent = route.routedAgent
+  if (agent && e.index === 0 && !next.signal.aborted) {
+    await saveNativeReport($, id, route, agent.description, agent.agentType, agent.cwd, agent.prompt, agent.fallbackReason, 'running')
+  }
   if (reportDir && !route.heartbeat && !next.signal.aborted) {
     const path = `${reportDir}/${id}.md`
     let timer: { cancel(): void }
@@ -1247,7 +1262,10 @@ async function* runNativeStep(
       }
     }
   }
-  if (routedAgent && result.answer) routedAgent.lastAnswer = result.answer
+  const delivery = result.toolUses.find(use => isDeliveryTool(use.name))
+  route.delivered = delivery && isDeliveryTool(delivery.name) ? delivery.name : undefined
+  const delivered = delivery ? deliveredText(delivery) : ''
+  if (routedAgent && (delivered || result.answer)) routedAgent.lastAnswer = delivered || result.answer
   route.startedExecution ||= streaming || !!result.usage || !!result.answer || !!result.toolUses.length
   if (!streaming) for (const chunk of held) yield chunk
   if (routedAgent) {
@@ -1262,7 +1280,7 @@ async function* runNativeStep(
 // A native agent's report: enough to send its steps to the same model after a reload.
 const saveNativeReport = (
   $: EngineInterface, id: string, route: NativeRoute, description: string, agentType: string, cwd: string,
-  prompt: string, reason?: string, status = 'native',
+  prompt: string, reason?: string, status = 'native', failure?: string,
 ): Promise<void> => {
   if (!reportDir) return Promise.resolve()
   const line = (value: string) => value.replace(/[\r\n\u2028\u2029]+/g, ' ')
@@ -1297,6 +1315,7 @@ const saveNativeReport = (
   if (route.startedExecution) lines.push('- Execution started: true')
   if (route.routing) lines.push(routingHeader(route.routing))
   if (reason) lines.push(`- Fallback: ${line(reason)}`)
+  if (status === 'failed' && failure) lines.push(`- Failure: ${clip(line(failure), 400)}`)
   lines.push('', 'The Claude Code loop runs this agent; the session that spawned it tracks its progress and result.',
     '', '## Task', '', prompt)
   if (agent?.lastAnswer) lines.push('', '## Report', '', agent.lastAnswer)
@@ -1349,6 +1368,31 @@ async function restoreNative($: EngineInterface, id: string) {
     } : undefined,
   })
   return true
+}
+
+// A native agent hands its report back through a tool call, so its last step ends
+// on that call: the end of its turn closes the report. An agent this copy of the mod
+// lost (a reload) comes back from its report first, as in turn.step, only while routing is on.
+async function closeNativeReport($: EngineInterface, id: string, e: TurnCompleteInput) {
+  const route = native.get(id) ?? (isEnabled && !notCodex.has(id) && await restoreNative($, id) ? native.get(id) : undefined)
+  const agent = route?.routedAgent
+  if (!route || !agent) return
+  // A hand-back's answer is the copy its spawner got; a structured result keeps the JSON
+  // the step delivered, since the answer is then only the turn's last visible text.
+  if (e.reason === 'answer' && e.answer && route.delivered !== 'StructuredOutput') agent.lastAnswer = e.answer
+  const status = e.reason === 'answer' ? 'completed' : e.reason === 'aborted' ? 'cut off' : 'failed'
+  await saveNativeReport($, id, route, agent.description, agent.agentType, agent.cwd, agent.prompt, agent.fallbackReason,
+    status, failureOf(e))
+}
+
+// Why a native turn failed, for History: the refusal's explanation, the engine's API error text, or the reason alone.
+function failureOf(e: TurnCompleteInput) {
+  const apiError = /^API Error\b/i.test(e.answer.trim()) ? e.answer.trim() : ''
+  if (e.reason === 'refusal') {
+    const why = e.refusal.explanation || e.refusal.category
+    return why ? `Claude refused the request: ${why}` : apiError || 'Claude refused the request.'
+  }
+  return e.reason === 'error' ? apiError || 'The turn ended on an API error.' : undefined
 }
 
 // The routing state saveReport wrote for an agent, read back.
@@ -4953,6 +4997,8 @@ export const register: Register = on => {
         } catch (error) {
           if (next.signal.aborted) return
           if (error instanceof SwitchToNative) {
+            // Every later write of the native report keeps why the agent moved here.
+            r.fallbackReason = error.reason ?? r.fallbackReason
             const route: NativeRoute = {
               model: error.model,
               effort: r.effort ?? error.exec.effort,
@@ -5085,11 +5131,13 @@ export const register: Register = on => {
     )
   })
 
-  on('turn.complete', ($, e, next) => {
+  on('turn.complete', async ($, e, next) => {
     if (e.agentId) native.get(e.agentId)?.heartbeat?.stop()
     if (e.agentId && routed.has(e.agentId)) {
       debug($, { ev: 'turn.complete', agentId: e.agentId, reason: e.reason, answer: clip(e.answer, 300) })
       turnText.delete(e.turnId)
+    } else if (e.agentId) {
+      await closeNativeReport($, e.agentId, e).catch(error => debug($, { ev: 'native.close', agentId: e.agentId, error: String(error) }))
     }
     return next(e)
   })

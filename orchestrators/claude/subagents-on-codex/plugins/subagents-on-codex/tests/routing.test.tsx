@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine, TestBody } from 'claude-code/testing'
-import type { AgentInfo, AgentSpawnInput, ApiMessage, Child, ChildPiece, FsEntry, On, ProcessSpawnRequest, TurnStepChunk } from 'claude-code'
+import type { AgentInfo, AgentSpawnInput, ApiMessage, Child, ChildPiece, FsEntry, On, ProcessSpawnRequest, TurnStepChunk, TurnStepResult } from 'claude-code'
 
 type Fixture = ReturnType<typeof fixture>
 const normalize = (path: string) => path.replace(/\\/g, '/').replace(/\/$/, '')
@@ -47,6 +47,9 @@ function fixture($: Engine, on: On) {
   let fallthrough = 0
   const engineSteps: { model: string; effort?: unknown }[] = []
   const toolModels = new Set<string>()
+  // Engine step responses to give, in order, before the rules below; and a look at the files as each step starts.
+  const engineResults: Partial<Pick<TurnStepResult, 'answer' | 'toolUses' | 'stopReason'>>[] = []
+  let onEngineStep: (() => void) | undefined
   // Models whose engine step the API refuses, and those whose probe says the usage is spent.
   const refusedModels = new Set<string>()
   const spentModels = new Set<string>()
@@ -177,6 +180,9 @@ function fixture($: Engine, on: On) {
   on('turn.step', async function* (_, e) {
     fallthrough++
     engineSteps.push({ model: e.model, effort: e.effort })
+    onEngineStep?.()
+    const queued = engineResults.shift()
+    if (queued) return { turnId: e.turnId, index: e.index, answer: '', toolUses: [], stopReason: 'tool_use' as const, usage: null, ...queued }
     // The engine's own error chunk cannot be made up here: a refused step ends empty.
     if (toolModels.has(e.model)) {
       return { turnId: e.turnId, index: e.index, answer: '', toolUses: [{ name: 'Read', input: {} }], stopReason: 'tool_use', usage: null }
@@ -186,6 +192,7 @@ function fixture($: Engine, on: On) {
     }
     return { turnId: e.turnId, index: e.index, answer: 'CLAUDE', toolUses: [], stopReason: 'end_turn', usage: null }
   })
+  on('turn.complete', (_, e) => ({ text: e.answer }))
   on('model.complete', (_, e) => {
     probes.push(e.model)
     const usage = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
@@ -366,7 +373,8 @@ function fixture($: Engine, on: On) {
   const input = (chunks: TurnStepChunk[]) => JSON.parse(chunks.filter(c => c.kind === 'input').map(c => c.json).join('')) as Record<string, unknown>
   return {
     root, files, dirs, versions, fileMtimes, calls, spawns, toasts, messages, agents, readErrors, clock, put, start, spawn, step, outcome, input,
-    featureCalls, rpcCalls, supportCalls, modelStep, toolModels, refusedModels, spentModels, probes,
+    featureCalls, rpcCalls, supportCalls, modelStep, toolModels, refusedModels, spentModels, probes, engineResults,
+    set onEngineStep(v: (() => void) | undefined) { onEngineStep = v },
     get appServerOpen() { return rpcChild !== undefined },
     set featureList(v: string | null) { featureList = v },
     set codexFailure(v: typeof codexFailure) { codexFailure = v },
@@ -3443,6 +3451,85 @@ check('long native tool calls keep one report timer until completion', async (_,
   const finalVersion = f.versions.get(path)
   await f.clock.advance(100_000)
   expect(f.versions.get(path)).toBe(finalVersion)
+})
+
+check('a native agent that hands its report back closes the report when its turn ends', async ($, f) => {
+  f.put(schemePath(f), JSON.stringify(levelsScheme(f, [{ id: 'l1', executors: [opusCard] }])))
+  const end = (agentId: string, turnId: string, reason: 'answer' | 'aborted' | 'error', answer = '') =>
+    $.turn.complete({ agentId, turnId, reason, answer, durationMs: 1, isAborted: reason === 'aborted' })
+  const path = (id: string) => `${f.root}/.claude/codex-subagents/reports/${id}.md`
+  await f.start()
+  await f.spawn()
+  // The hand-back call ends the last step, so the step alone leaves the report running.
+  f.engineResults.push(
+    { answer: 'Let me look.', toolUses: [{ name: 'Read', input: {} }] },
+    { toolUses: [{ name: 'SubagentHandback', input: { message: 'REPORT' } }] },
+  )
+  await f.step()
+  await f.step(1)
+  expect(f.report()).toContain('- Status: running')
+  expect(f.report()).toContain('\n## Report\n\nREPORT\n')
+  // The spawner's copy of the hand-back is the report.
+  await end('agent-1', 'turn-1', 'answer', 'REPORT, reviewed')
+  const done = f.report()
+  expect(done).toContain('- Status: completed')
+  expect(done).toMatch(/^- Finished: /m)
+  expect(done).toContain('\n## Report\n\nREPORT, reviewed\n')
+  // A resumed turn reopens the report before its first request, and an interrupt cuts it off.
+  let atRequest = ''
+  f.onEngineStep = () => { atRequest = f.report() }
+  await $.turn.start({ agentId: 'agent-1', turnId: 'turn-2', text: 'continue' })
+  f.engineResults.push({ toolUses: [{ name: 'Read', input: {} }] })
+  await f.step(0, 'agent-1', 'turn-2')
+  expect(atRequest).toContain('- Status: running')
+  expect(atRequest).not.toContain('- Finished: ')
+  await end('agent-1', 'turn-2', 'aborted')
+  expect(f.report()).toContain('- Status: cut off')
+  expect(f.report()).toContain('\n## Report\n\nREPORT, reviewed\n')
+  // A copy of the mod that lost an agent (a reload) restores it from its report, but not while routing is off.
+  const stuck = done.replace('- Status: completed', '- Status: running')
+  f.put(path('lost'), stuck)
+  await end('lost', 'turn-3', 'error', 'API Error: overloaded')
+  expect(f.report('lost')).toContain('- Status: failed')
+  expect(f.report('lost')).toContain('- Failure: API Error: overloaded')
+  await f.start({ CODEX_SUBAGENTS: 'off' })
+  f.put(path('off'), stuck)
+  await end('off', 'turn-4', 'answer', 'other model')
+  expect(f.report('off')).toBe(stuck)
+})
+
+check('a native workflow agent keeps its structured result as the report, and a refusal says why it failed', async ($, f) => {
+  f.put(schemePath(f), JSON.stringify(levelsScheme(f, [{ id: 'l1', executors: [opusCard] }])))
+  await f.start()
+  await f.spawn({ workflow: { runId: 'wf_native', agentIndex: 1 } }, 'wf-agent')
+  f.engineResults.push(
+    { answer: 'I will check the tests first.', toolUses: [{ name: 'Bash', input: {} }] },
+    { toolUses: [{ name: 'StructuredOutput', input: { ok: true } }] },
+  )
+  await f.step(0, 'wf-agent')
+  await f.step(1, 'wf-agent')
+  await $.turn.complete({ agentId: 'wf-agent', turnId: 'turn-1', reason: 'answer', answer: 'I will check the tests first.', durationMs: 1, isAborted: false })
+  const report = f.report('wf-agent')
+  expect(report).toContain('- Harness: native')
+  expect(report).toContain('- Status: completed')
+  expect(report).toContain('\n## Report\n\n{"ok":true}\n')
+  await $.turn.complete({
+    agentId: 'wf-agent', turnId: 'turn-2', reason: 'refusal', answer: '', durationMs: 1, isAborted: false,
+    refusal: { category: 'cyber', explanation: null },
+  })
+  expect(f.report('wf-agent')).toContain('- Status: failed')
+  expect(f.report('wf-agent')).toContain('- Failure: Claude refused the request: cyber')
+})
+
+check('an agent that moves to the Claude Code loop keeps the reason in its report', async (_, f) => {
+  f.put(schemePath(f), JSON.stringify(levelsScheme(f, [{ id: 'l1', executors: [astraCard] }, { id: 'l2', executors: [opusCard] }])))
+  f.codexFailure = () => usageFailure
+  await f.start()
+  await f.spawn()
+  await f.step()
+  expect(f.engineSteps.at(-1)?.model).toBe(opusCard.model)
+  expect(f.report()).toContain('- Harness: native')
+  expect(f.report()).toMatch(/^- Fallback: \S/m)
 })
 
 check('a missing CLI and an incompatible Claude card move to the enabled leader account', async (_, f) => {
