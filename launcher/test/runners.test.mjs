@@ -475,6 +475,17 @@ describe('agent runners and exhaustion migration', () => {
       const usage = await readUsage(opts);
       assert.equal(usage.sources.google, undefined);
       assert.equal(usage.models['antigravity:claude-gpt']?.exhaustedUntil, reset);
+
+      usage.models['antigravity:claude-gpt'].estimated = true;
+      const retry = new AgentManager({
+        ...opts, usage, customRunner: async () => ({ answer: 'OK', isComplete: true }),
+      });
+      const run = await retry.runOnce({ task: 'Retry' });
+      const report = await fs.readFile(run.report, 'utf8');
+      const { events } = JSON.parse(report.match(/^- Routing: (.+)$/m)[1]);
+      const skipped = events.find((event) => event.reason === 'model-exhausted');
+      assert.equal(skipped.resetsAt, new Date(reset).toISOString());
+      assert.equal(skipped.estimated, true);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

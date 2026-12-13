@@ -40,6 +40,7 @@ function parseRouting(raw) {
   const events = (Array.isArray(routing?.events) ? routing.events.slice(-8) : []).flatMap((event) => {
     const at = toIso(dateField(event?.at));
     if (!at || !ROUTING_EVENT_KINDS.has(event.kind)) return [];
+    const resetsAt = toIso(dateField(event.resetsAt));
     return [{
       at,
       kind: event.kind,
@@ -47,7 +48,8 @@ function parseRouting(raw) {
       source: reportText(event.source),
       model: reportText(event.model),
       reason: reportText(event.reason, 512),
-      resetsAt: toIso(dateField(event.resetsAt)),
+      resetsAt,
+      ...(resetsAt && event.estimated === true && { estimated: true }),
     }];
   });
   return { selection, events };

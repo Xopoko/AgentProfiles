@@ -578,12 +578,13 @@ function candidateLimit(usage, source, agent, model, now, accountSources) {
   return mark && mark.resetsAt > (latest?.resetsAt ?? 0) ? { reason: 'model-exhausted', ...mark } : latest;
 }
 
-/**
- * Format Step-5 error message listing when exhausted executors/sources will be free again.
- */
-function accountExhaustedUntil(cand, { usage, now, reserveSnapshot }) {
+function accountLimit(cand, { usage, now, reserveSnapshot }) {
   const { accountSources } = sourceReserve(cand.source, reserveSnapshot, now);
-  return candidateLimit(usage, cand.source, cand.executor.agent, cand.executor.model, now, accountSources)?.resetsAt;
+  return candidateLimit(usage, cand.source, cand.executor.agent, cand.executor.model, now, accountSources);
+}
+
+function accountExhaustedUntil(cand, state) {
+  return accountLimit(cand, state)?.resetsAt;
 }
 
 function buildNoExecutorError(eligible, skipped, state, requestedModel, extraReason) {
@@ -591,10 +592,12 @@ function buildNoExecutorError(eligible, skipped, state, requestedModel, extraRea
   if (extraReason) return extraReason;
 
   for (const cand of eligible) {
-    const until = accountExhaustedUntil(cand, state);
+    const limit = accountLimit(cand, state);
     const label = `${cand.executor.id} (${cand.source.name || cand.source.id})`;
-    if (until) {
-      details.push(`${label} — до ${new Date(until).toISOString()}`);
+    if (limit) {
+      const time = new Date(limit.resetsAt).toISOString();
+      const when = limit.estimated ? `проверю в ${time.slice(11, 16)} UTC` : `до ${time}`;
+      details.push(`${label} — ${when}`);
     } else {
       details.push(`${label} — уже попробован или недоступен`);
     }

@@ -647,9 +647,13 @@ describe('rules shared by both routers', () => {
       const config = scheme([card('opus', 'claude-code', 'anthropic', model)]);
       const models = { [key]: { exhaustedUntil: 5000, estimated: true } };
       const state = { now: 1000, usage: { models } };
-      assert.equal(planRoute(config, {}, state).skipped[0].estimated, true);
+      const estimated = planRoute(config, {}, state);
+      assert.equal(estimated.skipped[0].estimated, true);
+      assert.match(estimated.error, /проверю в 00:00 UTC/);
       models[base] = 3000;
-      assert.equal(planRoute(config, {}, state).skipped[0].resetsAt, 3000);
+      const exact = planRoute(config, {}, state);
+      assert.equal(exact.skipped[0].resetsAt, 3000);
+      assert.match(exact.error, /до 1970-01-01T00:00:03\.000Z/);
     }
   });
 

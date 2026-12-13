@@ -156,7 +156,7 @@ function routeEvent(kind, at, item, reason = item.reason, resetsAt = item.resets
     ...Object.fromEntries(['executor', 'source', 'model'].filter((key) => item[key]).map((key) => [key, String(item[key]).slice(0, 100)])),
     ...(reason ? { reason } : {}),
     ...(Number.isFinite(validTime) && validTime > 0 && validTime <= 8.64e15
-      ? { resetsAt: new Date(validTime).toISOString() }
+      ? { resetsAt: new Date(validTime).toISOString(), ...(item.estimated === true && { estimated: true }) }
       : {}),
   };
 }

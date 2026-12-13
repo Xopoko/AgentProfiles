@@ -19,6 +19,7 @@ const events = [
     source: 'openai-second',
     model: 'gpt-6.1-terra',
     reason: 'source-exhausted',
+    estimated: true,
     resetsAt: '2026-12-11T11:55:00.000Z',
   },
   {
@@ -329,7 +330,7 @@ describe('routing metadata for unfinished reports', () => {
   it('keeps valid metadata and observes the effective read-only sandbox', () => {
     const raw = JSON.stringify({
       selection: { ...selection, tags: [' review ', 'review', false, null] },
-      events: [events[0], { ...events[1], kind: 'unknown' }, { ...events[1], at: 'invalid' }],
+      events: [{ ...events[0], estimated: false }, { ...events[1], kind: 'unknown' }, { ...events[1], at: 'invalid' }],
     });
     const report = parseReportHeader([
       '# Claude subagent run',
@@ -342,7 +343,9 @@ describe('routing metadata for unfinished reports', () => {
     assert.equal(report.readOnly, true);
     assert.equal(report.finishedMs, null);
     assert.deepEqual(report.selection, selection);
-    assert.deepEqual(report.events, [events[0]]);
+    const exact = { ...events[0] };
+    delete exact.estimated;
+    assert.deepEqual(report.events, [exact]);
   });
 
   it('treats a truncated routing line as missing metadata', () => {
