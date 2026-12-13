@@ -89,6 +89,44 @@ test('changing period resets paging, keeps focus and filter and ignores a late p
   await expect(page.getByTestId('run-row-r100')).toHaveCount(1);
 });
 
+test('a previous pick below the first page does not expand the new period', async ({ page }) => {
+  const recentRuns = Array.from({ length: 130 }, (_, i) => run(i));
+  await openHistory(page, { ...fixture.history, total: 130, recentRuns });
+  await page.getByRole('button', { name: 'Показать ещё 15' }).click();
+  const row = page.getByTestId('run-row-r25');
+  await row.click();
+  await page.getByRole('button', { name: 'Закрыть сведения о запуске' }).click();
+  await page.getByRole('radio', { name: '30 дней' }).click();
+  await expect(page.getByTestId('runs-count')).toHaveText('Показаны 15 из 132');
+  await expect(row).toHaveCount(0);
+});
+
+test('paging waits for the selected period and keeps keyboard focus', async ({ page }) => {
+  const recentRuns = Array.from({ length: 130 }, (_, i) => run(i));
+  await openHistory(page, { ...fixture.history, total: 130, recentRuns });
+  await page.evaluate(() => {
+    const history = window.api.history;
+    const pending = new Promise((resolve) => { window.finishMonth = resolve; });
+    window.api.history = async (request) => {
+      const result = await history(request);
+      if (request !== 30) return result;
+      await pending;
+      return { ...result, total: 160 };
+    };
+  });
+  await page.getByRole('radio', { name: '30 дней' }).click();
+  const more = page.getByRole('button', { name: 'Показать ещё 15' });
+  await expect(more).toHaveAttribute('aria-disabled', 'true');
+  await more.press('Enter');
+  const count = page.getByTestId('runs-count');
+  await expect(count).toHaveText('Показаны 15 из 132');
+  await page.evaluate(() => window.finishMonth());
+  await expect(count).toHaveText('Показаны 15 из 162');
+  await expect(more).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(count).toHaveText('Показаны 30 из 162');
+});
+
 test('the daily chart has a bar for every day and reads each one from the keyboard', async ({ page }) => {
   const history = structuredClone(fixture.history);
   history.byDay = history.byDay.filter((day) => day.date !== '2026-12-07' && day.date !== '2026-12-08');

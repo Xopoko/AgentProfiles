@@ -86,6 +86,7 @@ export function HistoryView({
       {...{ scheme, catalog, nowMs, runs, runId, onPick, onNavigate }}
       total={(history?.total || 0) + fresh}
       period={days}
+      pagingDisabled={shownDays !== days}
       onLoadMore={onLoadMore && shownDays === days ? (signal) => onLoadMore(recent.length, signal) : undefined}
       title="История"
       actions={actions}

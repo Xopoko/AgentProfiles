@@ -361,11 +361,12 @@ function RunDetails({ runs, run, onPick, onNavigate, onClose, names, catalog, no
 // `total` counts every run of the period, loaded or not; `onLoadMore` brings the next page.
 // `placeholder` replaces the list and the details when there is nothing to show.
 export function RunsView({
-  runs = EMPTY_RUNS, total, period, onLoadMore, runId, onPick, onNavigate, onClose, scheme, catalog, nowMs = Date.now(),
+  runs = EMPTY_RUNS, total, period, pagingDisabled = false, onLoadMore, runId, onPick, onNavigate, onClose, scheme, catalog, nowMs = Date.now(),
   title = 'Запуски', actions, before, after, placeholder,
 }) {
   const [activeOnly, setActiveOnly] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [selection, setSelection] = useState({ period, reveal: true });
   const [limit, setLimit] = useState(PAGE_SIZE);
   const [loadingMore, setLoadingMore] = useState(false);
   const [moreError, setMoreError] = useState(null);
@@ -379,7 +380,10 @@ export function RunsView({
   const visible = activeOnly ? activeRuns : runs;
   const visibleCount = activeOnly ? activeRuns.length : allCount;
   const picked = visible.find((run) => run.id === runId) || visible[0];
-  const shown = visible.slice(0, Math.max(limit, visible.indexOf(picked) + 1));
+  if (selection.period !== period) setSelection({ period, reveal: false });
+  const pickedEnd = selection.reveal ? visible.indexOf(picked) + 1 : 0;
+  const shown = visible.slice(0, Math.max(limit, pickedEnd));
+  const moreDisabled = loadingMore || pagingDisabled;
   const hidden = visible.length - shown.length;
   const unloaded = visibleCount - visible.length;
   const canLoad = Boolean(onLoadMore) && unloaded > 0;
@@ -404,13 +408,14 @@ export function RunsView({
   }, [picked?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function pick(id) {
+    setSelection({ period, reveal: true });
     setInspectorOpen(true);
     onPick(id);
   }
 
   // The button stays focusable while the next page loads, so the keyboard keeps its place.
   async function showMore() {
-    if (loadingMore) return;
+    if (moreDisabled) return;
     const target = shown.length + PAGE_SIZE;
     setLimit(target);
     setMoreError(null);
@@ -515,7 +520,7 @@ export function RunsView({
                 <span data-testid="runs-count">Показаны {shown.length} из {visibleCount}</span>
                 {moreError && <span className="ap-run-more-error" role="alert">Не удалось загрузить: {moreError}</span>}
                 {next > 0 && (
-                  <button type="button" className="ap-button" aria-disabled={loadingMore || undefined} onClick={showMore}>
+                  <button type="button" className="ap-button" aria-disabled={moreDisabled || undefined} onClick={showMore}>
                     {loadingMore ? 'Загружаю…' : `Показать ещё ${next}`}
                   </button>
                 )}
