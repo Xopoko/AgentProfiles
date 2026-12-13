@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import { describe, it } from 'node:test';
+import { claudeLimitKey } from '../core/route.mjs';
 import {
   exhaustionLifted,
   liftStaleCodexMarks,
@@ -368,6 +369,29 @@ describe('status probes, mapping, and running agents', () => {
     const disabled = await status(opts);
     assert.equal(disabled.services.claudeMod.enabled, false);
     assert.equal(disabled.services.codexBridge.configured, false);
+  });
+
+  it('prefers an active normalized Claude limit, then the latest alias with its estimate', async (t) => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-model-'));
+    t.after(() => fs.rm(home, { recursive: true, force: true }));
+    const at = (minute) => Date.UTC(2026, 11, 12, 13, minute);
+    const key = claudeLimitKey('sonnet');
+    const models = {
+      [key]: { exhaustedUntil: at(5) },
+      Sonnet: { exhaustedUntil: at(15) },
+      'sonnet[1m]': { exhaustedUntil: at(20), estimated: true },
+    };
+    await fs.writeFile(path.join(home, 'usage.json'), JSON.stringify({ models }));
+    const limit = async (minute) => {
+      const { sources } = await status({
+        home, env: { ORCHESTRATION_HOME: home }, userEnv: {}, now: () => at(minute),
+        scheme: { sources: [{ id: 'anthropic', kind: 'subscription', vendor: 'anthropic' }] },
+        resolveAgentBinary: () => null, fetch: async () => ({ ok: false }),
+      });
+      return sources.anthropic.models[key];
+    };
+    assert.deepEqual(await limit(0), { exhaustedUntil: new Date(at(5)).toISOString() });
+    assert.deepEqual(await limit(10), { exhaustedUntil: new Date(at(20)).toISOString(), estimated: true });
   });
 
   it('reports active local limits and drops expired estimates for reachable servers', async (t) => {

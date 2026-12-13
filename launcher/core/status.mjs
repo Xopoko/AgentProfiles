@@ -401,6 +401,7 @@ async function readExhaustionMap(ctx, sources, now) {
 
   // Per-model Claude limits: prefer usage.json `models`, fallback to legacy claude-limits.json
   const claudeLimits = {};
+  const claudePriority = new Map();
   const agyLimits = {};
   const usageModels = Object.entries(usage.models || {});
   const legacyModels = legacy ? Object.entries(await readJsonFile(ctx.legacyClaudeLimitsPath) || {}) : [];
@@ -416,8 +417,11 @@ async function readExhaustionMap(ctx, sources, now) {
       if (modelId.startsWith('antigravity:')) agyLimits[modelId.slice('antigravity:'.length)] = { exhaustedUntil, estimated: val?.estimated };
       else {
         const key = claudeLimitKey(modelId);
-        if (key === modelId || !Object.hasOwn(claudeLimits, key)) {
-          claudeLimits[key] = { exhaustedUntil, ...(val?.estimated && { estimated: true }) };
+        // An active normalized key outranks every alias, then the latest reset wins.
+        const priority = key === modelId ? Infinity : untilMs;
+        if (priority > (claudePriority.get(key) ?? -Infinity)) {
+          claudePriority.set(key, priority);
+          claudeLimits[key] = { exhaustedUntil, ...(val?.estimated === true && { estimated: true }) };
         }
       }
     }

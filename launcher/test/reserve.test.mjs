@@ -236,6 +236,7 @@ describe('personal reserve', () => {
     }, {
       fetch: async () => ({ ok: false, status: 404 }),
       runCommand: async (cmd) => {
+        if (cmd === 'where.exe') return { exitCode: 1 };
         queries++;
         assert.equal(cmd, 'gh');
         return {
