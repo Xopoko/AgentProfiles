@@ -1,3 +1,4 @@
+import { prepareAppleBuild } from './apple-build.mjs';
 import { resolveAgentBinary } from '../core/catalog.mjs';
 import { HIDDEN_ENV } from '../core/paths.mjs';
 import { antigravityQuotaGroup } from '../core/reserve.mjs';
@@ -132,14 +133,16 @@ export async function runAntigravity(ctx, opts) {
         : opts.prompt
       : wrapPrompt({ economy: opts.economy, role: opts.role, readOnly: isReadOnly, task: opts.prompt });
 
-  const input = JSON.stringify({ event: 'user', message: { content: text } }) + '\n';
+  const appleBuild = await prepareAppleBuild(ctx, opts);
+  const content = appleBuild ? `${appleBuild.guide}\n${text}` : text;
+  const input = JSON.stringify({ event: 'user', message: { content } }) + '\n';
 
   let denied = false;
   let toolAfterText = false;
   let missingReply = false;
   const run = await runStreamingProcess(
     ctx,
-    { bin: agyBin, args, cwd: opts.cwd, env: agyEnv(ctx), input },
+    { bin: agyBin, args, cwd: opts.cwd, env: { ...agyEnv(ctx), ...appleBuild?.env }, input },
     {
       signal: opts.signal,
       onProgress: opts.onProgress,
@@ -198,7 +201,7 @@ export async function runAntigravity(ctx, opts) {
         return note ? { note } : undefined;
       },
     },
-  );
+  ).finally(appleBuild?.cleanup);
 
   const aborted = Boolean(opts.signal?.aborted);
   if (missingReply) run.isComplete = false;

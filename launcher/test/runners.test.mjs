@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { readFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -768,6 +769,8 @@ describe('runner results and agent turns', () => {
       : { stdout: '', stderr: '', exitCode: 1 },
     spawn: (cmd, args, opts) => {
       const call = { cmd, args, opts };
+      const xcconfig = opts.env.XCODE_XCCONFIG_FILE;
+      if (xcconfig?.endsWith('/sandboxed-swift.xcconfig')) call.config = readFileSync(xcconfig, 'utf8');
       spawns.push(call);
       return makeFakeChild({ stdoutLines, onStdin: input => { call.input = input; } });
     },
@@ -854,7 +857,7 @@ describe('runner results and agent turns', () => {
       assert.ok(settings.permissions.allow.includes('Bash(xcodebuild build-for-testing *)'));
       assert.ok(settings.permissions.allow.includes('Bash(xcrun xctest *)'));
       const { input, opts } = spawns.at(-1);
-      const config = await fs.readFile(opts.env.XCODE_XCCONFIG_FILE, 'utf8');
+      const config = spawns.at(-1).config;
       assert.match(config, /^OTHER_SWIFT_FLAGS = \$\(inherited\) -disable-sandbox$/m);
       assert.match(input, /xcodebuild build-for-testing[^\n]*-derivedDataPath .*agentprofiles-dd-/);
       assert.match(input, /xcrun xctest/);
@@ -866,6 +869,50 @@ describe('runner results and agent turns', () => {
       assert.equal(spawns.at(-1).opts.env.XCODE_XCCONFIG_FILE, '/custom.xcconfig');
       assert.ok(!settings.permissions.allow.includes('Bash(*)'));
     }
+  });
+
+  it('applies appleBuild xcconfig and temporary DerivedData only for macOS AGY writers', async () => {
+    const spawns = [];
+    const ctx = fakeCtx(os.tmpdir(), 'darwin', {}, [
+      { event: 'init', conversation_id: 'conv-1' },
+      { event: 'result', result: { status: 'SUCCESS', conversation_id: 'conv-1', response: 'done' } },
+    ], spawns);
+    ctx.runCommand = async () => ({ stdout: '/usr/bin/agy', exitCode: 0 });
+    for (const extra of [
+      { sandbox: 'workspace-write' },
+      { sandbox: 'read-only', appleBuild: true },
+      { sandbox: 'full-access', appleBuild: true },
+    ]) {
+      await runAntigravity(ctx, { cwd: os.tmpdir(), prompt: 'test', ...extra });
+      const { input, opts } = spawns.at(-1);
+      assert.equal(opts.env.XCODE_XCCONFIG_FILE, undefined);
+      const text = JSON.parse(input).message.content;
+      assert.ok(!text.includes('build-for-testing') && !text.includes('xcrun xctest'));
+    }
+    if (process.platform !== 'darwin' || !os.tmpdir().includes('/var/folders/')) return;
+    const derivedPaths = [];
+    for (const extra of [{}, { threadId: 'conv-1', isFollowUp: true }]) {
+      await runAntigravity(ctx, { sandbox: 'workspace-write', appleBuild: true, cwd: os.tmpdir(), prompt: 'test', ...extra });
+      const { args, input, opts } = spawns.at(-1);
+      assert.ok(args.includes('--sandbox') && !args.includes('--dangerously-skip-permissions'));
+      const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
+      assert.equal(settings.enableTerminalSandbox, true);
+      assert.equal(settings.toolPermission, 'proceed-in-sandbox');
+      assert.ok(settings.permissions.deny.includes('unsandboxed(*)'));
+      if (extra.threadId) assert.equal(args[args.indexOf('--conversation') + 1], extra.threadId);
+      assert.equal(path.basename(opts.env.XCODE_XCCONFIG_FILE), 'sandboxed-swift.xcconfig');
+      assert.match(spawns.at(-1).config, /^OTHER_SWIFT_FLAGS = \$\(inherited\) -disable-sandbox$/m);
+      const text = JSON.parse(input).message.content;
+      assert.match(text, /xcodebuild build-for-testing[^\n]*-derivedDataPath .*agentprofiles-dd-/);
+      assert.match(text, /xcrun xctest/);
+      const derived = text.match(/-derivedDataPath (.+?) -quiet/)?.[1];
+      assert.ok(derived);
+      assert.equal(path.dirname(opts.env.XCODE_XCCONFIG_FILE), derived);
+      derivedPaths.push(derived);
+      await assert.rejects(fs.stat(derived), { code: 'ENOENT' });
+    }
+    assert.notEqual(derivedPaths[0], derivedPaths[1]);
+    assert.equal(ctx.env.XCODE_XCCONFIG_FILE, undefined);
   });
 
   it('distinguishes unresolved permission denials from a successful recovery', async () => {
