@@ -75,7 +75,6 @@
 .sa-route-next,
 .sa-route-skipped { color: var(--text-2); }
 .sa-route-warning { color: var(--warn); }
-.sa-route-note { color: var(--text-3); font-size: 13.5px; }
 
 .sa-lead {
   display: inline-flex;
@@ -344,18 +343,35 @@
 .sa-open:focus-visible .sa-open-mark,
 .sa-open[aria-pressed="true"] .sa-open-mark { opacity: 1; }
 
-.sa-tags {
-  display: flex;
-  flex: 0 1 auto;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  overflow: hidden;
+.sa-card:has(.sa-tags) {
+  row-gap: 6px;
+  padding-block: 12px;
 }
 
-.sa-tags .ap-tag { height: 22px; padding: 0 8px; font-size: 12.5px; }
-.sa-more { color: var(--text-3); font-size: 12.5px; }
-.sa-more-narrow { display: none; }
+.sa-tags {
+  grid-column: 3 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  justify-self: start;
+  align-items: center;
+  gap: 6px;
+  margin-left: 42px;
+  min-width: 0;
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: 7px;
+  font-size: 13px;
+  color: var(--text-2);
+}
+
+.sa-tags:hover, .sa-tags:focus-visible { color: var(--accent); }
+.sa-tags .ap-tag { height: 24px; padding: 0 9px; font-size: 12.5px; }
+.sa-tags .ap-tag > span { max-width: 28ch; overflow: hidden; text-overflow: ellipsis; }
+.sa-tags:hover .ap-tag { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 24%, transparent); }
+.sa-card.is-off .sa-tags .ap-tag { background: var(--inset); color: var(--text-3); }
+.sa-choices .sa-basis { color: var(--accent); }
+.sa-choices button > svg:last-child { color: var(--text-3); }
 
 .sa-limits { min-width: 0; }
 
@@ -501,7 +517,4 @@
 
 @media (max-width: 1360px) {
   .sa-card { grid-template-columns: 28px 26px minmax(200px, 1.2fr) minmax(180px, 1fr) 136px 36px; }
-  .sa-tags .ap-tag:nth-child(n + 2),
-  .sa-more-wide { display: none; }
-  .sa-more-narrow { display: inline; }
 }

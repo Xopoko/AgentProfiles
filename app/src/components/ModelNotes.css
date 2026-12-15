@@ -13,6 +13,8 @@
   text-wrap: pretty;
 }
 
+.mn-help.is-warn { color: var(--warn); }
+
 .mn-tags {
   display: flex;
   align-items: center;
@@ -42,7 +44,7 @@
 
 .mn-tags input {
   flex: 1;
-  min-width: 90px;
+  min-width: min(130px, 100%);
   min-height: 28px;
   padding: 0 4px;
   border: 0;

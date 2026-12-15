@@ -1,6 +1,6 @@
 // What the queue says about the next task. The core's route preview is the truth; until it
 // answers, the window's own reading of the limits stands in for it.
-import { agentLabel, modelLabel } from './catalog.js';
+import { agentLabel, liveModelLabel, modelLabel } from './catalog.js';
 import { formatTimeHM } from './format.js';
 import { resetAt } from './limits.js';
 import { REASONS } from './reasons.js';
@@ -112,21 +112,28 @@ const TAKES = {
   readOnly: { kind: 'taker', tone: 'accent', label: 'Берёт на чтение', title: 'Следующее поручение на чтение пойдёт сюда' },
 };
 
+const DEFAULTS = {
+  all: { kind: 'taker', tone: 'accent', label: 'По умолчанию', title: 'Первая в очереди, если нет подходящих тегов или несколько моделей подходят одинаково' },
+  writers: { kind: 'taker', tone: 'accent', label: 'Для записи', title: 'По умолчанию для задач с изменениями' },
+  readOnly: { kind: 'taker', tone: 'accent', label: 'Для чтения', title: 'По умолчанию для задач на чтение' },
+};
+
 /**
  * The role of every card in the queue: who takes the next task, who comes next, who is
  * skipped and why. cards: [{ executor, source, state, quota }] in queue order.
  * readOnlyAccess: the scheme's file access is «Только чтение». Returns Map(executorId → role).
  */
-export function cardRoles(cards, { preview, enabled = true, resetOf = () => '', readOnlyAccess = false } = {}) {
+export function cardRoles(cards, { preview, enabled = true, resetOf = () => '', readOnlyAccess = false, mode = 'priority' } = {}) {
   const roles = new Map();
   if (!enabled) return roles;
   const local = (card) => localProblem(card, { readOnlyAccess });
+  const takes = mode === 'priority' ? TAKES : DEFAULTS;
 
   // Without a core preview (tests, an old main process) the first ready card stands in.
   if (preview === undefined) {
     const taker = cards.find((card) => card.state?.kind === 'ready' && card.executor.off !== true && !local(card));
     for (const card of cards) {
-      const role = card === taker ? TAKES.all : local(card);
+      const role = card === taker ? takes.all : local(card);
       if (role) roles.set(card.executor.id, role);
     }
     return roles;
@@ -153,11 +160,11 @@ export function cardRoles(cards, { preview, enabled = true, resetOf = () => '', 
   for (const card of cards) {
     const id = card.executor.id;
     let role = null;
-    if (id === writer && id === reader) role = TAKES.all;
-    else if (id === writer) role = TAKES.writers;
-    else if (id === reader) role = TAKES.readOnly;
+    if (id === writer && id === reader) role = takes.all;
+    else if (id === writer) role = takes.writers;
+    else if (id === reader) role = takes.readOnly;
     else if (readOnlyAccess && mismatched(writers, id) && mismatched(readOnly, id)) role = NO_WRITERS;
-    else role = previewProblem(skips.get(id) || [], resetOf) || (next.has(id) ? NEXT : local(card));
+    else role = previewProblem(skips.get(id) || [], resetOf) || (mode === 'priority' && next.has(id) ? NEXT : local(card));
     if (role) roles.set(id, role);
   }
   return roles;
@@ -170,13 +177,13 @@ function who(card, catalog, model) {
     id: executor.id,
     modelId: model || executor.model,
     agent: executor.agent,
-    model: modelLabel(model || executor.model, catalog),
+    model: liveModelLabel(model || executor.model, catalog, card.reading),
     via: [agentLabel(executor.agent, catalog), source?.name || source?.id].filter(Boolean).join(' · '),
   };
 }
 
 function cardTitle(card, catalog, model) {
-  return [modelLabel(model || card.executor.model, catalog), card.source?.name || card.source?.id].filter(Boolean).join(' · ');
+  return [liveModelLabel(model || card.executor.model, catalog, card.reading), card.source?.name || card.source?.id].filter(Boolean).join(' · ');
 }
 
 function skipLine(card, role, catalog) {
@@ -247,11 +254,6 @@ function leadGaps(leads, services) {
   return gaps;
 }
 
-const NOTES = {
-  lead: 'Так пойдёт поручение без подходящих тегов. По тегам ведущий может отдать его другой модели.',
-  local: 'Так пойдёт поручение без подходящих тегов. По тегам локальная модель может отдать его другой модели.',
-};
-
 /**
  * The headline above the queue. tone: default | warn | danger.
  * lines: who takes tasks; next: who takes over when their limit runs out; skipped: why the
@@ -300,17 +302,21 @@ export function routeSummary(cards, roles, {
   const takers = cards.filter((card) => roles.get(card.executor.id)?.kind === 'taker');
   const usable = pending ? previousPreview : preview;
   const lines = [];
+  const byTags = mode !== 'priority';
+  const standard = byTags ? 'Если теги не подошли —' : 'Задачи берёт';
   if (usable) {
     const writer = usable.writers.ok ? byId.get(usable.writers.executor) : null;
     const reader = usable.readOnly.ok ? byId.get(usable.readOnly.executor) : null;
     if (writer && reader && writer === reader) {
-      lines.push({ label: 'Задачи берёт', ...who(writer, catalog, usable.writers.model) });
+      lines.push({ label: standard, ...who(writer, catalog, usable.writers.model) });
     } else {
-      if (writer) lines.push({ label: reader ? 'Пишущие задачи берёт' : 'Задачи берёт', ...who(writer, catalog, usable.writers.model) });
-      if (reader) lines.push({ label: writer ? 'На чтение —' : 'Задачи на чтение берёт', ...who(reader, catalog, usable.readOnly.model) });
+      const writeLabel = byTags ? 'По умолчанию для записи —' : reader ? 'Пишущие задачи берёт' : standard;
+      const readLabel = byTags ? 'По умолчанию для чтения —' : writer ? 'На чтение —' : 'Задачи на чтение берёт';
+      if (writer) lines.push({ label: writeLabel, ...who(writer, catalog, usable.writers.model) });
+      if (reader) lines.push({ label: readLabel, ...who(reader, catalog, usable.readOnly.model) });
     }
   } else if (takers[0]) {
-    lines.push({ label: 'Задачи берёт', ...who(takers[0], catalog) });
+    lines.push({ label: standard, ...who(takers[0], catalog) });
   }
 
   if (pending) return say('default', 'Проверяю, кто возьмёт задачу…', { pending, lines });
@@ -344,8 +350,7 @@ export function routeSummary(cards, roles, {
   const warnings = [...broken, ...gaps.values(), ...(stale ? [stale] : [])];
   if ((broken.length || stale) && tone === 'default') tone = 'warn';
 
-  const next = usable && lines.length ? nextLines(usable, byId, catalog, resetOf) : [];
-  const note = lines.length && NOTES[mode] ? NOTES[mode] : '';
+  const next = usable && lines.length && !byTags ? nextLines(usable, byId, catalog, resetOf) : [];
   const text = [
     ...lines.map((line) => `${line.label} ${line.model} · ${line.via}.`),
     gap,
@@ -353,5 +358,5 @@ export function routeSummary(cards, roles, {
     ...skipped.map((line) => `${line}.`),
     ...warnings,
   ].filter(Boolean).join(' ');
-  return { tone, lines, next, skipped, warnings, gap, note, text };
+  return { tone, lines, next, skipped, warnings, gap, text };
 }

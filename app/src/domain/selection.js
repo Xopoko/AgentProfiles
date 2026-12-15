@@ -6,12 +6,21 @@ import {
 export const RUNNERS = new Set(['claude-code', 'codex', 'antigravity', 'copilot']);
 export const LEADERS = new Set(['claude-code', 'codex']);
 
+// Gemini encodes effort in the model ID. Changing effort alone is not a fallback.
+export function replacedModel(run) {
+  const proposed = run.selection?.requestedModel;
+  const actual = run.model;
+  if (!proposed || !actual || sameModel(proposed, actual)) return null;
+  const base = (id) => hasEffortSuffix(id) ? id.slice(0, id.lastIndexOf('-')) : id;
+  return sameModel(base(proposed), base(actual)) ? null : proposed;
+}
+
 export function suggestedTags(id) {
   if (/astra/i.test(id)) return ['код', 'отладка', 'рефакторинг', 'тесты'];
-  if (/opus/i.test(id)) return ['сюжет', 'режиссура', 'диалоги', 'сценарий'];
+  if (/opus/i.test(id)) return ['архитектура', 'отладка', 'рефакторинг', 'сложная разработка', 'анализ рисков', 'миграции', 'тестирование'];
   if (/sonnet/i.test(id)) return ['сюжет', 'режиссура', 'текст', 'ревью'];
-  if (/gemini/i.test(id)) return ['исследования', 'поиск', 'длинный контекст'];
-  if (/qwen/i.test(id)) return ['сводки', 'логи', 'извлечение данных'];
+  if (/gemini/i.test(id)) return ['независимое ревью', 'сравнение вариантов', 'документация', 'обзор кодовой базы', 'исследования', 'поиск', 'длинный контекст'];
+  if (/qwen/i.test(id) || id === 'local') return ['запуск тестов', 'сборка', 'точечный поиск', 'механические правки', 'сводки', 'логи', 'извлечение данных'];
   return [];
 }
 

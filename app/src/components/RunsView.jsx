@@ -6,6 +6,7 @@ import {
 import { agentLabel, effortLabel, modelLabel, sameModel } from '../domain/catalog.js';
 import { formatClock, formatShortDate, formatShortDateTime, formatTimeHM, shortFolderName } from '../domain/format.js';
 import { queueExecutors } from '../domain/queue.js';
+import { replacedModel } from '../domain/selection.js';
 import { EVENT_KINDS, fallbackText, parseFallback, reasonText } from '../domain/reasons.js';
 import { ModelGlyph } from './nodes/AgentGlyph.jsx';
 import './RunsView.css';
@@ -111,6 +112,25 @@ function movedFrom(run, names, catalog) {
   const account = names.sources.get(source) || source;
   if (account && account !== accountOf(run, names)) return account;
   return card.model && card.model !== run.model ? modelLabel(card.model, catalog) : null;
+}
+
+// What the lead based its choice on. The tags describe the model it proposed, so a run that
+// went to another model also says which one was replaced and why.
+function leadChoice(run, catalog) {
+  const { selection } = run;
+  if (selection?.mode !== 'lead') return null;
+  const tags = selection.tags || [];
+  const reason = reasonText(selection.reason);
+  const proposed = replacedModel(run);
+  const replaced = proposed && modelLabel(proposed, catalog);
+  const left = replaced && (run.events || []).find((event) =>
+    (event.kind === 'skipped' || event.kind === 'fallback') && event.reason && sameModel(event.model, proposed));
+  return {
+    basis: tags.length ? `По тегам · ${tags.join(', ')}` : reason && `Выбор ведущего · ${reason}`,
+    title: [tags.join(', '), reason].filter(Boolean).join('\n'),
+    replaced,
+    cause: left ? reasonText(left.reason) : replaced ? fallbackText(run.fallback) : '',
+  };
 }
 
 const isDefaultEffort = (effort) => effort == null || effort === 'default';
@@ -328,8 +348,9 @@ function RunDetails({ runs, run, onPick, onNavigate, onClose, names, catalog, no
   const index = runs.indexOf(run);
   const title = active && !run.agent ? 'Подбор карточки' : STATUS_LABELS[run.status] || STATUS_LABELS.other;
   const selection = run.selection;
+  const lead = leadChoice(run, catalog);
   const requested = selection?.requestedModel && selection.requestedModel !== run.model
-    ? selection.requestedModel : null;
+    && (!lead || !run.model || lead.replaced) ? selection.requestedModel : null;
   const mode = SELECTION_LABELS[selection?.mode];
   const tags = selection?.tags || [];
   const hasSelection = mode || selection?.reason || tags.length > 0;
@@ -404,13 +425,19 @@ function RunDetails({ runs, run, onPick, onNavigate, onClose, names, catalog, no
                 {selection.mode === 'explicit' ? 'Запрошена' : 'Изначально предложена'} {modelLabel(requested, catalog)}
               </p>
             )}
+            {lead?.replaced && (
+              <p className="ap-run-note" data-tone="warn">Модель заменена{lead.cause && `: ${lowerFirst(lead.cause)}`}</p>
+            )}
+            {lead && tags.length > 0 && (
+              <p className="ap-run-note">{lead.replaced ? 'Теги предложенной модели' : 'Ведущий агент выбрал по тегам'}</p>
+            )}
             {tags.length > 0 && (
               <ul className="ap-run-tags" aria-label="Учтённые теги">
                 {tags.map((tag) => <li className="ap-tag match" key={tag}>{tag}</li>)}
               </ul>
             )}
             {selection?.reason ? <p className="ap-run-note">{reasonText(selection.reason)}</p>
-              : mode && <p className="ap-run-note">{mode}</p>}
+              : mode && !(lead && tags.length) && <p className="ap-run-note">{mode}</p>}
           </section>
         )}
         <RunEffort key={`effort-${run.id}`} run={run} catalog={catalog} />
@@ -542,7 +569,10 @@ export function RunsView({
                     const name = modelLabel(run.model, catalog);
                     const effort = chosenEffort(run);
                     const account = accountOf(run, names) || '—';
-                    const from = movedFrom(run, names, catalog);
+                    const lead = leadChoice(run, catalog);
+                    const left = movedFrom(run, names, catalog);
+                    // The model cell already names the replaced model.
+                    const from = lead?.replaced && left === lead.replaced ? null : left;
                     const quiet = quietOf(run);
                     const started = parseTime(run.startedAt);
                     const earlier = Number.isFinite(started)
@@ -558,6 +588,7 @@ export function RunsView({
                             <span className="ap-run-summary">
                               <strong title={task}>{task}</strong>
                               {subtitle && <small title={subtitle}>{subtitle}</small>}
+                              {lead?.basis && <small className="ap-run-basis" title={lead.title}>{lead.basis}</small>}
                             </span>
                           </button>
                         </td>
@@ -565,6 +596,11 @@ export function RunsView({
                           {run.model && <ModelGlyph modelId={run.model} agentId={run.agent} size={21} catalog={catalog} />}
                           <span>{name}</span>
                         </span>
+                          {lead?.replaced && (
+                            <small className="ap-run-replaced" data-tone="warn" title={lead.cause || undefined}>
+                              Вместо {lead.replaced}
+                            </small>
+                          )}
                           {effort && (
                             <small className="ap-run-effort-cell" title={run.effortTurns?.length
                               ? `Обращений — ${run.effortTurns.length}. Последний выбор — ${effortText(effort)}`

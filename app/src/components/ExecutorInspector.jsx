@@ -13,6 +13,7 @@ import {
   effortLabel,
   executorDisplayTitle,
   hasEffortSuffix,
+  liveModelLabel,
   modelEfforts,
   modelLabel,
 } from '../domain/catalog.js';
@@ -100,7 +101,7 @@ export function ExecutorInspector({
   const supported = isRoutablePair(executor.agent, src, catalog);
   const compatModels = compatibleModelsFor(executor.agent, src, catalog);
   const quota = quotaView(executor, src, statuses, nowMs);
-  const modelName = modelLabel(executor.model, catalog);
+  const modelName = liveModelLabel(executor.model, catalog, statuses?.[executor.source]);
 
   const efforts = modelEfforts(executor.model, executor.agent, catalog);
   const showEffort = efforts.length > 0 || (Boolean(executor.effort) && !hasEffortSuffix(executor.model));

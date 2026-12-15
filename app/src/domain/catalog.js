@@ -220,9 +220,18 @@ export function inferModelVendor(modelId, catalog) {
   return 'other';
 }
 
+// The local slot follows the server. Resolve its family only for a live card,
+// never retroactively for a run recorded when a different model could be loaded.
+export function liveModelLabel(id, catalog, reading) {
+  if (id !== 'local') return modelLabel(id, catalog);
+  const family = reading?.family || reading?.model;
+  return family && family !== 'local' ? modelLabel(family, catalog) : 'Локальная модель';
+}
+
 export function modelLabel(modelId, catalog) {
   if (!modelId || typeof modelId !== 'string') return '—';
   if (modelId === 'unknown') return 'Не указана';
+  if (modelId === 'local') return 'Локальная модель';
   const bare = modelId.includes('/') ? modelId.slice(modelId.lastIndexOf('/') + 1) : modelId;
 
   const fromCat = catalog?.models?.find((m) => m.id === modelId || m.id === bare);

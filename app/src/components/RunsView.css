@@ -149,6 +149,8 @@
 .ap-run-table small[data-tone] { white-space: normal; }
 /* A narrow column wraps the effort instead of cutting it off. */
 .ap-run-table .ap-run-effort-cell { white-space: normal; overflow-wrap: anywhere; }
+.ap-run-table .ap-run-replaced { overflow-wrap: anywhere; }
+.ap-run-table .ap-run-basis { color: var(--text-2); }
 .ap-run-table small[data-tone="warn"] { color: var(--warn); }
 .ap-run-table small[data-tone="danger"] { color: var(--danger); }
 
@@ -273,6 +275,7 @@
 .ap-run-model-link > svg { color: var(--text-3); }
 .ap-run-model-link:hover { color: var(--accent); }
 .ap-run-tags { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 12px; }
+.ap-run-tags .ap-tag { height: auto; min-height: 28px; padding-block: 4px; white-space: normal; overflow-wrap: anywhere; }
 .ap-run-note { margin-top: 12px; color: var(--text-2); overflow-wrap: anywhere; }
 .ap-run-note[data-tone="warn"] { color: var(--warn); }
 .ap-run-note[data-tone="danger"] { color: var(--danger); }

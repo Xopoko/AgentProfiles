@@ -153,3 +153,33 @@ test('the day’s events name cards by account and model, not by their ids', asy
   await expect(events.locator('li[data-type="fallback"] strong')).toHaveText('Переезд: Second → Main');
   await expect(events).not.toContainText('codex-second');
 });
+
+test('tag routing distinguishes the default from recent choices and opens the right editor and report', async ({ page }) => {
+  const data = structuredClone(fixture);
+  const tags = ['обзор', 'документация', 'сравнение', 'разбор', 'ревью', 'аудит'];
+  data.scheme.rules.selection = {
+    mode: 'lead', fallback: 'gpt-6.2-sol',
+    models: [{ model: 'gpt-6.2-sol', tags: ['код'] }, { model: 'gemini-4-neon-high', tags }],
+  };
+  data.history.recentRuns = [{
+    id: 'choice', status: 'completed', task: 'Сверить инструкции', startedAt: data.status.at,
+    executor: 'agy', agent: 'antigravity', source: 'google', model: 'gemini-4-neon-low',
+    selection: { mode: 'lead', requestedModel: 'gemini-4-neon-high', tags: ['документация'], reason: 'Сравнить README' },
+  }];
+  await installFakeApi(page, data);
+  await page.setViewportSize({ width: 1100, height: 760 });
+  await open(page);
+  await expect(page.getByTestId('queue-status')).toContainText('Если теги не подошли — Sol 6.2');
+  await expect(card(page, 'codex-second').locator('.sa-pill')).toHaveText('По умолчанию');
+  await expect(card(page, 'claude-local').locator('.sa-model')).toContainText('Qwen 4');
+  const row = card(page, 'agy');
+  await expect(row.locator('.sa-tags')).toContainText('+1');
+  await row.locator('.sa-tags').click();
+  await expect(page.getByTestId('model-tag-input')).toBeFocused();
+  await expect(page.getByTestId('model-tags')).toContainText('аудит');
+  await page.keyboard.press('Escape');
+  const recent = page.getByRole('button', { name: /Сверить инструкции/ });
+  await expect(recent).toContainText('документация');
+  await recent.click();
+  await expect(page.getByTestId('run-inspector')).toContainText('Сравнить README');
+});

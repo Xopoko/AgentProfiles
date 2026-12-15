@@ -286,6 +286,48 @@ test('effort shows the last choice in the row and every turn in the details', as
   await expect(details).not.toContainText('Рассуждение (effort)');
 });
 
+test('a choice by tags shows its basis and a replaced model in the row and the details', async ({ page }) => {
+  const lead = (extra) => ({ mode: 'lead', requestedModel: 'gpt-6.2-sol', tags: [], reason: null, ...extra });
+  const tags = ['отладка', 'код', 'оченьдлинныйтегбезпробелов'.repeat(2)];
+  const skipped = { at: iso(AT), kind: 'skipped', executor: 'codex-main', model: 'gpt-6.2-sol', reason: 'model-exhausted' };
+  const moved = { ...skipped, kind: 'fallback', source: 'openai-main' };
+  await openHistory(page, { ...fixture.history, recentRuns: [
+    run(0, { selection: lead({ tags, reason: 'Починить фильтр' }) }),
+    run(1, { model: 'gpt-6.1-terra', selection: lead({ tags: ['код'] }), events: [skipped] }),
+    run(2, { model: 'gpt-6.1-terra', selection: lead({ tags: ['код'] }), events: [moved] }),
+    run(3, { model: 'claude-opus-5-5', agent: 'claude-code', selection: lead({ requestedModel: 'opus' }) }),
+    run(4, { selection: { mode: 'local', tags: ['код'] } }), run(5),
+    run(6, { agent: 'antigravity', model: 'gemini-4-neon-low', selection: lead({ requestedModel: 'gemini-4-neon-high', tags: ['ревью'] }) }),
+  ] });
+  await page.setViewportSize({ width: 900, height: 760 });
+
+  const row = (i) => page.getByTestId(`run-row-r${i}`);
+  await expect(row(0).locator('.ap-run-basis')).toHaveText(`По тегам · ${tags.join(', ')}`);
+  await expect(row(0).locator('.ap-run-replaced')).toHaveCount(0);
+  for (const i of [1, 2]) {
+    await expect(row(i).locator('.ap-run-basis')).toHaveText('По тегам · код');
+    await expect(row(i).locator('.ap-run-replaced')).toHaveText('Вместо Sol 6.2');
+    await expect(row(i)).not.toContainText('переезд с');
+  }
+  for (const i of [3, 4, 5]) await expect(row(i).locator('.ap-run-basis, .ap-run-replaced')).toHaveCount(0);
+  await expect(row(6).locator('.ap-run-basis')).toContainText('ревью');
+  await expect(row(6).locator('.ap-run-replaced')).toHaveCount(0);
+  const fits = (el) => el.scrollWidth <= el.clientWidth;
+  expect(await page.locator('.ap-run-section').evaluate(fits)).toBe(true);
+
+  const details = page.getByTestId('run-inspector');
+  await row(0).click();
+  await expect(details).toContainText('Ведущий агент выбрал по тегам');
+  await expect(details.getByRole('list', { name: 'Учтённые теги' }).getByRole('listitem')).toHaveText(tags);
+  await expect(details).toContainText('Починить фильтр');
+  await expect(details).not.toContainText('Модель заменена');
+  expect(await details.locator('.ap-side-body').evaluate(fits)).toBe(true);
+  await row(1).click();
+  await expect(details).toContainText('Изначально предложена Sol 6.2');
+  await expect(details).toContainText('Модель заменена: кончился лимит этой модели');
+  await expect(details).toContainText('Теги предложенной модели');
+});
+
 test('failed, abandoned and silent runs say what is wrong', async ({ page }) => {
   const data = structuredClone(fixture);
   data.status.running[0].quietMs = 12 * 60_000;

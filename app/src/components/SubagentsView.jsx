@@ -1,8 +1,8 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, ArrowRightLeft, ChevronDown, ChevronRight, GripVertical, Plus, RotateCcw,
+  AlertTriangle, ArrowRightLeft, ChevronDown, ChevronRight, GripVertical, Pencil, Plus, RotateCcw, Tags,
 } from 'lucide-react';
-import { TASK_SCOPES, agentLabel, effortName, modelLabel, sameModel } from '../domain/catalog.js';
+import { TASK_SCOPES, agentLabel, effortName, liveModelLabel, modelLabel, sameModel } from '../domain/catalog.js';
 import { executorStatus } from '../domain/executorStatus.js';
 import { formatElapsed, formatShortDateTime, formatTimeHM } from '../domain/format.js';
 import { checkText, quotaView, resetText } from '../domain/limits.js';
@@ -11,7 +11,7 @@ import {
 } from '../domain/queue.js';
 import { cardRoles, routeSummary } from '../domain/routeView.js';
 import { appEnabled } from '../domain/appSwitch.js';
-import { retargetExecutor } from '../domain/selection.js';
+import { buildProfiles, replacedModel, retargetExecutor } from '../domain/selection.js';
 import { radioKey } from './ExecutorInspector.jsx';
 import { InspectorPanel } from './InspectorPanel.jsx';
 import { LimitBars } from './LimitBars.jsx';
@@ -24,7 +24,7 @@ const MODES = [
   {
     id: 'lead',
     label: 'По тегам',
-    hint: 'Ведущий агент сравнивает поручение с тегами моделей. Если подходят несколько моделей или ни одна, берёт ту, что выше.',
+    hint: 'Ведущий сопоставляет задачу с тегами. Если несколько моделей подходят одинаково или выбранная недоступна, решает порядок карточек.',
   },
   {
     id: 'local',
@@ -42,10 +42,6 @@ const EVENT_LABELS = { reset: 'Сброс', limit: 'Лимит', fallback: 'Пе
 const MINUTE = 60_000;
 const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
-function cardName(executor, catalog) {
-  return modelLabel(executor.model, catalog);
-}
-
 function sourceName(source) {
   return source ? source.name || source.id : 'нет аккаунта';
 }
@@ -60,8 +56,8 @@ function modeGap(mode, scheme, status, profiles) {
     if (strata.every((source) => status.sources?.[source.id]?.ok === false)) return 'Strata не отвечает: пока задачи идут по порядку.';
   }
   const notes = scheme.rules?.selection?.useNotes !== false;
-  const told = profiles.some((profile) => profile?.tags?.length > 0 || (notes && (profile?.strong || profile?.avoid)));
-  return told ? '' : 'Тегов нет ни у одной модели, поэтому пока задачи идут по порядку. Теги задаются в карточке.';
+  const told = profiles.some((profile) => profile.available && (profile.tags.length || (notes && (profile.strong || profile.avoid))));
+  return told ? '' : 'Тегов нет ни у одной модели в активной очереди. Добавьте их под названием модели.';
 }
 
 // What a running report says about the subagent: the core reports how long it has been quiet.
@@ -118,7 +114,6 @@ function RouteHeadline({ summary, catalog, selectedId, onOpen }) {
         </p>
       )}
       {summary.warnings.map((line) => <p className="sa-route-warning" key={line}>{line}</p>)}
-      {summary.note && <p className="sa-route-note">{summary.note}</p>}
     </section>
   );
 }
@@ -146,15 +141,16 @@ function useFlip(listRef, key) {
 }
 
 function QueueRow({
-  card, index, catalog, mode, selected, dragging, running, picking, onSelect, onToggle, onStep, onMoveTo, onGrab, onPickModel,
+  card, index, catalog, mode, selected, dragging, running, picking, onSelect, onEditTags, onToggle, onStep, onMoveTo, onGrab, onPickModel,
 }) {
   const { executor, source, quota, role, follower } = card;
-  const name = cardName(executor, catalog);
+  const name = liveModelLabel(executor.model, catalog, card.reading);
   const account = sourceName(source);
   const scope = TASK_SCOPES.find((item) => item.id === executor.tasks && item.id !== 'all');
   const details = [executor.effort && `рассуждение: ${effortName(executor.effort)}`, scope?.label.toLowerCase()]
     .filter(Boolean).join(' · ');
-  const tags = mode === 'priority' ? [] : card.tags;
+  const tags = card.profile?.tags || [];
+  const showTags = mode !== 'priority' && (tags.length > 0 || !executor.off);
   const off = executor.off === true;
   const altStep = (event) => {
     if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
@@ -212,13 +208,6 @@ function QueueRow({
               <strong>{name}</strong>
               <ChevronDown size={15} aria-hidden="true" />
             </button>
-            {tags.length > 0 && (
-              <span className="sa-tags" title={tags.join(', ')}>
-                {tags.slice(0, 3).map((tag) => <span className="ap-tag match" key={tag}>{tag}</span>)}
-                {tags.length > 3 && <span className="sa-more sa-more-wide">+{tags.length - 3}</span>}
-                {tags.length > 1 && <span className="sa-more sa-more-narrow">+{tags.length - 1}</span>}
-              </span>
-            )}
           </div>
           <button
             type="button"
@@ -259,7 +248,48 @@ function QueueRow({
         title={off ? 'Включить карточку' : 'Выключить карточку'}
         onClick={() => onToggle(executor.id, !off)}
       />
+      {showTags && (
+        <button
+          type="button"
+          className="sa-tags"
+          aria-label={`Изменить теги модели ${name}`}
+          title={[tags.join(', '), card.profile?.strong, card.profile?.avoid && `Ограничения — ${card.profile.avoid}`].filter(Boolean).join('\n') || 'Добавить теги'}
+          onClick={() => onEditTags(executor.id)}
+        >
+          {tags.length ? <>
+            {tags.slice(0, 5).map((tag) => <span className="ap-tag match" key={tag}><span>{tag}</span></span>)}
+            {tags.length > 5 && <span>+{tags.length - 5}</span>}
+            <Pencil size={14} aria-hidden="true" />
+          </> : <><Tags size={15} aria-hidden="true" /> Добавить теги</>}
+        </button>
+      )}
     </li>
+  );
+}
+
+function RecentChoices({ runs, catalog, onOpenRun }) {
+  const choices = runs.filter((run) => run.selection?.mode === 'lead' && run.status !== 'running'
+    && (run.selection.tags?.length || run.selection.reason)).slice(0, 3);
+  if (!choices.length) return null;
+  return (
+    <section className="ap-section sa-rail-section" aria-labelledby="sa-choices">
+      <h2 id="sa-choices">Последние решения</h2>
+      <ul className="sa-running sa-choices">
+        {choices.map((run) => (
+          <li key={run.id}>
+            <button type="button" onClick={() => onOpenRun(run.id)} title={run.selection.reason || run.task}>
+              <ModelGlyph modelId={run.model} agentId={run.agent} size={24} catalog={catalog} />
+              <span>
+                <strong>{modelLabel(run.model, catalog)}</strong>
+                <small>{run.task}</small>
+                <small className="sa-basis">{replacedModel(run) ? 'Замена по очереди' : run.selection.tags?.join(' · ') || run.selection.reason}</small>
+              </span>
+              <ChevronRight size={15} aria-hidden="true" />
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -351,8 +381,7 @@ export function SubagentsView({
   const sources = useMemo(() => new Map((scheme.sources || []).map((source) => [source.id, source])), [scheme.sources]);
   const order = useMemo(() => queueOrder(scheme), [scheme]);
   const executorsById = useMemo(() => new Map(order.map((executor) => [executor.id, executor])), [order]);
-  const profiles = scheme.rules?.selection?.models || scheme.rules?.savedSelection?.models || [];
-  const tagsOf = (model) => profiles.find((profile) => sameModel(profile?.model, model))?.tags || [];
+  const profiles = useMemo(() => buildProfiles(scheme), [scheme]);
   const runningBy = new Map();
   for (const run of status.running || []) if (run.executor) runningBy.set(run.executor, (runningBy.get(run.executor) || 0) + 1);
   const resetOf = (value, estimated = false) => (estimated ? checkText : resetText)(value, nowMs);
@@ -383,12 +412,23 @@ export function SubagentsView({
       quota: statusPending && source && !source.off && source.kind !== 'local'
         ? { kind: 'pending' }
         : quotaView(executor, source, status.sources, nowMs),
-      tags: tagsOf(executor.model),
+      profile: profiles.find((profile) => sameModel(profile.model, executor.model)),
+      reading: status.sources?.[executor.source],
       follower: Boolean(previous && sameModel(previous.model, executor.model)),
     };
   });
-  const roles = cardRoles(cards, { preview: routePreview, enabled, resetOf, readOnlyAccess });
-  for (const card of cards) card.role = roles.get(card.executor.id) || null;
+  const roles = cardRoles(cards, { preview: routePreview, enabled, resetOf, readOnlyAccess, mode });
+  for (const card of cards) {
+    if (mode !== 'priority' && enabled && card.state.kind === 'ready' && !roles.has(card.executor.id)) {
+      const profile = card.profile;
+      const notes = scheme.rules.selection.useNotes !== false && (profile?.strong || profile?.avoid);
+      if (profile?.tags.length || notes) roles.set(card.executor.id, {
+        kind: 'candidate', tone: 'muted', label: profile.tags.length ? 'По тегам' : 'По заметкам',
+        title: 'Может получить подходящую задачу независимо от места в очереди',
+      });
+    }
+    card.role = roles.get(card.executor.id) || null;
+  }
   useFlip(listRef, shown.map((executor) => executor.id).join('|'));
 
   const leads = leadSummary(scheme, catalog);
@@ -415,6 +455,15 @@ export function SubagentsView({
   }
 
   const cardButton = (id) => `[data-card="${CSS.escape(id)}"] .sa-open`;
+
+  function editTags(id) {
+    onSelect({ type: 'executor', id });
+    requestAnimationFrame(() => {
+      const section = rootRef.current?.querySelector('.mn');
+      section?.scrollIntoView({ block: 'start' });
+      section?.querySelector('input, textarea')?.focus({ preventScroll: true });
+    });
+  }
 
   function closePanel() {
     const current = selected;
@@ -470,7 +519,7 @@ export function SubagentsView({
     if (ids.join('|') === order.map((executor) => executor.id).join('|')) return;
     const position = ids.indexOf(moved) + 1;
     const card = next.find((executor) => executor.id === moved);
-    const text = card ? `${cardName(card, catalog)} · ${sourceName(sources.get(card.source))} — ${position}-я в очереди` : '';
+    const text = card ? `${liveModelLabel(card.model, catalog, status.sources?.[card.source])} · ${sourceName(sources.get(card.source))} — ${position}-я в очереди` : '';
     setAnnounce(text);
     onMutate(text ? `Порядок изменён: ${text}` : 'Порядок изменён', (draft) => applyQueueOrder(draft, ids));
   }
@@ -635,6 +684,7 @@ export function SubagentsView({
                 running={runningBy.get(card.executor.id) || 0}
                 picking={picker?.id === card.executor.id}
                 onPickModel={openPicker}
+                onEditTags={editTags}
                 onSelect={(id) => onSelect(selectedCard === id ? null : { type: 'executor', id })}
                 onToggle={(id, off) => onMutate(off ? 'Карточка выключена' : 'Карточка включена', (draft) => setCardOff(draft, id, off))}
                 onStep={step}
@@ -703,6 +753,7 @@ export function SubagentsView({
               error={statusError}
               onOpenRun={onOpenRun}
             />
+            {mode === 'lead' && <RecentChoices runs={runs || []} catalog={catalog} onOpenRun={onOpenRun} />}
             <EventList events={events || []} executors={executorsById} sources={sources} catalog={catalog} />
           </div>
         </aside>
