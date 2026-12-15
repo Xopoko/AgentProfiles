@@ -6,16 +6,19 @@ import { describe, it } from 'node:test';
 import { catalog, createContext, humanModelName, resolveAgentBinary } from '../core/index.mjs';
 
 describe('catalog and humanModelName', () => {
-  it('finds the native Claude install when a desktop client omits ~/.local/bin from PATH', async (t) => {
+  it('finds Claude and AGY when a desktop client omits ~/.local/bin from PATH', async (t) => {
     const home = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-native-'));
     t.after(() => fs.rm(home, { recursive: true, force: true }));
-    const cli = path.join(home, '.local', 'bin', 'claude');
-    await fs.mkdir(path.dirname(cli), { recursive: true });
-    await fs.writeFile(cli, '', { mode: 0o755 });
-    const ctx = createContext({ home, platform: 'darwin', runCommand: async () => ({ exitCode: 1 }) });
-    assert.equal(await resolveAgentBinary(ctx, 'claude-code'), cli);
-    ctx.runCommand = async () => ({ exitCode: 0, stdout: '/opt/bin/claude\n' });
-    assert.equal(await resolveAgentBinary(ctx, 'claude-code'), '/opt/bin/claude');
+    const bin = path.join(home, '.local', 'bin');
+    await fs.mkdir(bin, { recursive: true });
+    for (const [agent, name] of [['claude-code', 'claude'], ['antigravity', 'agy']]) {
+      const cli = path.join(bin, name);
+      await fs.writeFile(cli, '', { mode: 0o755 });
+      const ctx = createContext({ home, platform: 'darwin', runCommand: async () => ({ exitCode: 1 }) });
+      assert.equal(await resolveAgentBinary(ctx, agent), cli);
+      ctx.runCommand = async () => ({ exitCode: 0, stdout: `/opt/bin/${name}\n` });
+      assert.equal(await resolveAgentBinary(ctx, agent), `/opt/bin/${name}`);
+    }
   });
 
   it('formats human model names cleanly', () => {

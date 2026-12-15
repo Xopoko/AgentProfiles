@@ -193,8 +193,8 @@ export async function resolveAgentBinary(ctx, agentId) {
   }
 
   // Desktop MCP clients may start without the user's interactive shell PATH.
-  if (!found.length && !isWin && agentId === 'claude-code') {
-    const native = path.join(ctx.home, '.local', 'bin', 'claude');
+  if (!found.length && !isWin && (agentId === 'claude-code' || agentId === 'antigravity')) {
+    const native = path.join(ctx.home, '.local', 'bin', spec.cli);
     if (await isFile(native) && await access(native, constants.X_OK).then(() => true, () => false)) return native;
   }
   return found[0] ?? null;
