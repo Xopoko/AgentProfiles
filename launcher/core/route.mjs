@@ -1554,7 +1554,7 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
   const routing = selection?.mode === 'lead'
     ? 'Choose by task fit from ordered profiles. Pass model, matched_tags and a short selection_reason. Set allow_model_fallback=true for suggestions. Ties favor earlier profiles. Omit model if none fit. Availability checked at launch.'
     : 'Launch directly. Omit model unless explicitly requested.';
-  const accessAdvice = 'For external reads pass exact read_dirs to agent_read. Set apple_build on each trusted Xcode test/build turn. Request test results, let the worker choose commands. On blocked, address the reported cause before resuming the same id. Never count partial work as verified.';
+  const accessAdvice = 'For external reads pass exact read_dirs to agent_read. Mac readers can request Git HEAD diff/show, ./dev check and ./dev test changed --plan. Set apple_build on each trusted Xcode test/build turn. Request test results, let the worker choose commands. On blocked, address the reported cause before resuming the same id. Never count partial work as verified.';
   const effortAdvice = 'Choose effort afresh for each task and follow-up. Honor explicit requests. Use the lowest reliable level for the reasoning and risk involved. Raise it for unresolved uncertainty or failed attempts.';
   const batchAdvice = 'Batch independent tasks in jobs with shared cwd. Use agent_read for readers, agent_start for edits or mixed jobs (read_only=true for readers). Use wait_sec=300 instead of polling. Jobs allow fallback by default. Pin explicit requests with allow_model_fallback=false.';
   const rawModelRules = Array.isArray(rules.models) ? rules.models : [];

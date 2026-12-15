@@ -30,6 +30,7 @@ import {
   saveOrchestrationReport,
 } from './common.mjs';
 import { runCopilot } from './copilot.mjs';
+import { withProjectChecks } from './project-checks.mjs';
 
 export {
   EXHAUSTION_FALLBACK_MS,
@@ -79,11 +80,11 @@ export async function runAgentTurn(ctx, route, opts) {
     case 'codex':
       return await runCodex(ctx, runnerOpts);
     case 'antigravity':
-      return await runAntigravity(ctx, runnerOpts);
+      return await withProjectChecks(ctx, runnerOpts, runAntigravity);
     case 'copilot':
       return await runCopilot(ctx, runnerOpts);
     case 'claude-code':
-      return await runClaudeCode(ctx, runnerOpts);
+      return await withProjectChecks(ctx, runnerOpts, runClaudeCode);
     default:
       throw new LaunchFailed(`Unsupported agent: ${route.agent}`);
   }
@@ -472,6 +473,7 @@ export class AgentManager {
       model: agent.route.model,
       effort: agent.route.effort,
       effortTurns: [...agent.effortTurns],
+      checks: agent.checks?.slice(),
       profile: agent.profile,
       profileMissingFor: agent.profileMissingFor,
       sandbox: agent.sandbox,
@@ -674,6 +676,7 @@ export class AgentManager {
           onProgress: (info) => {
             if (controller.signal.aborted) return;
             if (info.activity) agent.activity = info.activity;
+            if (info.check) (agent.checks ??= []).push(info.check);
             if (typeof info.commands === 'number') agent.commands = info.commands;
             if (Array.isArray(info.files)) {
               for (const f of info.files) {

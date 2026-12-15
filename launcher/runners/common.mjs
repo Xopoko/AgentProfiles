@@ -597,6 +597,7 @@ export async function saveOrchestrationReport(ctx, rec) {
   ];
 
   if (rec.effortTurns?.length) lines.push(`- Effort turns: ${JSON.stringify(rec.effortTurns)}`);
+  if (rec.checks?.length) lines.push(`- Checks: ${JSON.stringify(rec.checks)}`);
   if (rec.finishedAt) lines.push(`- Finished: ${oneLine(rec.finishedAt)}`);
   if (rec.routing) {
     const events = rec.routing.events.slice(-8);

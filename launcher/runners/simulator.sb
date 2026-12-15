@@ -1,0 +1,36 @@
+(version 1)
+(deny default)
+(import "bsd.sb")
+
+;; Trusted ./dev test and ui only. Xcode talks to CoreSimulator over Mach
+;; and to the test manager over this launchd socket. No IP connections.
+(allow process-exec process-fork process-info* file-map-executable file-ioctl
+    mach-lookup mach-register sysctl-read ipc-posix* iokit-open user-preference-read pseudo-tty)
+(allow network-outbound
+    (remote unix-socket (regex #"^/private/var/tmp/com\.apple\.launchd\.[^/]+/com\.apple\.testmanagerd\.unix-domain\.socket$")))
+
+;; The simulator launches the test host outside xcodebuild's process tree.
+;; Only Apple's signed xcodebuild may signal that separate process.
+(allow signal (target self) (target children) (target same-sandbox)
+    (require-all (target others) (signing-identifier "com.apple.dt.xcodebuild")
+        (process-attribute is-apple-signed-executable)))
+
+(define (library suffix) (subpath (string-append (param "HOME") "/Library/" suffix)))
+(allow file-read*)
+(deny file-read-data (subpath "/Users") (subpath "/private/tmp") (subpath "/Volumes"))
+(allow file-read-data (subpath (param "ROOT")) (literal (param "CONFIG"))
+    (library "Developer") (library "Caches") (library "org.swift.swiftpm") (library "Logs/CoreSimulator"))
+
+;; Xcode and xcresulttool also use Darwin's per-user temp directory,
+;; regardless of the child TMPDIR. Do not open the rest of the checkout.
+(deny file-write*)
+(allow file-write* (subpath (param "TEMP")))
+(deny file-write* (subpath (param "ROOT")))
+(allow file-write*
+    (literal "/dev/null") (literal "/dev/tty") (literal "/dev/ptmx") (regex #"^/dev/(ttys|pty)")
+    (subpath (string-append (param "ROOT") "/.build"))
+    (library "Logs/CoreSimulator") (library "Caches/org.swift.swiftpm/manifests")
+    (library "Caches/com.apple.dt.Xcode/TestReport")
+    (library "Developer/Xcode/DerivedData/ModuleCache.noindex")
+    (library "Developer/Xcode/DerivedData/SDKStatCaches.noindex")
+    (library "Developer/Xcode/DerivedData/CompilationCache.noindex"))
