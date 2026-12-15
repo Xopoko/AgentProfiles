@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import {
+  loadScheme,
   parseClaudeMdRules,
   parseRegEnvironment,
   planFromCodexAuth,
@@ -154,6 +155,64 @@ describe('seedScheme, CLAUDE.md rules, and helpers', () => {
       assert.ok(scheme.rules.guide.includes('Проверяй diff сам.'));
       assert.ok(!scheme.rules.guide.includes('`gpt-6.1-terra` —'));
       assert.ok(!scheme.rules.guide.includes('Не должен попасть.'));
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('defaults to the current Codex home, with discovered homes off and resets only by explicit opt-in', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-seed-default-'));
+    try {
+      const homes = path.join(dir, 'ProfileStore', 'codex-homes');
+      const mainHome = path.join(homes, 'account-2');
+      const secondHome = path.join(homes, 'second');
+      const codexHome = path.join(dir, '.codex');
+      for (const home of [mainHome, secondHome, codexHome]) await fs.mkdir(home, { recursive: true });
+      const optsFor = (env = {}) => ({ home: dir, env: { LOCALAPPDATA: dir, ...env }, userEnv: {} });
+      const seed = async (env) => {
+        const scheme = await seedScheme(optsFor(env));
+        assert.deepEqual(validateScheme(scheme), []);
+        return {
+          scheme,
+          openai: scheme.sources
+            .filter((s) => s.vendor === 'openai')
+            .map((s) => [s.name, s.home, !s.off, s.resets === true]),
+          executors: scheme.subagents.levels[0].executors.map((e) => [e.id, e.source]),
+        };
+      };
+
+      const fresh = await seed();
+      assert.deepEqual(fresh.openai, [
+        ['Codex', codexHome, true, false],
+        ['Main', mainHome, false, false],
+        ['Second', secondHome, false, false],
+      ]);
+      assert.deepEqual(fresh.executors, [['codex-codex', 'openai-own']]);
+
+      // An explicit opt-in survives on a home that is off, but never for Main.
+      const optedIn = await seed({ CODEX_SUBAGENTS_RESET_ACCOUNTS: 'Second,Main' });
+      assert.deepEqual(optedIn.openai.map((s) => s[3]), [false, false, true]);
+
+      // Explicit accounts are kept, without an implied reset for Second.
+      const explicit = await seed({ CODEX_SUBAGENTS_ACCOUNTS: `Second=${secondHome}` });
+      assert.deepEqual(explicit.executors, [['codex-second', 'openai-second']]);
+      assert.deepEqual(explicit.openai[0], ['Second', secondHome, true, false]);
+
+      // Main keeps its protected name when it is the current home.
+      const onMain = await seed({ CODEX_HOME: mainHome, CODEX_SUBAGENTS_RESET_ACCOUNTS: 'Codex,Main' });
+      assert.deepEqual(onMain.openai, [
+        ['Main', mainHome, true, false],
+        ['Second', secondHome, false, false],
+      ]);
+
+      // A saved scheme wins over the defaults.
+      const saved = structuredClone(explicit.scheme);
+      saved.sources[0].resets = true;
+      await fs.mkdir(path.join(dir, '.orchestration'));
+      await fs.writeFile(path.join(dir, '.orchestration', 'scheme.json'), JSON.stringify(saved), 'utf8');
+      const loaded = await loadScheme(optsFor());
+      assert.equal(loaded.source, 'file');
+      assert.deepEqual(loaded.scheme, saved);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

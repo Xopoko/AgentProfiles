@@ -6,19 +6,40 @@ import { describe, it } from 'node:test';
 import { catalog, createContext, humanModelName, resolveAgentBinary } from '../core/index.mjs';
 
 describe('catalog and humanModelName', () => {
-  it('finds Claude and AGY when a desktop client omits ~/.local/bin from PATH', async (t) => {
+  it('finds agent CLIs in macOS install locations when a desktop app has a minimal PATH', async (t) => {
     const home = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-native-'));
     t.after(() => fs.rm(home, { recursive: true, force: true }));
-    const bin = path.join(home, '.local', 'bin');
-    await fs.mkdir(bin, { recursive: true });
-    for (const [agent, name] of [['claude-code', 'claude'], ['antigravity', 'agy']]) {
-      const cli = path.join(bin, name);
-      await fs.writeFile(cli, '', { mode: 0o755 });
-      const ctx = createContext({ home, platform: 'darwin', runCommand: async () => ({ exitCode: 1 }) });
-      assert.equal(await resolveAgentBinary(ctx, agent), cli);
-      ctx.runCommand = async () => ({ exitCode: 0, stdout: `/opt/bin/${name}\n` });
-      assert.equal(await resolveAgentBinary(ctx, agent), `/opt/bin/${name}`);
+    const systemRoot = path.join(home, 'root');
+    const context = (extra) => Object.assign(
+      createContext({ home, platform: 'darwin', env: {}, runCommand: async () => ({ exitCode: 1 }) }),
+      extra,
+    );
+    for (const [agent, name] of [['codex', 'codex'], ['claude-code', 'claude'], ['antigravity', 'agy'], ['copilot', 'copilot']]) {
+      const candidates = [
+        path.join(home, '.local', 'bin', name),
+        path.join(systemRoot, 'opt', 'homebrew', 'bin', name),
+        path.join(systemRoot, 'usr', 'local', 'bin', name),
+      ];
+      if (agent === 'codex') candidates.push(path.join(systemRoot, 'Applications', 'Codex.app', 'Contents', 'Resources', name));
+      // A fake context without its own root never reaches this machine's binaries.
+      assert.equal(await resolveAgentBinary(context(), agent), null);
+      // Add the locations from last to first: each one must win over those after it.
+      let previous = null;
+      for (const cli of candidates.reverse()) {
+        await fs.mkdir(path.dirname(cli), { recursive: true });
+        await fs.writeFile(cli, '', { mode: 0o644 });
+        if (process.platform !== 'win32') {
+          assert.equal(await resolveAgentBinary(context({ systemRoot }), agent), previous, 'skips a non-executable file');
+        }
+        await fs.chmod(cli, 0o755);
+        assert.equal(await resolveAgentBinary(context({ systemRoot }), agent), cli);
+        previous = cli;
+      }
+      const runCommand = async () => ({ exitCode: 0, stdout: `/opt/bin/${name}\n` });
+      assert.equal(await resolveAgentBinary(context({ systemRoot, runCommand }), agent), `/opt/bin/${name}`);
     }
+    const env = { CODEX_SUBAGENTS_BIN: '/custom/codex' };
+    assert.equal(await resolveAgentBinary(context({ systemRoot, env }), 'codex'), '/custom/codex');
   });
 
   it('formats human model names cleanly', () => {

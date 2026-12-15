@@ -15,6 +15,7 @@ export {
   resolveAgentBinary,
 } from './catalog.mjs';
 export { history, parseReportHeader } from './history.mjs';
+export { loginProvider } from './login.mjs';
 export { previewRoutes } from './preview.mjs';
 export { createContext, parseRegEnvironment, writeFileAtomic } from './paths.mjs';
 export {

@@ -37,6 +37,7 @@ let activeWrites = 0;
 let quitAfterWrites = false;
 let closePromptOpen = false;
 const updatingAgents = new Set();
+let activeLogin = null;
 let statusTimer = null;
 let statusInFlight = null;
 let statusInFlightForced = false;
@@ -305,6 +306,27 @@ function stopStatusPolling() {
 }
 
 function registerIpc() {
+  handle('accounts:login', async (vendor, sourceId) => {
+    if (activeLogin) return { error: 'Вход уже выполняется. Дождитесь завершения или отмените его.' };
+    activeLogin = new AbortController();
+    try {
+      const mod = await ensureCore();
+      return await mod.loginProvider(vendor, {
+        sourceId, signal: activeLogin.signal, openBrowser: (url) => shell.openExternal(url),
+      });
+    } finally {
+      activeLogin = null;
+    }
+  }, { isWrite: true });
+
+  handle('accounts:cancel', () => activeLogin?.abort());
+  handle('accounts:folder', async () => {
+    const { canceled, filePaths } = await dialog.showOpenDialog(win, {
+      title: 'Папка профиля Codex', properties: ['openDirectory', 'showHiddenFiles'],
+    });
+    return canceled ? null : filePaths[0];
+  });
+
   handle('scheme:load', async () => {
     const mod = await ensureCore();
     attachSchemeWatcher();
@@ -422,6 +444,8 @@ function createWindow() {
   });
 
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('render-process-gone', () => activeLogin?.abort());
+  win.webContents.on('did-start-loading', () => activeLogin?.abort());
   win.webContents.on('will-navigate', (event, url) => {
     if (!isAllowedUrl(url)) event.preventDefault();
   });
@@ -446,6 +470,7 @@ function createWindow() {
   win.on('show', resumeStatusPolling);
 
   win.on('close', (event) => {
+    activeLogin?.abort();
     if (updatingAgents.size > 0) {
       event.preventDefault();
       confirmCloseAfterUpdate();

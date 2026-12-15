@@ -129,17 +129,6 @@ function problemState(source, reading, quota) {
 
 const isCodexAccount = (source) => source.kind === 'subscription' && source.vendor === 'openai';
 
-// What to run when a Codex account has no folder or no login yet, one command per line.
-function loginCommand(source, problem) {
-  if (!isCodexAccount(source) || (problem !== 'home-missing' && problem !== 'not-logged-in')) return '';
-  const home = source.home?.trim();
-  if (!home) return 'codex login';
-  const windows = (window.api?.platform || 'win32') === 'win32';
-  const lines = windows ? [`$env:CODEX_HOME="${home}"`, 'codex login'] : [`CODEX_HOME="${home}" codex login`];
-  if (problem === 'home-missing') lines.unshift(windows ? `mkdir "${home}"` : `mkdir -p "${home}"`);
-  return lines.join('\n');
-}
-
 // A source may run with a larger reserve than its own: another login of the same account,
 // or a Codex login the core cannot tell apart from this one.
 function reserveOrigin({ source, reading }, rows) {
@@ -154,8 +143,8 @@ function reserveOrigin({ source, reading }, rows) {
 }
 
 function lockText(lock, reading) {
-  if (lock.isMainName) return 'Main — ваш личный аккаунт, его лимит не сбрасывается автоматически.';
-  if (reading?.mainAccount === true) return 'Это тот же аккаунт, что Main: его лимит не сбрасывается автоматически.';
+  if (lock.isMainName) return 'Автосброс отключён для основного аккаунта.';
+  if (reading?.mainAccount === true) return 'У этого входа общий лимит с основным аккаунтом. Автосброс отключён.';
   return 'Не удалось узнать аккаунт этой папки, поэтому автосброс недоступен.';
 }
 
@@ -245,8 +234,9 @@ function ReserveControl({ source, reserve, origin, onSave }) {
   );
 }
 
-function QuotaDetails({ source, reading, usage, balance, now, catalog, reserve, quotaGroups, quota, aliases, onNavigate }) {
-  const login = source.off ? '' : loginCommand(source, reading?.problem);
+function QuotaDetails({ source, reading, usage, balance, now, catalog, reserve, quotaGroups, quota, aliases, onNavigate, onLogin }) {
+  const login = !source.off && isCodexAccount(source) && onLogin
+    && ['not-logged-in', 'home-missing'].includes(reading?.problem);
   const detail = !login && !source.off && reading?.ok === false && reading.error
     && reading.error.replace(/\.$/, '').toLowerCase() !== String(quota.label).toLowerCase() ? reading.error : '';
   if (source.kind === 'local') {
@@ -286,10 +276,7 @@ function QuotaDetails({ source, reading, usage, balance, now, catalog, reserve, 
       {(quota.rows?.length > 0 || !until) && <LimitBars quota={quota} size="regular" className="accounts-limits" />}
       {detail && <p className="accounts-muted accounts-detail">{detail}</p>}
       {login && (
-        <>
-          <p className="accounts-detail">Войдите в аккаунт в терминале:</p>
-          <code className="accounts-command" data-testid="source-login">{login}</code>
-        </>
+        <button type="button" className="ap-button accounts-login" onClick={() => onLogin(source)}>Войти через ChatGPT</button>
       )}
       {Object.entries(reading?.models || {})
         .filter(([, state]) => state?.exhaustedUntil && new Date(state.exhaustedUntil).getTime() > now)
@@ -317,7 +304,7 @@ function QuotaDetails({ source, reading, usage, balance, now, catalog, reserve, 
   );
 }
 
-export function AccountDetails({ row, rows, scheme, catalog, now, onMutate, onNavigate, onEdit }) {
+export function AccountDetails({ row, rows, scheme, catalog, now, onMutate, onNavigate, onEdit, onLogin }) {
   const { source, reading, usage, balance, cards, leads, reserve, quotaGroups, quota } = row;
   const lock = getMainLockState(source, reading);
   const resetHeading = useId();
@@ -339,7 +326,6 @@ export function AccountDetails({ row, rows, scheme, catalog, now, onMutate, onNa
       <div className="ap-side-title" data-testid="source-detail">
         <SourceGlyph source={source} size={29} />
         <h2 className="accounts-truncate" title={sourceName(source)}>{sourceName(source)}</h2>
-        <span className="ap-grow" />
         <label className="ap-row accounts-take">
           <span>Брать задачи</span>
           <button
@@ -357,7 +343,55 @@ export function AccountDetails({ row, rows, scheme, catalog, now, onMutate, onNa
         </label>
       </div>
       <div className="ap-side-body">
-        <QuotaDetails {...{ source, reading, usage, balance, now, catalog, reserve, quotaGroups, quota, aliases, onNavigate }} />
+        <QuotaDetails {...{ source, reading, usage, balance, now, catalog, reserve, quotaGroups, quota, aliases, onNavigate, onLogin }} />
+        <section className="ap-section">
+          <h3>Карточки</h3>
+          {cards.length || leads.length ? (
+            <ul className="accounts-models">
+              {cards.map(({ executor, position }) => (
+                <li key={executor.id}>
+                  <button type="button" className="accounts-model-link" onClick={() => onNavigate('executor', executor.id)}>
+                    <ModelGlyph modelId={executor.model} agentId={executor.agent} size={19} catalog={catalog} />
+                    <span>
+                      {modelLabel(executor.model, catalog)}
+                      <small>{agentLabel(executor.agent, catalog)} · {executor.off ? 'выключена' : `${position}-я в очереди`}</small>
+                    </span>
+                    <ChevronRight size={15} aria-hidden="true" />
+                  </button>
+                </li>
+              ))}
+              {leads.map((lead) => (
+                <li key={lead.id}>
+                  <button type="button" className="accounts-model-link" onClick={() => onEdit('orchestrator', lead.id)}>
+                    <AgentGlyph agentId={lead.agent} size={19} />
+                    <span>
+                      {agentLabel(lead.agent, catalog)}
+                      <small>{lead.off ? 'Ведущий · выключен' : 'Ведущий'}</small>
+                    </span>
+                    <ChevronRight size={15} aria-hidden="true" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="accounts-muted">
+              {suggestion ? 'Чтобы аккаунт брал задачи, добавьте карточку в очередь.'
+                : source.kind === 'api' ? 'Карточки на ключе пока не запускаются.' : 'Карточек на этом аккаунте пока нет.'}
+            </p>
+          )}
+          {suggestion && (
+            <button
+              type="button"
+              className="ap-button accounts-add-card"
+              onClick={() => onMutate(`Карточка ${modelLabel(suggestion.model, catalog)} добавлена`, (draft) => {
+                addBinding(draft, suggestion.model, suggestion.agent, source.id, 'all');
+              })}
+            >
+              <Plus size={16} aria-hidden="true" />
+              Карточка {modelLabel(suggestion.model, catalog)} · {agentLabel(suggestion.agent, catalog)}
+            </button>
+          )}
+        </section>
         {source.kind === 'subscription' && (
           <ReserveControl
             source={source}
@@ -402,54 +436,12 @@ export function AccountDetails({ row, rows, scheme, catalog, now, onMutate, onNa
           </section>
         )}
         <section className="ap-section">
-          <h3>Карточки</h3>
-          {cards.length || leads.length ? (
-            <ul className="accounts-models">
-              {cards.map(({ executor, position }) => (
-                <li key={executor.id}>
-                  <button type="button" className="accounts-model-link" onClick={() => onNavigate('executor', executor.id)}>
-                    <ModelGlyph modelId={executor.model} agentId={executor.agent} size={19} catalog={catalog} />
-                    <span>
-                      {modelLabel(executor.model, catalog)}
-                      <small>{agentLabel(executor.agent, catalog)} · {executor.off ? 'выключена' : `${position}-я в очереди`}</small>
-                    </span>
-                    <ChevronRight size={15} aria-hidden="true" />
-                  </button>
-                </li>
-              ))}
-              {leads.map((lead) => (
-                <li key={lead.id}>
-                  <button type="button" className="accounts-model-link" onClick={() => onEdit('orchestrator', lead.id)}>
-                    <AgentGlyph agentId={lead.agent} size={19} />
-                    <span>
-                      {agentLabel(lead.agent, catalog)}
-                      <small>{lead.off ? 'Ведущий · выключен' : 'Ведущий'}</small>
-                    </span>
-                    <ChevronRight size={15} aria-hidden="true" />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="accounts-muted">
-              {source.kind === 'api' ? 'Карточки на ключе пока не запускаются.' : 'Карточек на этом аккаунте пока нет.'}
-            </p>
-          )}
-          {suggestion && (
-            <button
-              type="button"
-              className="ap-button accounts-add-card"
-              onClick={() => onMutate(`Карточка ${modelLabel(suggestion.model, catalog)} добавлена`, (draft) => {
-                addBinding(draft, suggestion.model, suggestion.agent, source.id, 'all');
-              })}
-            >
-              <Plus size={16} aria-hidden="true" />
-              Карточка {modelLabel(suggestion.model, catalog)} · {agentLabel(suggestion.agent, catalog)}
+          <h3>Подключение</h3>
+          {onLogin && source.kind === 'subscription' && ['anthropic', 'google', 'github'].includes(source.vendor) && (
+            <button type="button" className="ap-button accounts-login" onClick={() => onLogin(source)}>
+              Войти через {source.vendor === 'anthropic' ? 'Claude' : PROVIDERS[source.vendor]}
             </button>
           )}
-        </section>
-        <section className="ap-section">
-          <h3>Подключение</h3>
           <SourceFields source={source} onMutate={onMutate} />
           <div className="accounts-delete">
             <DeleteSourceButton

@@ -1,10 +1,11 @@
 import { expect, test } from '@playwright/test';
 import {
-  checkModelCompatibility, checkSourceCompatibility, compatibleModelsFor, getMainLockState, modelEfforts, modelLabel,
+  checkModelCompatibility, checkSourceCompatibility, compatibleModelsFor, defaultModelFor, getMainLockState, modelEfforts,
+  modelLabel,
 } from '../src/domain/catalog.js';
-import { normalizeHistory } from '../src/domain/normalize.js';
+import { normalizeCatalog, normalizeHistory } from '../src/domain/normalize.js';
 import {
-  availableBindings, buildProfiles, fitExecutor, retargetExecutor, updateModelProfile, updateSelection,
+  addBinding, availableBindings, buildProfiles, fitExecutor, retargetExecutor, updateModelProfile, updateSelection,
 } from '../src/domain/selection.js';
 
 const sources = [
@@ -159,6 +160,52 @@ test('a new card offers the model on its own vendor agent first', () => {
   expect(pairs('claude-opus-5-5')[0]).toBe('claude-code:anthropic');
   expect(pairs('claude-opus-5-5')).toContain('antigravity:google');
   expect(pairs('gpt-6.3-astra')[0]).toBe('codex:openai-second');
+});
+
+test.describe('first Codex card of a fresh login', () => {
+  const fresh = { id: 'openai-fresh', kind: 'subscription', vendor: 'openai', name: 'Fresh', home: '/fresh' };
+  const nested = (codex, rest = {}) => normalizeCatalog({
+    agents: Object.fromEntries(['codex', 'claude-code', 'antigravity', 'copilot'].map((id) => [id, { id, installed: true }])),
+    models: { codex, 'claude-code': { anthropic: [{ id: 'claude-opus-5-5' }] }, copilot: { github: [{ id: 'auto' }] }, ...rest },
+  });
+  const pairs = (model, cat, source = fresh) => availableBindings(model, { ...scheme([]), sources: [source] }, cat)
+    .map((p) => p.agent + ':' + p.source.id);
+
+  test('the default model is offered when no Codex home has a model list', () => {
+    const cat = nested({ 'openai-fresh': [] });
+    const model = defaultModelFor('codex', fresh, cat);
+    expect(model).toBe('gpt-6.2-sol');
+    expect(pairs(model, cat)).toEqual(['codex:openai-fresh']);
+    expect(pairs('gpt-7-nova', cat)).toEqual([]);
+    expect(pairs('claude-opus-5-5', cat)).toEqual([]);
+
+    const draft = { ...scheme([]), sources: [fresh] };
+    addBinding(draft, model, 'codex', fresh.id, 'all');
+    expect(availableBindings(model, draft, cat)).toEqual([]);
+  });
+
+  test('visible models of another Codex home are offered, hidden ones are not', () => {
+    const cat = nested({ 'openai-fresh': [], 'openai-second': [{ id: 'gpt-6.2-sol', hidden: true }, { id: 'gpt-6.3-astra' }] });
+    expect(defaultModelFor('codex', fresh, cat)).toBe('gpt-6.3-astra');
+    expect(pairs('gpt-6.3-astra', cat)).toEqual(['codex:openai-fresh']);
+    expect(pairs('gpt-6.2-sol', cat)).toEqual([]);
+
+    const onlyHidden = nested({ 'openai-fresh': [], 'openai-second': [{ id: 'gpt-6.2-sol', hidden: true }] });
+    expect(pairs('gpt-6.2-sol', onlyHidden)).toEqual([]);
+  });
+
+  test('a missing home, a filled list and other accounts keep the strict rule', () => {
+    const second = [{ id: 'gpt-6.2-sol' }];
+    expect(pairs('gpt-6.2-sol', nested({ 'openai-second': second }))).toEqual([]);
+    expect(pairs('gpt-6.2-sol', nested({ 'openai-fresh': [{ id: 'gpt-6.3-astra' }], 'openai-second': second }))).toEqual([]);
+    expect(pairs('gpt-6.2-sol', nested({ 'openai-fresh': [{ id: 'gpt-6.2-sol', hidden: true }], 'openai-second': second }))).toEqual([]);
+
+    const empty = nested({ 'openai-fresh': [], 'openai-second': second }, { antigravity: { google: [] } });
+    expect(pairs('gpt-6.2-sol', empty, { ...fresh, kind: 'api' })).toEqual([]);
+    expect(pairs('gpt-6.2-sol', empty, { ...fresh, vendor: 'openrouter' })).toEqual([]);
+    expect(pairs('gpt-6.2-sol', empty, { ...fresh, off: true })).toEqual([]);
+    expect(pairs('gemini-4-neon-high', empty, sources[2])).toEqual([]);
+  });
 });
 
 test('monitoring events keep the time of each fallback and limit', () => {

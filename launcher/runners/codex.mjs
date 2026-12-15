@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { resolveAgentBinary } from '../core/catalog.mjs';
 import {
-  HIDDEN_ENV,
+  codexProfileEnv,
   isFile,
   normPathKey,
   readTextFile,
@@ -57,10 +57,8 @@ export function clearCodexFeatureCache() {
 
 function codexEnv(ctx, source) {
   return {
-    ...ctx.env,
-    ...HIDDEN_ENV,
+    ...codexProfileEnv(ctx, source?.home),
     ORCHESTRATION_DEPTH: nextOrchestrationDepth(ctx.env),
-    ...(source?.home ? { CODEX_HOME: source.home } : {}),
   };
 }
 

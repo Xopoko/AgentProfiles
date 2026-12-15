@@ -5,6 +5,7 @@ import { binaryLookup, claudeLimitKey, missingAgentIds, SUPPORTED_AGENTS } from 
 import { resolveAgentBinary } from './catalog.mjs';
 import {
   HIDDEN_ENV,
+  codexProfileEnv,
   createContext,
   isDir,
   readJsonFile,
@@ -130,7 +131,7 @@ async function probeCodexRateLimitsRpc(ctx, codexBin, codexHome) {
   const spawnCmd = needsShell ? (ctx.env.ComSpec || 'cmd.exe') : codexBin;
   const spawnArgs = needsShell ? ['/d', '/s', '/c', codexBin, 'app-server'] : ['app-server'];
 
-  const env = { ...ctx.env, ...HIDDEN_ENV, CODEX_HOME: codexHome };
+  const env = codexProfileEnv(ctx, codexHome);
   const child = ctx.spawn(spawnCmd, spawnArgs, {
     env,
     stdio: ['pipe', 'pipe', 'pipe'],

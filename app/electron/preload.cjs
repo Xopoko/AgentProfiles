@@ -4,6 +4,11 @@ contextBridge.exposeInMainWorld(
   'api',
   Object.freeze({
     platform: process.platform,
+    accounts: Object.freeze({
+      login: (vendor, sourceId) => ipcRenderer.invoke('orch:accounts:login', vendor, sourceId),
+      cancel: () => ipcRenderer.invoke('orch:accounts:cancel'),
+      folder: () => ipcRenderer.invoke('orch:accounts:folder'),
+    }),
     scheme: Object.freeze({
       load: () => ipcRenderer.invoke('orch:scheme:load'),
       save: (scheme, etag, opts) => ipcRenderer.invoke('orch:scheme:save', scheme, etag, { force: opts?.force === true }),

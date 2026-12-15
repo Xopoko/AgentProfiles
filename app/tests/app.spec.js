@@ -363,12 +363,12 @@ test('accounts show what is left and lock auto resets for the Main account', asy
   const details = page.getByRole('complementary', { name: 'Настройки аккаунта' });
   const resets = page.getByTestId('source-autoreset');
   await page.getByTestId('source-row-openai-main').click();
-  await expect(details).toContainText('Main — ваш личный аккаунт, его лимит не сбрасывается автоматически');
+  await expect(details).toContainText('Автосброс отключён для основного аккаунта');
   await expect(resets).toBeDisabled();
   await expect(resets).toHaveAttribute('aria-checked', 'false');
 
   await page.getByTestId('source-row-openai-own').click();
-  await expect(details).toContainText('Это тот же аккаунт, что Main');
+  await expect(details).toContainText('У этого входа общий лимит с основным аккаунтом');
   await expect(resets).toBeDisabled();
 
   await page.getByTestId('source-row-openai-second').click();
@@ -396,20 +396,30 @@ test('an agent behind its latest release gets an update button that updates it',
   await expect(page.getByTestId('toast')).toContainText('Codex обновлён');
 });
 
-test('a Codex account added through the dialog is saved and selected', async ({ page }) => {
-  await installFakeApi(page);
-  await open(page);
+test('a second ChatGPT login saves only the new profile, selects it and offers a first card', async ({ page }) => {
+  const data = structuredClone(fixture);
+  data.scheme.sources = data.scheme.sources.filter((s) => s.vendor !== 'openai' || s.id === 'openai-own');
+  data.scheme.subagents.levels = [];
+  await installFakeApi(page, data);
+  await page.goto('/');
   await page.getByRole('tab', { name: 'Аккаунты' }).click();
+  await page.evaluate(() => {
+    window.api.accounts = {
+      login: async (vendor, sourceId) => {
+        if (vendor !== 'openai' || sourceId !== undefined) throw new Error('Unexpected target');
+        return { ok: true, home: '/accounts/openai-new', extra: 'not for storage' };
+      },
+    };
+  });
   await page.getByRole('button', { name: 'Добавить аккаунт' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Добавить аккаунт' });
-  await dialog.getByRole('textbox', { name: 'Папка CODEX_HOME' }).fill('C:\\Users\\me\\.codex-work');
-  await dialog.getByRole('textbox', { name: 'Название' }).fill('Work');
-  await dialog.getByRole('button', { name: 'Добавить' }).click();
-  await expect(dialog).toHaveCount(0);
-  await expect.poll(() => lastSaved(page).then((scheme) => scheme?.sources.at(-1)))
-    .toMatchObject({ kind: 'subscription', vendor: 'openai', home: 'C:\\Users\\me\\.codex-work', name: 'Work' });
-  await expect(page.getByTestId('source-detail')).toContainText('Work');
-  expect((await lastSaved(page)).sources.slice(0, -1)).toEqual(fixture.scheme.sources);
+  await page.getByRole('dialog').getByRole('button', { name: /Войти через ChatGPT/ }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect.poll(() => lastSaved(page).then((scheme) => scheme?.sources.at(-1))).toEqual({
+    id: expect.stringMatching(/^openai-/), kind: 'subscription', vendor: 'openai', home: '/accounts/openai-new', name: 'ChatGPT 2',
+  });
+  expect((await lastSaved(page)).sources.slice(0, -1)).toEqual(data.scheme.sources);
+  await expect(page.getByTestId('source-detail')).toContainText('ChatGPT 2');
+  await expect(page.getByRole('button', { name: /^Карточка Sol/ })).toBeVisible();
 });
 
 test('a picked run shows its details and opens its card', async ({ page }) => {

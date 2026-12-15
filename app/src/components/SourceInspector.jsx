@@ -108,14 +108,16 @@ export function SourceFields({ source, onMutate }) {
         })}
       />
       {hasFolder(source) && (
-        <DraftField
-          label="Папка CODEX_HOME"
-          value={source.home || ''}
-          placeholder="C:\Users\…\.codex"
-          required
-          check={folderProblem}
-          onSave={(home) => update('Папка аккаунта изменена', (entry) => { entry.home = home; })}
-        />
+        <details className="source-advanced">
+          <summary>Дополнительно</summary>
+          <DraftField
+            label="Папка CODEX_HOME"
+            value={source.home || ''}
+            required
+            check={folderProblem}
+            onSave={(home) => update('Папка аккаунта изменена', (entry) => { entry.home = home; })}
+          />
+        </details>
       )}
       {(source.kind === 'local' || source.url !== undefined) && (
         <DraftField

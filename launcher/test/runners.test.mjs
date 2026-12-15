@@ -155,6 +155,8 @@ describe('agent runners and exhaustion migration', () => {
           USERPROFILE: dir,
           CLAUDECODE: '1',
           ANTHROPIC_API_KEY: 'secret-key',
+          CODEX_API_KEY: 'inherited-key',
+          OPENAI_API_KEY: 'inherited-key',
           CODEX_SUBAGENTS_BIN: 'C:\\fake\\codex.exe',
         },
         now: () => 1_700_000_000_000,
@@ -207,6 +209,8 @@ describe('agent runners and exhaustion migration', () => {
       const first = spawns[0];
       assert.equal(first.opts.windowsHide, true);
       assert.equal(first.opts.env.CODEX_HOME, codexHome);
+      assert.equal(first.opts.env.CODEX_API_KEY, undefined);
+      assert.equal(first.opts.env.OPENAI_API_KEY, undefined);
       assert.equal(first.opts.env.CLAUDECODE, '');
       assert.equal(first.opts.env.ANTHROPIC_API_KEY, '');
       assert.equal(first.opts.env.ORCHESTRATION_DEPTH, '1');

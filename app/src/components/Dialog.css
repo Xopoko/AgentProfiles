@@ -19,23 +19,45 @@
 .profile-dialog .primary:enabled:hover { background: var(--switch-on); color: white; }
 .profile-dialog .primary:disabled { opacity: .5; cursor: default; }
 
-.source-kinds { display: grid; gap: 6px; margin: 0; padding: 0; border: 0; }
-.source-kinds legend { margin-bottom: 6px; padding: 0; color: var(--text-2); font-size: 14px; font-weight: 550; }
+.source-dialog { width: min(416px, 96vw); padding: 22px 24px; }
+.source-dialog > .ap-row { min-height: 32px; }
+.source-dialog p { color: var(--text-2); line-height: 1.5; }
+.source-dialog form { margin-top: 18px; gap: 16px; }
+.source-dialog .field > label { font-weight: 550; color: var(--text-2); }
+.source-dialog .field input { min-width: 0; }
+.source-dialog .field .ap-button { height: 42px; }
+.source-dialog .primary { min-height: 42px; }
 
-.source-kind {
+.source-dialog .provider-heading { margin: 6px 0 16px; }
+.provider-list { display: grid; gap: 6px; }
+.provider-row {
   display: flex;
-  align-items: flex-start;
-  gap: 11px;
-  padding: 10px 12px;
+  align-items: center;
+  gap: 14px;
+  text-align: left;
+  background: transparent;
   border: 1px solid var(--line);
   border-radius: 10px;
-  cursor: pointer;
+  padding: 11px 14px;
   transition: background 150ms var(--ease), border-color 150ms var(--ease);
 }
+.provider-row > span:not(.agent-glyph) { flex: 1; }
+.provider-row strong { display: block; font-size: 15px; font-weight: 590; }
+.provider-row small { display: block; font-size: 13px; color: var(--text-2); }
+.provider-row > svg { color: var(--text-3); }
+.provider-row:hover, .provider-row:focus-visible { border-color: var(--ap-border); background: var(--accent-soft); }
+.provider-row:hover > svg { color: var(--accent); }
+.provider-more { margin: 12px 0 -6px; }
+.provider-more summary { display: flex; align-items: center; gap: 6px; padding: 7px 0; cursor: pointer; color: var(--text-2); }
+.provider-more summary:hover { color: var(--accent); }
+.provider-more[open] summary svg { rotate: 90deg; }
+.provider-more .provider-row { width: 100%; padding: 9px 12px; gap: 12px; border: none; border-radius: 8px; font-weight: 510; }
+.provider-more .provider-row:hover { background: var(--inset); }
 
-.source-kind:hover { background: var(--inset); }
-.source-kind:has(input:checked) { border-color: var(--ap-border); background: var(--accent-soft); }
-.source-kind input { flex: none; width: 16px; height: 16px; margin: 3px 0 0; accent-color: var(--switch-on); }
-.source-kind > span { display: grid; gap: 2px; }
-.source-kind strong { font-size: 14.5px; font-weight: 570; }
-.source-kind small { color: var(--text-2); font-size: 13px; line-height: 1.4; }
+.provider-login { display: grid; gap: 12px; text-align: center; margin-top: 22px; }
+.provider-login .agent-glyph { justify-self: center; margin-bottom: 5px; }
+.provider-login strong { font-size: 17px; font-weight: 600; overflow-wrap: anywhere; }
+.provider-login p { text-wrap: pretty; }
+.provider-login [role="alert"] { color: var(--danger); }
+.provider-login .ap-button { margin-top: 10px; }
+.provider-login .ap-link { white-space: normal; overflow-wrap: anywhere; }

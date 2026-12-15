@@ -528,6 +528,7 @@ export default function App() {
           if (sources !== savedSourcesRef.current) {
             savedSourcesRef.current = sources;
             refreshCatalog(false);
+            refreshStatus(true, { background: true });
           }
           if (force) {
             // The core keeps a copy of the replaced file; a second forced write would copy the good one.
@@ -562,7 +563,7 @@ export default function App() {
       return false;
     }).finally(() => { savingRef.current = null; });
     return savingRef.current;
-  }, [acceptScheme, api, refreshCatalog, setConflict, showToast]);
+  }, [acceptScheme, api, refreshCatalog, refreshStatus, setConflict, showToast]);
 
   const scheduleSave = useCallback(() => {
     clearTimeout(saveTimerRef.current);
@@ -760,15 +761,28 @@ export default function App() {
       setSettings(type ? { type, id } : {});
     }
   };
-  const addSource = (fields) => {
-    let id;
-    mutateScheme(`Добавлен аккаунт «${fields.name}»`, (draft) => {
-      id = makeUniqueId(fields.name || fields.vendor, draft.sources.map((s) => s.id));
-      draft.sources.push({ id, ...fields });
-    });
+  const openSource = (id, signedIn) => {
     setDialog(null);
     setView('accounts');
     setSourceId(id);
+    if (signedIn) {
+      showToast('Вход выполнен');
+      refreshStatus(true, { background: true });
+      refreshCatalog(false);
+    }
+  };
+  const addSource = (fields) => {
+    const shared = fields.kind === 'subscription' && fields.vendor !== 'openai'
+      && schemeRef.current.sources.find((s) => s.kind === fields.kind && s.vendor === fields.vendor);
+    if (shared) return openSource(shared.id, true);
+    let id;
+    mutateScheme(`Добавлен аккаунт «${fields.name}»`, (draft) => {
+      // Deleted logins may still have usage marks keyed by their old id.
+      const base = fields.home ? 'openai-' + crypto.randomUUID() : fields.kind === 'api' ? 'api-' + fields.vendor : fields.vendor;
+      id = makeUniqueId(base, draft.sources.map((s) => s.id));
+      draft.sources.push({ id, ...fields });
+    });
+    openSource(id);
   };
   const updateProfile = (id, patch) => {
     let enabled;
@@ -992,7 +1006,7 @@ export default function App() {
                   onNavigate={navigate}
                   onEdit={edit}
                   onMutate={mutateScheme}
-                  onAddSource={() => setDialog({ kind: 'source' })}
+                  onAddSource={readOnly ? null : (reconnect) => setDialog({ kind: 'source', reconnect })}
                   agentUpdates={agentUpdates}
                   updatingAgents={updatingAgents}
                   onUpdateAgent={updateAgent}
@@ -1037,7 +1051,8 @@ export default function App() {
       )}
 
       {dialog?.kind === 'source' ? (
-        <SourceDialog onCancel={() => setDialog(null)} onAdd={addSource} />
+        <SourceDialog sources={scheme.sources} reconnect={dialog.reconnect}
+          onCancel={() => setDialog(null)} onAdd={addSource} onOpen={openSource} />
       ) : dialog && (
         <ModelDialog dialog={dialog} scheme={scheme} catalog={catalog} onCancel={() => setDialog(null)}
           onTag={updateProfile}

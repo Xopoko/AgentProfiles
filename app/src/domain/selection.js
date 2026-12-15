@@ -1,6 +1,6 @@
 import {
-  TASK_SCOPES, checkModelCompatibility, checkSourceCompatibility, defaultEffortFor, defaultModelFor,
-  hasEffortSuffix, inferModelVendor, makeUniqueId, modelEfforts, resolveModelAlias, sameModel,
+  TASK_SCOPES, checkModelCompatibility, checkSourceCompatibility, compatibleModelsFor, defaultEffortFor,
+  defaultModelFor, hasEffortSuffix, inferModelVendor, makeUniqueId, modelEfforts, resolveModelAlias, sameModel,
 } from './catalog.js';
 
 export const RUNNERS = new Set(['claude-code', 'codex', 'antigravity', 'copilot']);
@@ -149,6 +149,21 @@ export function movePriority(scheme, from, to) {
   moveSlot(positions, from, to);
 }
 
+// A fresh Codex login has a home but no models_cache.json until its first run, so its list is
+// present and empty. A missing home has no list at all.
+function isFreshCodexLogin(agent, source, catalog) {
+  const offered = catalog.modelsByAgentSource?.codex?.[source.id];
+  return agent === 'codex' && source.kind === 'subscription' && source.vendor === 'openai'
+    && Array.isArray(offered) && !offered.length;
+}
+
+// Models of the other Codex homes, or the built-in default when no home has listed any.
+function freshCodexOffers(model, source, catalog) {
+  if (compatibleModelsFor('codex', source, catalog).some((m) => m.id === model)) return true;
+  return model === defaultModelFor('codex', source, catalog)
+    && !catalog.models?.some((m) => m?.id === model && m.hidden);
+}
+
 export function availableBindings(model, scheme, catalog) {
   const active = new Set(buildProfiles(scheme).find((p) => sameModel(p.model, model))?.executors
     .map((e) => e.agent + ':' + e.source));
@@ -160,6 +175,7 @@ export function availableBindings(model, scheme, catalog) {
     return schemeSources(scheme).filter((source) => {
       if (source.off || active.has(agent + ':' + source.id)) return false;
       if (!checkSourceCompatibility(agent, source, catalog).ok) return false;
+      if (isFreshCodexLogin(agent, source, catalog)) return freshCodexOffers(model, source, catalog);
       if (bySource) {
         const offered = bySource[source.id] || bySource[source.vendor] || [];
         return offered.some((m) => m?.id === model && !m.hidden);

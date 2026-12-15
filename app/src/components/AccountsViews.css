@@ -257,7 +257,7 @@ button.accounts-identity {
 .accounts-model-link > svg { color: var(--text-3); margin-left: auto; }
 .accounts-model-link:hover { color: var(--accent); background: var(--lane); }
 .accounts-model-link small { font-size: 12.5px; margin-top: 1px; }
-.accounts-view .accounts-add-card { margin-top: 14px; }
+.accounts-view .accounts-add-card { margin-top: 14px; max-width: 100%; white-space: normal; }
 .accounts-detail-list {
   display: flex;
   justify-content: space-between;
@@ -281,8 +281,11 @@ button.accounts-identity {
 .accounts-update:hover { background: var(--inset-hover); }
 .accounts-update-note { color: var(--text-3); font-size: 12.5px; }
 
+.accounts-view .ap-side-title { gap: 8px; }
+.accounts-view .ap-side-title h2 { margin-right: auto; font-size: 18px; }
 .accounts-take {
   gap: 9px;
+  flex: none;
   color: var(--text-2);
   font-size: 14px;
   white-space: nowrap;
@@ -295,18 +298,9 @@ button.accounts-identity {
 .accounts-shared { flex-wrap: wrap; gap: 0 4px; margin-top: 14px; color: var(--text-2); }
 .accounts-shared .ap-link { padding: 4px 6px; }
 .accounts-view .accounts-detail { margin-top: 10px; font-size: 13px; overflow-wrap: anywhere; }
-.accounts-command {
-  display: block;
-  margin-top: 6px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--inset);
-  color: var(--text);
-  font: 12.5px/1.5 var(--mono);
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-  user-select: all;
-}
+.accounts-login { margin-top: 12px; }
+.source-advanced summary { cursor: pointer; color: var(--text-2); font-size: 14px; }
+.source-advanced[open] summary { margin-bottom: 10px; }
 
 .accounts-view .source-fields { display: grid; gap: 14px; margin-top: 14px; }
 .accounts-view .field > span { font-size: 13.5px; }

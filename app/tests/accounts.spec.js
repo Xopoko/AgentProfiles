@@ -80,6 +80,7 @@ test('auto reset left on for a locked account stays visible and can only be turn
 test('a folder is saved once, on leaving the field, and only as a full path', async ({ page }) => {
   await openAccounts(page);
   await page.getByTestId('source-row-openai-second').click();
+  await details(page).getByText('Дополнительно', { exact: true }).click();
   const folder = details(page).getByRole('textbox', { name: 'Папка CODEX_HOME' });
   const stored = fixture.scheme.sources[0].home;
   await folder.fill('');
@@ -104,7 +105,7 @@ test('a card listed on an account opens that very card', async ({ page }) => {
   await expect(page.getByTestId('inspector').getByRole('combobox', { name: 'Аккаунт' })).toHaveValue('openai-main');
 });
 
-test('an account the core could not read shows the card wording, a login command and a card to add', async ({ page }) => {
+test('a missing profile can sign in again by id without adding a duplicate', async ({ page }) => {
   const data = structuredClone(fixture);
   const work = { id: 'work', kind: 'subscription', vendor: 'openai', name: 'Work', home: 'C:\\Users\\me\\.codex-work' };
   data.scheme.sources.push(work, { id: 'hand', vendor: 'openai', name: 'Вручную', home: 'C:\\Users\\me\\.codex-hand' });
@@ -115,9 +116,14 @@ test('an account the core could not read shows the card wording, a login command
   await expect(page.getByRole('table', { name: 'Другие' }).getByTestId('source-row-hand')).toBeVisible();
 
   await row.click();
-  const login = page.getByTestId('source-login');
-  await expect(login).toContainText('mkdir "C:\\Users\\me\\.codex-work"');
-  await expect(login).toContainText('$env:CODEX_HOME="C:\\Users\\me\\.codex-work"');
+  await page.evaluate(() => {
+    window.api.accounts = { login: async (...args) => { window.loginArgs = args; return { ok: true }; } };
+  });
+  await details(page).getByRole('button', { name: 'Войти через ChatGPT' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Войти через ChatGPT' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect(await page.evaluate(() => window.loginArgs)).toEqual(['openai', 'work']);
+  expect(await saveCount(page)).toBe(0);
   await details(page).getByRole('button', { name: /^Карточка Sol 6\.2/ }).click();
   await expect.poll(() => lastSaved(page).then((scheme) => scheme?.subagents.levels.flatMap((level) => level.executors)
     .filter((executor) => executor.source === 'work').map((executor) => executor.model))).toEqual(['gpt-6.2-sol']);
@@ -154,14 +160,17 @@ test('a failed update check says so and keeps the reason in the tooltip', async 
   await expect(page.getByTestId('agent-update-codex')).toHaveCount(0);
 });
 
-test('the add dialog starts in the folder field, refuses a relative path and gives focus back', async ({ page }) => {
+test('the provider picker keeps manual import separate, validates its path and restores focus', async ({ page }) => {
   await openAccounts(page);
   const add = page.getByRole('button', { name: 'Добавить аккаунт' });
   await add.click();
   const dialog = page.getByRole('dialog', { name: 'Добавить аккаунт' });
+  await expect(dialog.getByRole('textbox')).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: /OpenAI/ })).toBeFocused();
+  await dialog.getByText('Дополнительно').click();
+  await dialog.getByRole('button', { name: 'Импорт профиля Codex' }).click();
   const folder = dialog.getByRole('textbox', { name: 'Папка CODEX_HOME' });
   await expect(folder).toBeFocused();
-  await expect(dialog.getByRole('radio', { name: /Ключ API/ })).toHaveAccessibleName(/Карточки на ключе пока не запускаются/);
   await folder.fill('.codex-work');
   await dialog.getByRole('button', { name: 'Добавить' }).click();
   await expect(folder).toHaveAccessibleDescription('Нужен полный путь к папке');
@@ -182,4 +191,71 @@ test('an account no card uses is deleted from its page', async ({ page }) => {
     .toEqual(fixture.scheme.sources.map((source) => source.id).filter((id) => id !== 'openrouter'));
   await expect(page.getByTestId('source-row-openrouter')).toHaveCount(0);
   await expect(page.getByTestId('toast')).toContainText('Аккаунт «OpenRouter» удалён');
+});
+
+test('a retry, a duplicate login and a late success after Escape never add an account', async ({ page }) => {
+  await openAccounts(page);
+  await page.evaluate(() => {
+    const replies = [{ error: 'Попробуйте снова' }, { duplicateId: 'openai-main' }];
+    window.api.accounts = {
+      login: () => replies.shift() || new Promise((resolve) => { window.finishLogin = resolve; }),
+      cancel: async () => { window.cancelled = true; },
+    };
+  });
+  await page.getByRole('button', { name: 'Добавить аккаунт' }).click();
+  const modal = page.getByRole('dialog');
+  await modal.getByRole('button', { name: /OpenAI/ }).click();
+  await expect(modal.getByRole('alert')).toHaveText('Попробуйте снова');
+  await modal.getByText('Повторить вход').click();
+  await expect(modal.getByRole('button', { name: /Открыть аккаунт «Main»/ })).toBeVisible();
+  await modal.getByText('Повторить вход').click();
+  await expect(modal.getByRole('status')).toHaveText('Завершите вход в браузере');
+  await page.keyboard.press('Escape');
+  await expect(modal).toHaveCount(0);
+  expect(await page.evaluate(() => {
+    window.finishLogin({ ok: true, home: '/late' });
+    return window.cancelled;
+  })).toBe(true);
+  await expect(page.getByTestId('source-detail')).not.toContainText('ChatGPT');
+  expect(await saveCount(page)).toBe(0);
+});
+
+test('shared service login selects its existing account or adds one if absent', async ({ page }) => {
+  const data = structuredClone(fixture);
+  data.scheme.sources = data.scheme.sources.filter((s) => s.vendor !== 'google');
+  await openAccounts(page, data);
+  await page.evaluate(() => {
+    window.logins = [];
+    window.api.accounts = { login: async (provider) => { window.logins.push(provider); return { ok: true }; } };
+  });
+  for (const [provider, service, selected] of [['Anthropic', 'Claude', 'Claude'], ['Google', 'Google', 'Google']]) {
+    await page.getByRole('button', { name: 'Добавить аккаунт' }).click();
+    const modal = page.getByRole('dialog');
+    await modal.getByRole('button', { name: new RegExp(provider) }).click();
+    await expect(modal).toContainText('один общий вход');
+    await modal.getByRole('button', { name: 'Войти через ' + service }).click();
+    await expect(page.getByTestId('source-detail')).toContainText(selected);
+  }
+  expect(await page.evaluate(() => window.logins)).toEqual(['anthropic', 'google']);
+  await expect.poll(() => lastSaved(page).then((s) => s?.sources)).toEqual([
+    ...data.scheme.sources, { id: 'google', name: 'Google', kind: 'subscription', vendor: 'google' },
+  ]);
+});
+
+test('switching manual methods keeps only the selected server or key variable', async ({ page }) => {
+  await openAccounts(page);
+  await page.getByRole('button', { name: 'Добавить аккаунт' }).click();
+  const modal = page.getByRole('dialog');
+  await modal.getByText('Дополнительно').click();
+  await modal.getByText('Ключ API').click();
+  await expect(modal).toContainText('Запуск карточек по ключу пока недоступен');
+  await modal.getByLabel('Переменная окружения с ключом').fill('not a variable');
+  await modal.getByText('Добавить', { exact: true }).click();
+  await expect(modal.getByRole('alert')).toContainText('Только латинские буквы');
+  await modal.getByRole('button', { name: 'Назад' }).click();
+  await modal.getByText('Локальный сервер').click();
+  await modal.getByText('Добавить', { exact: true }).click();
+  await expect.poll(() => lastSaved(page).then((s) => s?.sources.at(-1))).toEqual({
+    id: 'ollama', kind: 'local', vendor: 'ollama', name: 'Ollama', url: 'http://127.0.0.1:11434',
+  });
 });

@@ -45,11 +45,11 @@ Codex still reads project `AGENTS.md` files from the task's working directory an
 
 Account probing and reset redemption use the mod APIs in Claude Code 2.1.336.
 
-Set `CODEX_SUBAGENTS_ACCOUNTS` to an ordered list of signed-in Codex homes, formatted as `Main=C:\path\to\main;Second=C:\path\to\second`. Each Codex run receives the selected directory as `CODEX_HOME`. When unset on Windows, the plugin uses `Main` and `Second` if both `account-2` and `second` exist under `%LOCALAPPDATA%\ProfileStore\codex-homes`. Otherwise it uses one unnamed account and inherits the current Codex home.
+Set `CODEX_SUBAGENTS_ACCOUNTS` to an ordered list of signed-in Codex homes, formatted as `Main=C:\path\to\main;Second=C:\path\to\second`. Each Codex run receives the selected directory as `CODEX_HOME`. When unset, the plugin inherits the current Codex home.
 
 New tasks start on the first available account. Before a run the plugin reads the account's usage through app-server and skips an account whose usage window is full: Codex would otherwise keep going on paid credits without a usage-limit error. A running agent's account is checked every five minutes as well. When its usage is spent and every account is out, a reset credit keeps the run going; otherwise the run stops and continues on the next account. When Codex reports an exhausted usage limit, the plugin reads that account's reset time through app-server and records it in `~/.claude/codex-subagents/accounts.json`. When the time is unavailable it waits 30 minutes. Ordinary transient rate errors stay on their original account. A fresh task retries the same prompt on the next available account. A follow-up normally resumes on its original account. If it has to move, the plugin starts a new thread with the original task, previous answer and new message, and uses that thread and account for later messages. The same applies to workflow schema corrections and nudges.
 
-When all configured accounts are exhausted, the plugin checks earned reset credits on the accounts in `CODEX_SUBAGENTS_RESET_ACCOUNTS`, a comma-separated list that defaults to `Second`. An empty list turns off automatic redemptions. `Main` always requires a manual reset, even if it is in the list. An eligible account must have an available credit and no reset attempt in the last ten minutes. The plugin records the attempt and outcome in the state file and the triggering agent's report. If no account becomes available, the mod tries the configured fallback harnesses.
+When all configured accounts are exhausted, the plugin checks earned reset credits on the accounts in `CODEX_SUBAGENTS_RESET_ACCOUNTS`, a comma-separated list that is empty by default. An empty list turns off automatic redemptions. `Main` always requires a manual reset, even if it is in the list. An eligible account must have an available credit and no reset attempt in the last ten minutes. The plugin records the attempt and outcome in the state file and the triggering agent's report. If no account becomes available, the mod tries the configured fallback harnesses.
 
 ## Fallback harnesses
 
@@ -239,7 +239,7 @@ When a valid `scheme.json` is present, it takes precedence over the routing vari
 | `CODEX_SUBAGENTS` | Set to `off` to disable routing and use Claude subagents again (overrides `subagents.enabled`). |
 | `CODEX_SUBAGENTS_CLEAN` | Set to `0` to disable Codex clean-mode overrides. On by default. |
 | `CODEX_SUBAGENTS_ACCOUNTS` | Ordered `Name=path;Name=path` list of signed-in Codex homes. |
-| `CODEX_SUBAGENTS_RESET_ACCOUNTS` | Comma-separated account names eligible for automatic earned resets. Defaults to `Second`. |
+| `CODEX_SUBAGENTS_RESET_ACCOUNTS` | Comma-separated account names eligible for automatic earned resets. Disabled by default. |
 | `CODEX_SUBAGENTS_MODEL` | Default Codex model for agents without a `[model: <slug>]` tag. Unset or `config`: use Codex's configuration without passing `-m`. |
 | `CODEX_SUBAGENTS_EFFORT` | Default effort for agents without their own level. Unset or `config`: use Codex's configuration without an effort override. |
 | `CODEX_SUBAGENTS_SANDBOX` | Unset or `workspace-write`: sandbox writing agents. `full-access`, `bypass`, `danger-full-access`: full access for writing agents. `read-only`: all agents read-only. Other values: warn once and fall back to `workspace-write`. |

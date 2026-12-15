@@ -722,7 +722,16 @@ check('a Codex mark that an early reset lifted is dropped on the check ten minut
   expect(JSON.parse(f.files.get(statePath)!).sources['openai-main']).toEqual({ lastResetAttempt: attempt })
 })
 
-check('a new agent retries the same task on Second after default ProfileStore Main hits its limit', async ($, f) => {
+check('discovered ProfileStore homes do not override the current login', async (_, f) => {
+  const local = f.root + '/Local'
+  for (const name of ['account-2', 'second']) f.put(local + '/ProfileStore/codex-homes/' + name + '/config.toml', '')
+  await f.start({ LOCALAPPDATA: local })
+  await f.spawn()
+  await f.step()
+  expect(f.calls.map(call => call.env?.CODEX_HOME)).toEqual([undefined])
+})
+
+check('a new agent retries the same task on Second after the configured Main hits its limit', async ($, f) => {
   const local = f.root + '/Local'
   const main = local + '/ProfileStore/codex-homes/account-2'
   const second = local + '/ProfileStore/codex-homes/second'
@@ -732,10 +741,12 @@ check('a new agent retries the same task on Second after default ProfileStore Ma
   const reported = usage(resetsAt, 0)
   f.rpcHandler = reported.handler
   f.codexFailure = request => reported.fail(request, request.env?.CODEX_HOME === main ? usageFailure : undefined)
-  await f.start({ LOCALAPPDATA: local, CODEX_SUBAGENTS_SANDBOX: 'full-access', CODEX_SUBAGENTS_DEBUG: '1' })
+  await f.start({ LOCALAPPDATA: local, CODEX_SUBAGENTS_ACCOUNTS: 'Main=' + main + ';Second=' + second,
+    CODEX_SUBAGENTS_SANDBOX: 'full-access', CODEX_SUBAGENTS_DEBUG: '1' })
   await f.spawn({ prompt: 'first task' })
   const result = await f.step()
   expect(f.calls.map(call => call.env?.CODEX_HOME)).toEqual([main, second])
+  expect(f.calls[1]!.env?.CODEX_API_KEY).toBe('')
   expect(f.calls[0]!.input).toBe(f.calls[1]!.input)
   expect(f.input(result.chunks).message).toContain('done')
   expect(f.report()).toContain('- Account: Second')
@@ -868,12 +879,12 @@ check('a failed Second reset stays recorded and cannot be repeated during its co
   const until = Date.now() + 3_600_000
   f.put(statePath, JSON.stringify({ sources: { 'openai-main': { exhaustedUntil: until }, 'openai-second': { exhaustedUntil: until } } }))
   f.rpcHandler = (_, method) => method === consumeReset ? { outcome: 'nothingToReset' } : limits(until / 1000, 1)
-  await f.start({ ...vars, CODEX_SUBAGENTS_FALLBACK: '' })
+  await f.start({ ...vars, CODEX_SUBAGENTS_RESET_ACCOUNTS: 'Second', CODEX_SUBAGENTS_FALLBACK: '' })
   await f.spawn()
   expect(f.input((await f.step()).chunks).message).toContain('no reset available')
   expect(f.report()).toContain('- Usage resets: Second (nothingToReset)')
   expect(JSON.parse(f.files.get(statePath)!).sources['openai-second'].lastResetAttempt.outcome).toBe('nothingToReset')
-  await f.start({ ...vars, CODEX_SUBAGENTS_FALLBACK: '' })
+  await f.start({ ...vars, CODEX_SUBAGENTS_RESET_ACCOUNTS: 'Second', CODEX_SUBAGENTS_FALLBACK: '' })
   await f.spawn({}, 'cooldown')
   expect(f.input((await f.step(0, 'cooldown')).chunks).message).toContain('no reset available')
   expect(f.calls).toEqual([])

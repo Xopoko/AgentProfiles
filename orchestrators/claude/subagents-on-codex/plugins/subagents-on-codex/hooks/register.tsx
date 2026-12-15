@@ -1897,19 +1897,15 @@ async function configureEnvAccounts($: EngineInterface) {
     } else {
       accounts = named
     }
-  } else if (localAppData) {
-    const root = localAppData + '/ProfileStore/codex-homes'
-    const homes = [{ name: 'Main', home: root + '/account-2' }, { name: 'Second', home: root + '/second' }]
-    const exists = await Promise.all(homes.map(async account =>
-      (await $.fs.stat(account.home).catch(() => undefined))?.kind === 'dir'))
-    if (exists.every(Boolean)) accounts = homes
   }
-  const resetAccounts = new Set(((await $.env.get('CODEX_SUBAGENTS_RESET_ACCOUNTS')) ?? 'Second')
+  const resetAccounts = new Set(((await $.env.get('CODEX_SUBAGENTS_RESET_ACCOUNTS')) ?? '')
     .split(',').map(name => name.trim()).filter(Boolean))
   return { accounts, resetAccounts, accountConfigError }
 }
 
-const sourceEnv = (source: SchemeSource) => source.home ? { ...HIDDEN_ENV, CODEX_HOME: source.home } : HIDDEN_ENV
+const sourceEnv = (source: SchemeSource) => source.home
+  ? { ...HIDDEN_ENV, CODEX_HOME: source.home, CODEX_API_KEY: '', OPENAI_API_KEY: '', CODEX_ACCESS_TOKEN: '' }
+  : HIDDEN_ENV
 
 const AGENTS_COPY_MARK = '<!-- Copied from the default Codex home by subagents-on-codex; changes here are replaced. -->'
 

@@ -106,6 +106,27 @@ function cleanProbeEnv(ctx) {
   return { ...ctx.env, ...HIDDEN_ENV };
 }
 
+async function isExecutable(file) {
+  return (await isFile(file)) && access(file, constants.X_OK).then(() => true, () => false);
+}
+
+/** Install locations to try when PATH has no match, in order of preference. */
+function unixFallbacks(ctx, spec) {
+  const candidates = [path.join(ctx.home, '.local', 'bin', spec.cli)];
+  // Custom (test) contexts must not see this machine's binaries unless they supply their own root.
+  const root = ctx.systemRoot ?? (ctx.isCustom ? null : '/');
+  if (ctx.platform === 'darwin' && root) {
+    candidates.push(
+      path.join(root, 'opt', 'homebrew', 'bin', spec.cli),
+      path.join(root, 'usr', 'local', 'bin', spec.cli),
+    );
+    if (spec.id === 'codex') {
+      candidates.push(path.join(root, 'Applications', 'Codex.app', 'Contents', 'Resources', 'codex'));
+    }
+  }
+  return candidates;
+}
+
 /**
  * Resolve an agent CLI binary path on the current platform.
  * @param {ReturnType<typeof createContext>} ctx
@@ -192,10 +213,11 @@ export async function resolveAgentBinary(ctx, agentId) {
     if (cmd) return cmd;
   }
 
-  // Desktop MCP clients may start without the user's interactive shell PATH.
-  if (!found.length && !isWin && (agentId === 'claude-code' || agentId === 'antigravity')) {
-    const native = path.join(ctx.home, '.local', 'bin', spec.cli);
-    if (await isFile(native) && await access(native, constants.X_OK).then(() => true, () => false)) return native;
+  // Desktop apps may start without the user's interactive shell PATH.
+  if (!found.length && !isWin) {
+    for (const candidate of unixFallbacks(ctx, spec)) {
+      if (await isExecutable(candidate)) return candidate;
+    }
   }
   return found[0] ?? null;
 }

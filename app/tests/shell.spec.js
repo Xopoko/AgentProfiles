@@ -213,6 +213,8 @@ test('a new account brings its models without waiting for the next catalog read'
   await page.getByRole('tab', { name: 'Аккаунты' }).click();
   await page.getByRole('button', { name: 'Добавить аккаунт' }).click();
   const dialog = page.getByRole('dialog', { name: 'Добавить аккаунт' });
+  await dialog.getByText('Дополнительно').click();
+  await dialog.getByRole('button', { name: 'Импорт профиля Codex' }).click();
   await dialog.getByRole('textbox', { name: 'Папка CODEX_HOME' }).fill('C:\\Users\\user\\.codex-work');
   await dialog.getByRole('textbox', { name: 'Название' }).fill('Work');
   await dialog.getByRole('button', { name: 'Добавить' }).click();

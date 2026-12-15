@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Plus, Search } from 'lucide-react';
 import { AccountDetails, AccountDetailsEmpty, AccountTables, accountGroups, accountRows, matchesAccount } from './SourcesView.jsx';
 import { ProgramsSection, ServicesSection, StatusLine } from './AccountsSections.jsx';
@@ -9,14 +9,23 @@ export function AccountsView({
   sourceId, onNavigate, onEdit, onMutate, onAddSource, agentUpdates, updatingAgents, onUpdateAgent,
 }) {
   const [query, setQuery] = useState('');
+  const list = useRef(null);
   const rows = accountRows(scheme, catalog, status, nowMs);
   const selected = rows.find((row) => row.source.id === sourceId) || accountGroups(rows)[0]?.entries[0];
   const needle = query.trim().toLocaleLowerCase('ru');
   const filtered = rows.filter((row) => matchesAccount(row, needle));
+  useEffect(() => {
+    if (!sourceId) return;
+    if (!filtered.some((row) => row.source.id === sourceId)) setQuery('');
+    const frame = requestAnimationFrame(() => {
+      list.current?.querySelector('.accounts-source-row[data-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [sourceId]);
 
   return (
     <div className="ap-page accounts-view" data-testid="sources-view">
-      <div className="ap-main accounts-main">
+      <div ref={list} className="ap-main accounts-main">
         <header className="accounts-page-title">
           <div className="accounts-heading">
             <h1>Аккаунты</h1>
@@ -33,7 +42,7 @@ export function AccountsView({
                 onChange={(event) => setQuery(event.target.value)}
               />
             </label>
-            <button type="button" className="ap-button" aria-label="Добавить аккаунт" onClick={onAddSource}>
+            <button type="button" className="ap-button" aria-label="Добавить аккаунт" disabled={!onAddSource} onClick={() => onAddSource()}>
               <Plus size={17} aria-hidden="true" /> Аккаунт
             </button>
           </div>
@@ -44,7 +53,7 @@ export function AccountsView({
         <ProgramsSection {...{ scheme, catalog, agentUpdates, updatingAgents, onUpdateAgent, onMutate, onEdit }} />
       </div>
       {selected
-        ? <AccountDetails key={selected.source.id} row={selected} rows={rows} now={nowMs} {...{ scheme, catalog, onMutate, onNavigate, onEdit }} />
+        ? <AccountDetails key={selected.source.id} row={selected} rows={rows} now={nowMs} onLogin={onAddSource} {...{ scheme, catalog, onMutate, onNavigate, onEdit }} />
         : <AccountDetailsEmpty />}
     </div>
   );

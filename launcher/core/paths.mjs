@@ -34,6 +34,18 @@ export const HIDDEN_ENV = Object.freeze(
   ),
 );
 
+// An inherited key can override a selected ChatGPT login in codex exec.
+export function codexProfileEnv(ctx, home) {
+  const env = { ...ctx.env, ...HIDDEN_ENV };
+  if (home) {
+    for (const key of Object.keys(env)) {
+      if (/^(?:CODEX_HOME|OPENAI_API_KEY|CODEX_API_KEY|CODEX_ACCESS_TOKEN)$/i.test(key)) delete env[key];
+    }
+    env.CODEX_HOME = home;
+  }
+  return env;
+}
+
 /**
  * Default command runner using child_process.execFile (with shell for .cmd/.bat on Windows).
  * @param {string} cmd

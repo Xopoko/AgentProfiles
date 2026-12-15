@@ -293,24 +293,20 @@ export async function seedScheme(envOpts) {
       if (name && home) accounts.push({ name, home });
     }
   } else {
-    const mainHome = path.join(ctx.profileStoreHomesDir, 'account-2');
-    const secondHome = path.join(ctx.profileStoreHomesDir, 'second');
-    if ((await isDir(mainHome)) && (await isDir(secondHome))) {
-      accounts = [
-        { name: 'Main', home: mainHome },
-        { name: 'Second', home: secondHome },
-      ];
-    } else {
-      accounts = [{ name: 'Codex', home: ctx.codexHome }];
-    }
+    // A current home that is a ProfileStore home keeps its name, so Main stays protected.
+    const currentKey = normPathKey(ctx.codexHome, ctx.platform);
+    const known = discoveredHomes.find((h) => normPathKey(h.home, ctx.platform) === currentKey);
+    accounts = [{ name: known?.name ?? 'Codex', home: ctx.codexHome }];
   }
 
   const resetNames = new Set(
-    (resetsRaw ?? 'Second')
+    (resetsRaw ?? '')
       .split(',')
       .map((s) => s.trim().toLowerCase())
       .filter(Boolean),
   );
+  // Never allow Main to have resets: true
+  const allowsResets = (name) => name.toLowerCase() !== 'main' && resetNames.has(name.toLowerCase());
 
   // Build sources list
   const sources = [];
@@ -343,10 +339,7 @@ export async function seedScheme(envOpts) {
       name: acc.name,
       home: acc.home,
     };
-    // Never allow Main to have resets: true
-    if (acc.name.toLowerCase() !== 'main' && resetNames.has(acc.name.toLowerCase())) {
-      source.resets = true;
-    }
+    if (allowsResets(acc.name)) source.resets = true;
     sources.push(source);
     seenHomeKeys.add(homeKey);
     accountSources.push({ sourceId: id, name: acc.name, home: acc.home });
@@ -363,6 +356,7 @@ export async function seedScheme(envOpts) {
       vendor: 'openai',
       name: homeEntry.name,
       home: homeEntry.home,
+      ...(allowsResets(homeEntry.name) ? { resets: true } : {}),
       off: true,
     });
     seenHomeKeys.add(key);
