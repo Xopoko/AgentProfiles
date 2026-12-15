@@ -901,7 +901,7 @@ function describeRouteSkips(skipped) {
   }).join(' ');
 }
 
-export function availableSelectionModels(scheme, task, state) {
+function selectionProfiles(scheme, task, state, accepts = () => true) {
   if (scheme.subagents?.enabled === false || orchestrationDisabled(scheme)) return [];
   const selection = scheme.rules?.selection;
   const { eligible } = collectRouteCandidates(scheme, task, state);
@@ -909,9 +909,37 @@ export function availableSelectionModels(scheme, task, state) {
   return rules
     .filter((rule) => eligible.some((candidate) => {
       const matched = candidate.offered.matchDefault(rule.model);
-      return matched && !candidateBlock(candidate, matched.model, state);
+      return matched && accepts(candidate, matched.model);
     }))
     .map((rule) => selectionProfile(rule, selection.useNotes !== false));
+}
+
+export function availableSelectionModels(scheme, task, state) {
+  return selectionProfiles(scheme, task, state, (candidate, model) => !candidateBlock(candidate, model, state));
+}
+
+/**
+ * Profiles assigned by the scheme alone, for tool descriptions that clients cache.
+ * Limits, servers, catalogs and installed CLIs are checked when a task starts.
+ */
+export function assignedSelectionModels(scheme, task) {
+  // For discovery, build provider aliases from assigned local cards. Never use
+  // these in the live route, which checks the real provider catalog.
+  const sources = new Map((scheme.sources ?? []).map(source => [source.id, source]));
+  const copilotProviders = Object.create(null);
+  for (const level of scheme.subagents?.levels ?? []) {
+    for (const card of level.executors ?? []) {
+      const source = sources.get(card.source);
+      if (card.off || card.agent !== 'copilot' || !isLocalSource(source) || !card.model) continue;
+      const provider = source.vendor || source.id;
+      const prefix = provider.toLowerCase() + '/';
+      const id = card.model.trim();
+      (copilotProviders[provider] ??= []).push({
+        id: id.toLowerCase().startsWith(prefix) ? id.slice(prefix.length) : id,
+      });
+    }
+  }
+  return selectionProfiles(scheme, task, { gatewayUp: true, copilotProviders });
 }
 
 function collectRouteCandidates(scheme, task, envState) {
@@ -1346,9 +1374,7 @@ export async function planningState(scheme, ctx, opts) {
   const hasSelection = Boolean(scheme.rules?.selection);
   const usesReserves = scheme.sources?.some((source) => source.reservePercent > 0);
   const readSnapshot = () => readReserveSnapshot(ctx, scheme);
-  // Listing tools must not launch subscription probes. The actual launch checks
-  // the live reserve even if a client cached a previously available model.
-  const needsRefresh = usesReserves && !opts.discovery && !opts.skipPreRunProbe && !opts.customRunner;
+  const needsRefresh = usesReserves && !opts.skipPreRunProbe && !opts.customRunner;
   let reserveSnapshot = opts.reserveSnapshot;
   if (reserveSnapshot == null && (usesReserves || hasSelection)) {
     reserveSnapshot = needsRefresh
@@ -1526,10 +1552,11 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
   const guide = typeof rules.guide === 'string' ? rules.guide.trim() : '';
   const selection = rules.selection;
   const routing = selection?.mode === 'lead'
-    ? 'Choose directly from the launch tool’s ordered profiles by task fit. Pass model, allow_model_fallback=true, matched_tags and a brief selection_reason. Ties favor earlier profiles. No match: omit model. Respect explicit user choices.'
-    : 'Launch directly. Omit model unless explicitly requested. Routing is automatic.';
+    ? 'Choose by task fit from ordered profiles. Pass model, matched_tags and a short selection_reason. Set allow_model_fallback=true for suggestions. Ties favor earlier profiles. Omit model if none fit. Availability checked at launch.'
+    : 'Launch directly. Omit model unless explicitly requested.';
   const accessAdvice = 'For external reads pass exact read_dirs to agent_read. Set apple_build on each trusted Xcode test/build turn. Request test results, let the worker choose commands. On blocked, address the reported cause before resuming the same id. Never count partial work as verified.';
-  const effortAdvice = 'Choose effort afresh for each task and follow-up. Honor explicit requests. Use the lowest reliable level for the reasoning and risk involved. Raise it for unresolved uncertainty or failed attempts. Batch only similar effort.';
+  const effortAdvice = 'Choose effort afresh for each task and follow-up. Honor explicit requests. Use the lowest reliable level for the reasoning and risk involved. Raise it for unresolved uncertainty or failed attempts.';
+  const batchAdvice = 'Batch independent tasks in jobs with shared cwd. Use agent_read for readers, agent_start for edits or mixed jobs (read_only=true for readers). Use wait_sec=300 instead of polling. Jobs allow fallback by default. Pin explicit requests with allow_model_fallback=false.';
   const rawModelRules = Array.isArray(rules.models) ? rules.models : [];
 
   const offeredModelRules = rawModelRules.filter(
@@ -1545,7 +1572,8 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
   if (scheme.subagents?.economy === true) {
     return {
       instructions: [
-        'Delegate heavy reading to agent_read, edits to agent_start. Send paths, goal & checks once. Batch independent parts. Reuse id for related tasks. Prefer wait_sec or one agent_wait over polling.',
+        'Delegate heavy reading to agent_read, edits to agent_start. Send paths, goal & checks once. Use parts only for one shared task at the same effort. Reuse id for related tasks.',
+        batchAdvice,
         'Handle trivial work directly. Verify key changes and blockers with targeted checks. Skip repeated reads and log dumps.',
         accessAdvice, effortAdvice, !selection && modelLines.length ? modelLines.join('\n') : routing, guide,
       ].filter(Boolean).join('\n'),
@@ -1571,9 +1599,9 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
     firstLine,
     '',
     '## Tools',
-    accessAdvice, effortAdvice,
-    '- `agent_read`: use for all read-only tasks. Pass cwd and task, then wait with `agent_wait`. This is the only launch tool to use in a read-only sandbox.',
-    '- `agent_start`: launch a write-capable subagent in the background (returns `{ id, executor, agent, source, model, effort, level }` immediately). Start several independent subagents in parallel before waiting.',
+    batchAdvice, accessAdvice, effortAdvice,
+    '- `agent_read`: use for all read-only tasks. Pass cwd, task and wait_sec. This is the only launch tool to use in a read-only sandbox.',
+    '- `agent_start`: launch a write-capable subagent. For a single task without wait_sec it returns `{ id, executor, agent, source, model, effort, level }` immediately.',
     '- `agent_models`: optional manual refresh after settings change or when the launch tool requests it. Skip for normal delegation.',
     '- `agent_wait`: wait for finished subagents (`mode: "all"` or `"any"`, optional `ids`, `timeout_sec`). Returns final answers for completed agents and progress notes for still-running ones.',
     '- `agent_message`: send a follow-up message on an agent\'s existing thread/session (queued automatically if the agent is still running).',
@@ -1597,7 +1625,8 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
   const instructions = sections.join('\n\n');
 
   const startParts = [
-    'Start a delegated subagent in the background along the orchestration scheme levels. Returns `{ id, executor, agent, source, model, effort, level }` immediately so you can launch multiple independent subagents in parallel and then call `agent_wait`. For read-only tasks use `agent_read` instead.',
+    'Start a delegated subagent along the orchestration scheme levels. Returns `{ id, executor, agent, source, model, effort, level }` immediately, or the result with wait_sec. For read-only tasks use `agent_read` instead.',
+    batchAdvice,
   ];
   if (selectionAdvice) {
     startParts.push(selectionAdvice);

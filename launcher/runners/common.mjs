@@ -152,7 +152,7 @@ export function sandboxLabel(readOnly, sandbox) {
 export function wrapPrompt({ role = 'general-purpose', readOnly = false, economy = false, task }) {
   if (economy) {
     return [
-      `Delegated ${role}. Work autonomously. Report the result, relevant paths, checks and blockers in <=60 words unless the task needs more. Skip recaps, logs and reading lists. Follow requested format.`,
+      `Delegated ${role}. Work autonomously. Unless explicitly asked for more, return <=60 words: result, decisive evidence, checks and blockers. Cite only essential file:line references. Skip recaps, logs and reading lists. Follow requested format.`,
       BLOCKED_INSTRUCTION,
       readOnly && READ_ONLY_INSTRUCTION,
       'TASK:', task,

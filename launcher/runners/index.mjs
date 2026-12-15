@@ -5,11 +5,10 @@ import { localRoute, reserveLocalAgent, startsCyberfrost, ensureCyberfrost } fro
 import { createContext } from '../core/paths.mjs';
 import {
   ORCHESTRATION_DISABLED_MESSAGE,
-  availableSelectionModels,
+  assignedSelectionModels,
   buildOrchestratorGuidance,
   loadRoutingModelData,
   orchestrationDisabled,
-  planningState,
   readRoutingTags,
   readSelectionCatalog,
   resolveModelAlias,
@@ -278,15 +277,14 @@ export class AgentManager {
     if (orchestrationDisabled(scheme)) {
       return { scheme, modelData: {}, ...buildOrchestratorGuidance(scheme) };
     }
-    // Both tool descriptions use the same snapshot, with separate access filters.
+    // Clients cache tool descriptions, so these lists depend only on the scheme.
     if (includeChoices && scheme.rules?.selection?.mode === 'lead' && scheme.subagents?.enabled !== false) {
-      const state = await planningState(scheme, this.ctx, { ...this.opts, discovery: true });
       return {
         scheme,
-        ...buildOrchestratorGuidance(scheme, state),
+        ...buildOrchestratorGuidance(scheme),
         choices: {
-          agent_read: availableSelectionModels(scheme, { readOnly: true }, state),
-          agent_start: availableSelectionModels(scheme, { readOnly: false }, state),
+          agent_read: assignedSelectionModels(scheme, { readOnly: true }),
+          agent_start: assignedSelectionModels(scheme, { readOnly: false }),
         },
       };
     }

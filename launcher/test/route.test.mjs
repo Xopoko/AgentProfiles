@@ -14,6 +14,7 @@ import {
   routeTask,
 } from '../core/index.mjs';
 import { ORCHESTRATION_DISABLED_MESSAGE, isModelOfferedByEnabledExecutors } from '../core/route.mjs';
+import { AgentManager } from '../runners/index.mjs';
 
 function makeScheme() {
   return {
@@ -408,6 +409,56 @@ function taggedScheme(mode = 'lead') {
 }
 
 describe('model preferences and source order', () => {
+  it('lists assigned profiles in tool descriptions without limits, network, catalogs or CLIs', async () => {
+    const now = 1_000_000;
+    const scheme = taggedScheme();
+    const { selection } = scheme.rules;
+    scheme.subagents.levels[2].executors[0].model = 'strata/qwen4';
+    scheme.sources[0].reservePercent = 20;
+    selection.models.push({ model: 'local', tags: ['шлюз'] }, { model: 'unassigned', tags: ['нет'] });
+    const unexpected = () => assert.fail('tool descriptions must not probe anything');
+    const exhausted = Object.fromEntries(scheme.sources.map(({ id }) => [id, { exhaustedUntil: now + 60_000 }]));
+    const list = (extra) => new AgentManager({
+      scheme, now: () => now, env: {}, userEnv: {}, fetch: unexpected, resolveAgentBinary: unexpected, ...extra,
+    }).loadGuidance({ includeChoices: true });
+    const names = ({ choices }) => Object.values(choices).map((models) => models.map(({ model }) => model));
+
+    const baseline = await list({ ...makeModelData(), resolveAgentBinary: unexpected, usage: {} });
+    assert.deepEqual(names(baseline), [
+      ['gpt-6.2-sol', 'gemini-4-neon-high', 'qwen4', 'local'],
+      ['gpt-6.2-sol', 'claude-sonnet-5-5', 'gemini-4-neon-high', 'qwen4'],
+    ]);
+    assert.deepEqual(baseline.choices.agent_read[0], selection.models[0]);
+    const offline = {
+      usage: { sources: exhausted }, gatewayUp: false, copilotProviders: {}, codexModelsByHome: {},
+      unavailableSources: ['strata'], missingAgents: ['codex', 'antigravity', 'copilot', 'claude-code'],
+    };
+    for (const extra of [{}, offline]) assert.deepEqual(await list(extra), baseline);
+
+    // The live catalog still reports what can run now.
+    const live = await readSelectionCatalog({ readOnly: true }, { ...offline, scheme, now: () => now, reserveSnapshot: {} });
+    assert.deepEqual(live.models, []);
+
+    selection.useNotes = false;
+    scheme.sources.find(({ id }) => id === 'google').off = true;
+    scheme.subagents.levels[2].executors[0].off = true;
+    scheme.subagents.sandbox = 'read-only';
+    const changed = await list({});
+    assert.deepEqual(names(changed), [['gpt-6.2-sol', 'local'], ['gpt-6.2-sol', 'local']]);
+    assert.deepEqual(changed.choices.agent_read[0], { model: 'gpt-6.2-sol', tags: ['код', 'отладка'] });
+  });
+
+  it('advises one jobs call for different tasks in both instruction styles', () => {
+    for (const economy of [true, false]) {
+      const scheme = taggedScheme();
+      scheme.subagents.economy = economy;
+      const { instructions } = buildOrchestratorGuidance(scheme);
+      assert.match(instructions, /jobs.*shared cwd/);
+      assert.match(instructions, /wait_sec=300/);
+      assert.match(instructions, /allow_model_fallback=false/);
+    }
+  });
+
   it('uses the profile for a provider-qualified recommendation and alternate', () => {
     const scheme = taggedScheme();
     const now = 1_000_000;

@@ -267,6 +267,7 @@
 - `agent_models` {read_only?} обновляет список по запросу, например после смены схемы. При обычном запуске этот шаг можно пропустить. Для `agent_read` укажите `read_only: true`.
 - `agent_read` {task, effort, cwd?, model?, id?, read_dirs?} — работа только на чтение. Можно передать ID читателя и уточнить список доступных каталогов.
 - `agent_start` {task, effort, apple_build?, name?, model?, profile?, read_only?, cwd?, allow_model_fallback?, alternative_models?, matched_tags?, selection_reason?} — запускает агента в фоне по маршруту выше и сразу отвечает, кто и на чём его взял.
+- `agent_read` и `agent_start` также принимают `{jobs, cwd?, wait_sec?}`. Каждый элемент массива `jobs` содержит своё поручение и effort. Лимит — 32 задания, ожидание по умолчанию — 300 секунд, `wait_sec: 0` возвращает ID. Для смешанного пакета пометьте читателей полем `read_only: true`. [Пример и правила замены исполнителя](../launcher/README.md#параллельные-поручения).
 - `agent_wait` {ids?, mode?: all|any, timeout_sec?} — ждёт и отдаёт ответы.
 - `agent_message` {id, message, effort, apple_build?} — продолжение того же агента. Сообщения, поставленные в очередь до сбоя хода, при продолжении идут первыми, в порядке отправки. Ответ агента — ответ последнего хода, даже пустой.
 - `agent_list`, `agent_stop`.

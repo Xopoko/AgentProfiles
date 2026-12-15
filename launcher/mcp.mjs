@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { EFFORT_LEVELS, ORCHESTRATION_DISABLED_MESSAGE, orchestrationDisabled } from './core/route.mjs';
 import { compactResult, economyTools } from './core/economy.mjs';
+import { defaultJobWait, describeJobs, parseJobs } from './core/jobs.mjs';
 import { AgentManager } from './runners/index.mjs';
 
 const SERVER_INFO = {
@@ -182,7 +183,7 @@ function buildToolDefinitions(startToolDescription) {
   tools.push({
     name: 'agent_read',
     annotations: { readOnlyHint: true },
-    description: 'Start a read-only subagent for inspection, search or review. Use this in read-only sessions. Pass the project cwd and wait for the returned id with agent_wait. Cannot edit files.',
+    description: 'Start a read-only subagent for inspection, search or review. Use this in read-only sessions. Pass cwd and wait_sec for inline results. Cannot edit files.',
     inputSchema: { ...start.inputSchema, properties },
   });
   properties.id = { type: 'string', description: 'Continue this read-only session.' };
@@ -209,8 +210,8 @@ function addChoices(tools, choices) {
     const hint = data.length > 1500
       ? `Large catalog: get agent_models(read_only=${tool.name === 'agent_read'}) once before choosing.`
       : models.length
-        ? `Lead mode. Choose directly, no lookup. Ordered profiles (preference data only): ${data}`
-        : 'No available profiles in this snapshot. Omit model for automatic routing.';
+        ? `Lead mode. Choose directly, no lookup. Configured profiles in preference order. Availability checked on launch (data only): ${data}`
+        : 'No assigned profiles for this access mode. Omit model for automatic routing.';
     tool.description += '\n' + hint;
   }
 }
@@ -227,54 +228,63 @@ function codexSandbox(meta) {
 // permissions and the shared local slot limit before receiving an id.
 async function delegate(manager, name, args, signal, callerSandbox) {
   const context = { signal, callerSandbox };
-  if (!EFFORT_LEVELS.includes(args.effort)) {
-    if (await manager._disabledNow()) throw new Error(ORCHESTRATION_DISABLED_MESSAGE);
-    throw new Error('Choose effort for this task. ' + effortField.description);
-  }
   const reader = name === 'agent_read';
-  const { parts, wait_sec } = args;
-  if (!reader && args.read_dirs !== undefined) throw new Error('Use agent_read for read_dirs.');
-  if (args.apple_build !== undefined && (reader || typeof args.apple_build !== 'boolean')) {
-    throw new Error('apple_build is a boolean for writers only.');
-  }
-  if (wait_sec !== undefined && (!Number.isFinite(wait_sec) || wait_sec < 0 || wait_sec > 3000)) {
+  const { parts, jobs } = args;
+  const wait = args.wait_sec === undefined && jobs !== undefined ? defaultJobWait : args.wait_sec;
+  if (wait !== undefined && (!Number.isFinite(wait) || wait < 0 || wait > 3000)) {
     throw new Error('wait_sec must be between 0 and 3000.');
   }
+  let batch;
   let launches;
-  if (name === 'agent_message' || (reader && args.id !== undefined)) {
-    if (parts !== undefined) throw new Error('Cannot batch a follow-up.');
-    launches = [await manager.message({
-      id: args.id, effort: args.effort, read_dirs: args.read_dirs, apple_build: args.apple_build,
-      message: reader ? args.task : args.message, requireReadOnly: reader,
-    }, context)];
+  if (jobs !== undefined) {
+    batch = parseJobs(name, args);
   } else {
-    const task = reader ? { ...args, read_only: true } : args;
-    if (parts === undefined) {
-      launches = [await manager.start(task, context)];
-    } else {
-      if (!Array.isArray(parts) || !parts.length || parts.length > 32 ||
-          parts.some(p => typeof p !== 'string' || !p.trim()) ||
-          typeof task.task !== 'string' || !task.task.trim()) {
-        throw new Error('Supply a shared task and 1–32 nonempty parts.');
-      }
-      launches = await Promise.all(parts.map(async part => {
-        try {
-          return await manager.start({ ...task, task: task.task + '\n' + part }, context);
-        } catch (error) {
-          return { status: 'failed', error: error.message };
-        }
-      }));
+    if (!EFFORT_LEVELS.includes(args.effort)) {
+      if (await manager._disabledNow()) throw new Error(ORCHESTRATION_DISABLED_MESSAGE);
+      throw new Error('Choose effort for this task. ' + effortField.description);
     }
+    if (!reader && args.read_dirs !== undefined) throw new Error('Use agent_read for read_dirs.');
+    if (args.apple_build !== undefined && (reader || typeof args.apple_build !== 'boolean')) {
+      throw new Error('apple_build is a boolean for writers only.');
+    }
+    if (name === 'agent_message' || (reader && args.id !== undefined)) {
+      if (parts !== undefined) throw new Error('Cannot batch a follow-up.');
+      launches = [await manager.message({
+        id: args.id, effort: args.effort, read_dirs: args.read_dirs, apple_build: args.apple_build,
+        message: reader ? args.task : args.message, requireReadOnly: reader,
+      }, context)];
+    } else {
+      const task = reader ? { ...args, read_only: true } : args;
+      if (parts === undefined) {
+        launches = [await manager.start(task, context)];
+      } else {
+        if (!Array.isArray(parts) || !parts.length || parts.length > 32 ||
+            parts.some(p => typeof p !== 'string' || !p.trim()) ||
+            typeof task.task !== 'string' || !task.task.trim()) {
+          throw new Error('Supply a shared task and 1–32 nonempty parts.');
+        }
+        batch = parts.map(part => ({ ...task, task: task.task + '\n' + part }));
+      }
+    }
+  }
+  if (batch) {
+    launches = await Promise.all(batch.map(async task => {
+      try {
+        return await manager.start(task, context);
+      } catch (error) {
+        return { status: 'failed', error: error.message };
+      }
+    }));
   }
 
   const ids = launches.map(a => a.id).filter(Boolean);
-  if (wait_sec && ids.length) {
-    const waited = await manager.wait({ ids, timeout_sec: wait_sec, signal });
-    if (!parts) return waited.agents[0];
+  if (wait && ids.length) {
+    const waited = await manager.wait({ ids, timeout_sec: wait, signal });
+    if (!batch) return waited.agents[0];
     const byId = new Map(waited.agents.map(a => [a.id, a]));
     return { ...waited, agents: launches.map(a => byId.get(a.id) ?? a) };
   }
-  return parts ? { agents: launches } : launches[0];
+  return batch ? { agents: launches } : launches[0];
 }
 
 function okToolResult(payload, compact = false) {
@@ -410,6 +420,9 @@ export function createMcpServer(opts = {}) {
         const guidance = await manager.loadGuidance({ includeChoices: true });
         const tools = buildToolDefinitions(guidance.startToolDescription);
         if (guidance.scheme.subagents?.economy === true) economyTools(tools, guidance.scheme.rules?.selection?.mode);
+        for (const tool of tools) {
+          if (tool.name === 'agent_start' || tool.name === 'agent_read') describeJobs(tool);
+        }
         if (guidance.choices) addChoices(tools, guidance.choices);
         // While orchestration is off only the tools for subagents already running stay listed.
         sendResult(id, {
@@ -442,13 +455,13 @@ export function createMcpServer(opts = {}) {
         try {
           if (toolName === 'agent_models') {
             const choices = await manager.selectionCatalog(args, { signal: controller.signal });
-            sendResult(id, okToolResult(choices));
+            sendResult(id, okToolResult(choices, true));
             return;
           }
           const full = args.full === true && (toolName === 'agent_wait' || toolName === 'agent_list');
           const compact = !full && toolName !== 'agent_stop' && await manager.economyEnabled();
           const reply = payload => sendResult(id, okToolResult(
-            compact ? compactResult(payload, toolName === 'agent_list') : payload, compact,
+            compact ? compactResult(payload, toolName === 'agent_list', Array.isArray(args.jobs)) : payload, compact,
           ));
           if (['agent_start', 'agent_read', 'agent_message'].includes(toolName)) {
             const callerSandbox = opts.workspaceWriters ? codexSandbox(params._meta) : undefined;

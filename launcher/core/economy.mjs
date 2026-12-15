@@ -41,9 +41,12 @@ function preview(text, limit) {
   return chars.slice(0, limit - tail).join('') + ' … ' + chars.slice(-tail).join('');
 }
 
-export function compactResult(result, list = false) {
+export function compactResult(result, list = false, jobs = false) {
   const count = result.agents?.filter(a => a.answer).length || 1;
-  const limit = Math.max(160, Math.min(1000, Math.floor(5000 / count)));
+  // Let two or three independent reports use the existing batch budget
+  // instead of forcing a second round trip to retrieve their missing tails.
+  const perReport = jobs && count > 1 ? 2500 : 1000;
+  const limit = Math.min(perReport, Math.floor(5000 / count));
   function compact(item) {
     const { id, status, model, effort, substituted, queued, queued_messages, resumed, fallback, notice, error } = item;
     const out = { id, status, model, effort, substituted, queued, queued_messages, resumed, fallback, notice, error };

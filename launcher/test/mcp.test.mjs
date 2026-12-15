@@ -471,7 +471,8 @@ if (args[0] === 'features' && args[1] === 'list') {
     const read = tools.find(t => t.name === 'agent_read');
     assert.equal(read.annotations.readOnlyHint, true);
     for (const tool of tools.filter(t => ['agent_read', 'agent_start', 'agent_message'].includes(t.name))) {
-      assert.ok(tool.inputSchema.required.includes('effort'));
+      const job = tool.inputSchema.properties.jobs?.items;
+      assert.ok((job ?? tool.inputSchema).required.includes('effort'));
       assert.match(tool.inputSchema.properties.effort.description, /low.*medium.*high/);
     }
     await assert.rejects(call('agent_read', { task: 'Inspect' }), /Choose effort/);

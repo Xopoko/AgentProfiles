@@ -1,0 +1,212 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { PassThrough } from 'node:stream';
+import { describe, it } from 'node:test';
+import { createMcpServer } from '../mcp.mjs';
+
+const SOL = 'gpt-6.2-sol';
+const TERRA = 'gpt-6.1-terra';
+const TOOLS = ['agent_read', 'agent_start'];
+
+async function harness(t, { runner = async () => {}, workspaceWriters } = {}) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-jobs-'));
+  const executor = (id, model) => ({ id, agent: 'codex', source: 'openai', model });
+  const scheme = {
+    version: 2,
+    sources: [{ id: 'openai', kind: 'subscription', vendor: 'openai', name: 'Codex' }],
+    subagents: {
+      economy: true, sandbox: 'workspace-write', workspaceWriters,
+      levels: [{ id: 'l1', executors: [executor('sol', SOL), executor('terra', TERRA)] }],
+    },
+    rules: { selection: { mode: 'lead', models: [{ model: SOL, tags: ['code'] }, { model: TERRA, tags: ['search'] }] } },
+  };
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const turns = [];
+  const server = createMcpServer({ input, output, env: {}, workspaceWriters, managerOpts: {
+    home: dir, defaultCwd: dir, env: { USERPROFILE: dir }, scheme,
+    customRunner: async (_, opts) => {
+      turns.push(opts);
+      await runner(opts, turns);
+      return { answer: `done ${opts.prompt}`, threadId: opts.prompt, isComplete: true };
+    },
+  } });
+  t.after(async () => {
+    await server.shutdown();
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  const pending = new Map();
+  let buffer = '';
+  output.on('data', (chunk) => {
+    const lines = (buffer + chunk).split('\n');
+    buffer = lines.pop();
+    for (const line of lines.filter(Boolean)) {
+      const message = JSON.parse(line);
+      pending.get(message.id)?.(message.result);
+      pending.delete(message.id);
+    }
+  });
+  server.start();
+  let nextId = 0;
+  const request = (method, params) => new Promise((resolve) => {
+    pending.set(++nextId, resolve);
+    input.write(JSON.stringify({ jsonrpc: '2.0', id: nextId, method, params }) + '\n');
+  });
+  const raw = (name, args, _meta) => request('tools/call', { name, arguments: args, _meta });
+  const call = async (name, args, _meta) => {
+    const result = await raw(name, args, _meta);
+    assert.ok(!result.isError, result.content[0].text);
+    return JSON.parse(result.content[0].text);
+  };
+  return { dir, scheme, turns, manager: server.manager, request, raw, call };
+}
+
+describe('economy jobs batches', { timeout: 30_000 }, () => {
+  it('advertises jobs without requiring the single-task fields', async t => {
+    const { request } = await harness(t);
+    const { tools } = await request('tools/list', {});
+    for (const name of TOOLS) {
+      const { properties, required = [] } = tools.find(tool => tool.name === name).inputSchema;
+      assert.deepEqual([properties.jobs.minItems, properties.jobs.maxItems], [1, 32], name);
+      assert.deepEqual([...properties.jobs.items.required].sort(), ['effort', 'task'], name);
+      assert.ok(!required.includes('task') && !required.includes('effort'), name);
+    }
+  });
+
+  it('runs different jobs in parallel and returns them in input order', async t => {
+    const allRunning = Promise.withResolvers();
+    const lastDone = Promise.withResolvers();
+    const finished = [];
+    const { dir, turns, manager, call } = await harness(t, {
+      runner: async ({ prompt }, started) => {
+        if (started.length === 3) allRunning.resolve();
+        await allRunning.promise;
+        // The first job finishes last, so completion order differs from input order.
+        if (prompt === 'one') await lastDone.promise;
+        finished.push(prompt);
+        if (finished.length === 2) lastDone.resolve();
+      },
+    });
+    t.after(() => { allRunning.resolve(); lastDone.resolve(); });
+    await fs.mkdir(path.join(dir, 'sub'));
+
+    const jobs = [
+      { task: 'one', effort: 'low', model: TERRA, matched_tags: ['search'], selection_reason: 'Lookup', name: 'First' },
+      { task: 'two', effort: 'high', model: SOL, apple_build: true },
+      { task: 'three', effort: 'medium', model: TERRA, read_only: true },
+    ];
+    const { agents } = await call('agent_start', { jobs, cwd: 'sub', wait_sec: 10 });
+
+    assert.equal(finished.at(-1), 'one');
+    assert.deepEqual(agents.map(a => [a.status, a.answer, a.model, a.effort]),
+      jobs.map(j => ['completed', `done ${j.task}`, j.model, j.effort]));
+    const byTask = jobs.map(j => turns.find(turn => turn.prompt === j.task));
+    assert.deepEqual(byTask.map(o => [o.model, o.effort]), jobs.map(j => [j.model, j.effort]));
+    assert.deepEqual(byTask.map(o => o.readOnly), [false, false, true]);
+    assert.deepEqual(byTask.map(o => o.appleBuild), [false, true, false]);
+    assert.ok(byTask.every(o => o.economy && o.cwd === path.join(dir, 'sub')));
+    const first = manager.agents.get(agents[0].id);
+    assert.equal(first.name, 'First');
+    assert.deepEqual(first.routingSelection, {
+      mode: 'lead', requestedModel: TERRA, tags: ['search'], reason: 'Lookup',
+    });
+  });
+
+  it('treats a job model as a recommendation unless fallback is explicitly disabled', async t => {
+    const { scheme, turns, call } = await harness(t);
+    scheme.subagents.levels[0].executors[1].off = true;
+    const job = { effort: 'low', model: TERRA };
+    const { agents } = await call('agent_read', { wait_sec: 10, jobs: [
+      { ...job, task: 'default' },
+      { ...job, task: 'pinned', allow_model_fallback: false },
+      { ...job, task: 'allowed', allow_model_fallback: true },
+    ] });
+    assert.deepEqual(agents.map(a => a.status), ['completed', 'failed', 'completed']);
+    assert.deepEqual([agents[0].model, agents[2].model], [SOL, SOL]);
+    assert.ok(agents[1].error && !agents[1].id);
+    assert.deepEqual(turns.map(o => o.prompt).sort(), ['allowed', 'default']);
+  });
+
+  it('waits by default and keeps reports that fit the shared budget', async t => {
+    const { call } = await harness(t);
+    const jobs = [1500, 2400].map(n => ({ task: 'x'.repeat(n), effort: 'low' }));
+    const { agents } = await call('agent_read', { jobs });
+    assert.deepEqual(agents.map(a => a.answer), jobs.map(j => 'done ' + j.task));
+    const larger = await call('agent_read', { jobs: [...jobs, jobs[1]] });
+    assert.ok(larger.agents[1].truncated);
+    assert.ok(larger.agents.reduce((n, a) => n + a.answer.length, 0) <= 5000);
+    const asyncBatch = await call('agent_read', { jobs: jobs.slice(0, 1), wait_sec: 0 });
+    assert.ok(asyncBatch.agents[0].id && !asyncBatch.agents[0].answer);
+  });
+
+  it('never widens read-only access', async t => {
+    const { turns, manager, raw, call } = await harness(t, { workspaceWriters: true });
+    const job = { task: 'inspect', effort: 'low' };
+    const meta = mode => ({ 'x-codex-turn-metadata': JSON.stringify({ sandbox_mode: mode }) });
+    const write = meta('workspace-write');
+
+    const { agents } = await call('agent_read', { jobs: [job, job], wait_sec: 10 }, write);
+    assert.deepEqual(agents.map(a => a.status), ['completed', 'completed']);
+    assert.deepEqual(turns.map(o => o.readOnly), [true, true]);
+
+    // Conflicting flags may be refused or overridden, but must not create a writer.
+    await raw('agent_read', { jobs: [job, { ...job, read_only: false }], wait_sec: 10 }, write);
+    await raw('agent_read', { jobs: [job], read_only: false, wait_sec: 10 }, write);
+    await raw('agent_start', { jobs: [job], read_only: true, wait_sec: 10 }, write);
+    assert.ok(turns.every(o => o.readOnly));
+
+    const launched = manager.agents.size;
+    const appleReader = await raw('agent_read', { jobs: [job, { ...job, apple_build: true }], wait_sec: 10 }, write);
+    assert.equal(appleReader.isError, true);
+    assert.equal(manager.agents.size, launched);
+
+    // Each job still checks the caller's sandbox: only the reader may start.
+    const mixed = await call('agent_start', {
+      jobs: [{ ...job, task: 'edit' }, { ...job, read_only: true }], wait_sec: 10,
+    }, meta('read-only'));
+    assert.deepEqual(mixed.agents.map(a => a.status), ['failed', 'completed']);
+    assert.ok(turns.every(o => o.readOnly && o.prompt !== 'edit'));
+  });
+
+  for (const name of TOOLS) {
+    it(`${name} validates the whole batch before launching anything`, async t => {
+      const { turns, manager, raw, call } = await harness(t);
+      const job = { task: 'valid', effort: 'low' };
+      const invalid = {
+        'empty task': { ...job, task: ' \n' },
+        'no task': { effort: 'low' },
+        'no effort': { task: 'valid' },
+        'unknown effort': { ...job, effort: 'invalid' },
+        'nested parts': { ...job, parts: ['a'] },
+        'own cwd': { ...job, cwd: '.' },
+        'not an object': null,
+      };
+      const rejected = {
+        ...Object.fromEntries(Object.entries(invalid).map(([label, last]) => [label, { jobs: [job, job, last] }])),
+        'no jobs': { jobs: [] },
+        'too many jobs': { jobs: Array(33).fill(job) },
+        'jobs is not an array': { jobs: job },
+        'with task': { jobs: [job], task: 'shared' },
+        'with effort': { jobs: [job], effort: 'low' },
+        'with parts': { jobs: [job], parts: ['a'] },
+        'with the whole old form': { jobs: [job], task: 'shared', effort: 'low', parts: ['a'] },
+      };
+      for (const [label, args] of Object.entries(rejected)) {
+        assert.equal((await raw(name, { ...args, wait_sec: 1 })).isError, true, label);
+      }
+
+      // Valid boundary sizes also prove that no rejected batch launched late.
+      const one = await call(name, { jobs: [job], wait_sec: 10 });
+      assert.deepEqual(one.agents.map(a => a.answer), ['done valid']);
+      const jobs = Array.from({ length: 32 }, (_, i) => ({ task: `job ${i}`, effort: 'low' }));
+      const { agents } = await call(name, { jobs });
+      assert.deepEqual(agents.map(a => manager.agents.get(a.id).task), jobs.map(j => j.task));
+      await call('agent_wait', { ids: agents.map(a => a.id), timeout_sec: 10 });
+      assert.equal(manager.agents.size, 33);
+      assert.equal(turns.length, 33);
+    });
+  }
+});
