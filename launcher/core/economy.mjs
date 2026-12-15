@@ -12,7 +12,9 @@ export function economyTools(tools, mode) {
   for (const tool of tools) {
     tool.description = descriptions[tool.name];
     const props = tool.inputSchema.properties;
-    for (const prop of Object.values(props)) delete prop.description;
+    for (const [name, prop] of Object.entries(props)) {
+      if (name !== 'effort') delete prop.description;
+    }
     if (tool.name === 'agent_read' || tool.name === 'agent_start') {
       if (mode !== 'lead') {
         delete props.matched_tags;
@@ -44,8 +46,8 @@ export function compactResult(result, list = false) {
   const count = result.agents?.filter(a => a.answer).length || 1;
   const limit = Math.max(160, Math.min(1000, Math.floor(5000 / count)));
   function compact(item) {
-    const { id, status, model, substituted, queued, queued_messages, resumed, fallback, notice, error } = item;
-    const out = { id, status, model, substituted, queued, queued_messages, resumed, fallback, notice, error };
+    const { id, status, model, effort, substituted, queued, queued_messages, resumed, fallback, notice, error } = item;
+    const out = { id, status, model, effort, substituted, queued, queued_messages, resumed, fallback, notice, error };
     if (list) out.name = preview(item.name, 64);
     if (item.progress) out.progress = preview(item.progress, 120);
     if (id && error) {

@@ -12,6 +12,7 @@ import {
   resolveModelAlias,
   routeNext,
   routeTask,
+  withTaskEffort,
 } from '../core/route.mjs';
 import { loadScheme, updateUsage } from '../core/scheme.mjs';
 import { liftStaleCodexMarks, refreshReserveSnapshot } from '../core/status.mjs';
@@ -497,6 +498,15 @@ export class AgentManager {
     if (release) await release().catch(() => {});
   }
 
+  _nextMessage(agent) {
+    const { text, effort } = agent.queue.shift();
+    if (effort) {
+      agent.routingTask.effort = effort;
+      agent.route = withTaskEffort(agent.route, effort);
+    }
+    return text;
+  }
+
   async _runLoop(agent, firstMessage, firstIsFollowUp) {
     let currentMessage = firstMessage;
     let isFollowUp = firstIsFollowUp;
@@ -535,7 +545,7 @@ export class AgentManager {
         const disabled = await this._disabledNow();
         if (agent.stoppedByUser) continue;
         if (!disabled) {
-          currentMessage = agent.queue.shift();
+          currentMessage = this._nextMessage(agent);
           isFollowUp = true;
           agent.activity = 'continuing with queued message';
           await this._writeReport(agent);
@@ -808,7 +818,7 @@ export class AgentManager {
    * Send a follow-up message to a finished or running agent (queued if running).
    * Returns immediately.
    */
-  async message({ id, message, requireReadOnly = false }, { signal } = {}) {
+  async message({ id, message, effort, requireReadOnly = false }, { signal } = {}) {
     const agent = this.agents.get(id);
     if (!agent) {
       throw new Error(`Unknown agent id: ${id}`);
@@ -830,7 +840,7 @@ export class AgentManager {
     }
     signal?.throwIfAborted();
     if (agent.status === 'running') {
-      agent.queue.push(text);
+      agent.queue.push({ text, effort });
       this._notifyWaiters();
       return {
         id: agent.id,
@@ -850,14 +860,15 @@ export class AgentManager {
     agent.notice = null;
     agent.activity = 'resuming';
     // Messages queued before a failed turn still run first, in the order they were sent.
-    agent.queue.push(text);
-    await this._startTurn(agent, agent.queue.shift(), true);
+    agent.queue.push({ text, effort });
+    await this._startTurn(agent, this._nextMessage(agent), true);
 
     return {
       id: agent.id,
       status: 'running',
       ...(agent.queue.length > 0 ? { queued: agent.queue.length } : {}),
       resumed: Boolean(agent.threadId),
+      effort: agent.route.effort || undefined,
       executor: agent.route.executor,
       agent: agent.route.agent,
       model: agent.route.model,

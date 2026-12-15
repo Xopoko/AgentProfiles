@@ -280,7 +280,7 @@ if (args[0] === 'features' && args[1] === 'list') {
       });
 
       const read = await rpc.request('tools/call', {
-        name: 'agent_read', arguments: { task: 'Inspect', read_only: false, readOnly: false, cwd: dir },
+        name: 'agent_read', arguments: { task: 'Inspect', effort: 'low', read_only: false, readOnly: false, cwd: dir },
       });
       const readId = JSON.parse(read.result.content[0].text).id;
       await rpc.request('tools/call', { name: 'agent_wait', arguments: { ids: [readId] } });
@@ -291,7 +291,7 @@ if (args[0] === 'features' && args[1] === 'list') {
       const startRes = await rpc.request('tools/call', {
         name: 'agent_start',
         arguments: {
-          task: 'Read README',
+          task: 'Read README', effort: 'medium',
           model: 'gpt-6.2-sol',
           allow_model_fallback: true,
           matched_tags: ['код', 'чужой тег'],
@@ -337,7 +337,7 @@ if (args[0] === 'features' && args[1] === 'list') {
       // 5. agent_message resumes on thread
       const msgRes = await rpc.request('tools/call', {
         name: 'agent_message',
-        arguments: { id: started.id, message: 'Double check' },
+        arguments: { id: started.id, message: 'Double check', effort: 'xhigh' },
       });
       const msgData = JSON.parse(msgRes.result.content[0].text);
       assert.equal(msgData.resumed, true);
@@ -347,12 +347,13 @@ if (args[0] === 'features' && args[1] === 'list') {
         arguments: { ids: [started.id], mode: 'all', timeout_sec: 15 },
       });
       const waited2 = JSON.parse(waitRes2.result.content[0].text);
+      assert.equal(waited2.agents[0].effort, 'xhigh');
       assert.equal(waited2.agents[0].answer, 'FOLLOWUP_OK:Double check');
 
       // 6. agent_stop cancels a slow task
       const slowStartRes = await rpc.request('tools/call', {
         name: 'agent_start',
-        arguments: { task: 'SLOW_TASK', cwd: dir },
+        arguments: { task: 'SLOW_TASK', effort: 'medium', cwd: dir },
       });
       const slowStarted = JSON.parse(slowStartRes.result.content[0].text);
 
@@ -411,11 +412,17 @@ if (args[0] === 'features' && args[1] === 'list') {
     const tools = (await request('tools/list', {})).result.tools;
     const read = tools.find(t => t.name === 'agent_read');
     assert.equal(read.annotations.readOnlyHint, true);
+    for (const tool of tools.filter(t => ['agent_read', 'agent_start', 'agent_message'].includes(t.name))) {
+      assert.ok(tool.inputSchema.required.includes('effort'));
+      assert.match(tool.inputSchema.properties.effort.description, /low.*medium.*high/);
+    }
+    await assert.rejects(call('agent_read', { task: 'Inspect' }), /Choose effort/);
+    await assert.rejects(call('agent_start', { task: 'Edit', effort: 'invalid' }), /Choose effort/);
     assert.equal(read.inputSchema.properties.parts.maxItems, 32);
     assert.ok(!read.inputSchema.properties.read_only);
-    await assert.rejects(call('agent_read', { task: 'Inspect', parts: Array(33).fill('x') }), /1–32/);
+    await assert.rejects(call('agent_read', { task: 'Inspect', effort: 'medium', parts: Array(33).fill('x') }), /1–32/);
     const { agents: [a, b] } = await call('agent_read', {
-      task: 'Inspect', parts: ['a', 'b'], wait_sec: 5, read_only: false,
+      task: 'Inspect', effort: 'medium', parts: ['a', 'b'], wait_sec: 5, read_only: false,
     });
     assert.ok(a.truncated && a.answer.length < long.length && a.answer.endsWith('blocked'));
     assert.equal(b.answer, 'Inspect\nb');
@@ -423,13 +430,15 @@ if (args[0] === 'features' && args[1] === 'list') {
     assert.ok(turns.every(o => o.economy && o.readOnly));
     assert.deepEqual((await call('agent_wait')).agents, []);
     assert.equal((await call('agent_wait', { ids: [a.id], full: true })).agents[0].answer, long);
-    const reply = await call('agent_read', { id: b.id, task: 'More', wait_sec: 5 });
+    const reply = await call('agent_read', { id: b.id, task: 'More', effort: 'low', wait_sec: 5 });
     assert.equal(reply.answer, 'More');
+    assert.equal(reply.effort, 'low');
+    assert.equal(a.effort, 'medium');
     assert.equal(turns.at(-1).threadId, 'Inspect\nb');
-    const writer = await call('agent_start', { task: 'Edit', extended: true, wait_sec: 5 });
+    const writer = await call('agent_start', { task: 'Edit', effort: 'high', extended: true, wait_sec: 5 });
     assert.equal(turns.at(-1).extended, true);
-    await assert.rejects(call('agent_read', { id: writer.id, task: 'Edit again' }), /read-only/);
-    await call('agent_message', { id: writer.id, message: 'Check', wait_sec: 5 });
+    await assert.rejects(call('agent_read', { id: writer.id, task: 'Edit again', effort: 'high' }), /read-only/);
+    await call('agent_message', { id: writer.id, message: 'Check', effort: 'low', wait_sec: 5 });
     assert.equal(turns.at(-1).threadId, 'Edit');
     assert.equal(turns.at(-1).extended, true);
     assert.equal((await call('agent_list')).agents.length, 3);
@@ -469,7 +478,7 @@ if (args[0] === 'features' && args[1] === 'list') {
     const { request } = createRpcClient({ stdin: input, stdout: output });
     const call = async (name, args = {}) => (await request('tools/call', { name, arguments: args })).result;
 
-    const started = await call('agent_start', { task: 'Running before the switch' });
+    const started = await call('agent_start', { task: 'Running before the switch', effort: 'medium' });
     assert.ok(!started.isError, started.content[0].text);
     const { id } = JSON.parse(started.content[0].text);
     scheme.disabled = true;

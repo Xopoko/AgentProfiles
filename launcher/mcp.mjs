@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { orchestrationDisabled } from './core/route.mjs';
+import { EFFORT_LEVELS, ORCHESTRATION_DISABLED_MESSAGE, orchestrationDisabled } from './core/route.mjs';
 import { compactResult, economyTools } from './core/economy.mjs';
 import { AgentManager } from './runners/index.mjs';
 
@@ -18,6 +18,12 @@ const SUPPORTED_PROTOCOL_VERSIONS = new Set([
 ]);
 const DEFAULT_PROTOCOL_VERSION = '2025-06-18';
 const RUNNING_AGENT_TOOLS = new Set(['agent_wait', 'agent_list', 'agent_stop']);
+
+const effortField = {
+  type: 'string',
+  enum: EFFORT_LEVELS,
+  description: 'low lookup, medium routine change, high multi-step reasoning, xhigh subtle bugs or high-risk design, max exceptional difficulty. Judge complexity independently of length or read-only access.',
+};
 
 function buildToolDefinitions(startToolDescription) {
   const tools = [
@@ -75,11 +81,7 @@ function buildToolDefinitions(startToolDescription) {
             maxItems: 8,
             description: 'Other suitable models in preference order, when suggesting a model that may be replaced.',
           },
-          effort: {
-            type: 'string',
-            enum: ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
-            description: 'Optional reasoning effort level (fitted to what the chosen model supports).',
-          },
+          effort: effortField,
           profile: {
             type: 'string',
             description:
@@ -95,7 +97,7 @@ function buildToolDefinitions(startToolDescription) {
             description: 'Working directory for the subagent (defaults to the orchestrator cwd).',
           },
         },
-        required: ['task'],
+        required: ['task', 'effort'],
       },
     },
     {
@@ -139,12 +141,13 @@ function buildToolDefinitions(startToolDescription) {
             type: 'string',
             description: 'Agent ID returned by agent_start.',
           },
+          effort: effortField,
           message: {
             type: 'string',
             description: 'Follow-up instruction or question for the subagent.',
           },
         },
-        required: ['id', 'message'],
+        required: ['id', 'message', 'effort'],
       },
     },
     {
@@ -188,6 +191,10 @@ function buildToolDefinitions(startToolDescription) {
 // Use normal manager operations even for batches so each launch checks routing,
 // permissions and the shared local slot limit before receiving an id.
 async function delegate(manager, name, args, signal) {
+  if (!EFFORT_LEVELS.includes(args.effort)) {
+    if (await manager._disabledNow()) throw new Error(ORCHESTRATION_DISABLED_MESSAGE);
+    throw new Error('Choose effort for this task. ' + effortField.description);
+  }
   const reader = name === 'agent_read';
   const { parts, wait_sec } = args;
   if (wait_sec !== undefined && (!Number.isFinite(wait_sec) || wait_sec < 0 || wait_sec > 3000)) {
@@ -197,7 +204,7 @@ async function delegate(manager, name, args, signal) {
   if (name === 'agent_message' || (reader && args.id !== undefined)) {
     if (parts !== undefined) throw new Error('Cannot batch a follow-up.');
     launches = [await manager.message({
-      id: args.id, message: reader ? args.task : args.message, requireReadOnly: reader,
+      id: args.id, effort: args.effort, message: reader ? args.task : args.message, requireReadOnly: reader,
     }, { signal })];
   } else {
     const task = reader ? { ...args, read_only: true } : args;

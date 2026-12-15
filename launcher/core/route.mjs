@@ -495,7 +495,7 @@ function matchAgainstLookup(requested, lookup, allowsAnyClaude, exec, source, by
  */
 function finalizeSelection(candidate, selectedModel, requestedEffort, substituted, requestedModel, cliModelOverride) {
   const { executor, source, level, levelId, offered } = candidate;
-  let model = executor.agent === 'claude-code' && isLocalSource(source)
+  const model = executor.agent === 'claude-code' && isLocalSource(source)
     ? GATEWAY_LOCAL_MODEL
     : selectedModel || executor.model;
   let cliModel = cliModelOverride;
@@ -505,6 +505,27 @@ function finalizeSelection(candidate, selectedModel, requestedEffort, substitute
     cliModel = matched?.cliModel ?? (model.includes('/') ? model : `${source.vendor}/${model}`);
   }
 
+  return withTaskEffort({
+    ok: true,
+    executor: executor.id,
+    executorConfig: executor,
+    agent: executor.agent,
+    source: source.id,
+    sourceConfig: source,
+    model,
+    cliModel: cliModel || model,
+    ...(executor.agent === 'codex' ? { supportedEfforts: offered.effortsByModel.get(model.toLowerCase()) } : {}),
+    level,
+    levelId,
+    substituted: Boolean(substituted),
+    ...(requestedModel ? { requestedModel } : {}),
+  }, requestedEffort);
+}
+
+// Refit on each turn without rerouting or discarding the runner's session.
+export function withTaskEffort(route, requestedEffort) {
+  const executor = route.executorConfig;
+  let model = route.model;
   // Task effort takes precedence over the card's effort. An effort suffix of a Gemini
   // model is part of the model: only a task effort replaces it, the card's effort does not.
   const rawEffort = requestedEffort || (executor.effort && executor.effort !== 'config' ? executor.effort : '');
@@ -526,7 +547,7 @@ function finalizeSelection(candidate, selectedModel, requestedEffort, substitute
       effort = 'high';
     }
   } else if (executor.agent === 'codex') {
-    const supported = offered.effortsByModel.get(model.toLowerCase());
+    const supported = route.supportedEfforts;
     effort = rawEffort ? fitEffort(rawEffort, supported) : '';
   } else if (executor.agent === 'copilot') {
     const norm = rawEffort ? rawEffort.trim().toLowerCase() : '';
@@ -540,21 +561,7 @@ function finalizeSelection(candidate, selectedModel, requestedEffort, substitute
     }
   }
 
-  return {
-    ok: true,
-    executor: executor.id,
-    executorConfig: executor,
-    agent: executor.agent,
-    source: source.id,
-    sourceConfig: source,
-    model,
-    cliModel: cliModel || model,
-    effort,
-    level,
-    levelId,
-    substituted: Boolean(substituted),
-    ...(requestedModel ? { requestedModel } : {}),
-  };
+  return { ...route, model, cliModel: model === route.model ? route.cliModel : model, effort };
 }
 
 /**
@@ -1516,6 +1523,7 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
   const rules = scheme?.rules ?? {};
   const guide = typeof rules.guide === 'string' ? rules.guide.trim() : '';
   const selection = rules.selection;
+  const effortAdvice = 'Choose effort afresh for each task and follow-up. Honor explicit requests. Use the lowest reliable level for the reasoning and risk involved. Raise it for unresolved uncertainty or failed attempts. Batch only similar effort.';
   const rawModelRules = Array.isArray(rules.models) ? rules.models : [];
 
   const offeredModelRules = rawModelRules.filter(
@@ -1536,7 +1544,7 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
       instructions: [
         'Delegate heavy reading to agent_read, edits to agent_start. Send paths, goal & checks once. Batch independent parts. Reuse id for related tasks. Prefer wait_sec or one agent_wait over polling.',
         'Handle trivial work directly. Verify key changes and blockers with targeted checks. Skip repeated reads and log dumps.',
-        routing, guide,
+        effortAdvice, routing, guide,
       ].filter(Boolean).join('\n'),
       startToolDescription: 'Delegate edits.',
       offeredModelRules,
@@ -1562,6 +1570,7 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
     firstLine,
     '',
     '## Tools',
+    effortAdvice,
     '- `agent_read`: use for all read-only tasks. Pass cwd and task, then wait with `agent_wait`. This is the only launch tool to use in a read-only sandbox.',
     '- `agent_start`: launch a write-capable subagent in the background (returns `{ id, executor, agent, source, model, effort, level }` immediately). Start several independent subagents in parallel before waiting.',
     '- `agent_models`: refresh available model choices before choosing a model. Settings may change during the session.',
@@ -1571,7 +1580,7 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
     '- `agent_stop`: cancel a running subagent.',
     selection
       ? 'For exploration or review use `agent_read`. Reports are written to `~/.orchestration/reports/<id>.md`.'
-      : 'For exploration or review use `agent_read`. Pass `model` and `effort` according to the rules below, or omit them for the default level-1 executor. Reports are written to `~/.orchestration/reports/<id>.md`.',
+      : 'For exploration or review use `agent_read`. Omit `model` for the default level-1 executor. Reports are written to `~/.orchestration/reports/<id>.md`.',
   ].join('\n');
 
   const sections = [toolUsage];

@@ -637,7 +637,7 @@ describe('agent runners and exhaustion migration', () => {
         },
       });
 
-      const started = await manager.start({ task: 'Fix bug #42', name: 'bug-42' });
+      const started = await manager.start({ task: 'Fix bug #42', name: 'bug-42', effort: 'max' });
       assert.equal(started.executor, 'codex-second');
       assert.equal(started.level, 1);
 
@@ -649,6 +649,8 @@ describe('agent runners and exhaustion migration', () => {
       assert.equal(res.agent, 'antigravity');
       assert.equal(res.level, 2);
       assert.equal(res.answer, 'Final answer from Gemini');
+      assert.equal(res.effort, 'xhigh');
+      assert.equal(res.model, 'gemini-4-neon-xhigh');
 
       // Continuation prompt carries original task & partial answer
       assert.equal(calls.length, 2);
@@ -680,9 +682,11 @@ describe('agent runners and exhaustion migration', () => {
       assert.equal(fallback.estimated, undefined);
 
       // Follow-up message resumes same thread
-      const msgRes = await manager.message({ id: started.id, message: 'Now add a test' });
+      const msgRes = await manager.message({ id: started.id, message: 'Now add a test', effort: 'medium' });
       assert.equal(msgRes.status, 'running');
       assert.equal(msgRes.resumed, true);
+      assert.equal(msgRes.effort, 'medium');
+      assert.equal(msgRes.model, 'gemini-4-neon-medium');
       await manager.wait({ ids: [started.id], mode: 'all', timeout_sec: 10 });
       assert.equal(calls[2].threadId, 'conv-2');
       assert.equal(calls[2].prompt, 'Now add a test');
@@ -702,7 +706,7 @@ describe('agent runners and exhaustion migration', () => {
         defaultCwd: dir,
         skipPreRunProbe: true,
         customRunner: async (_route, runnerOpts) => {
-          queuedCalls.push({ prompt: runnerOpts.prompt, threadId: runnerOpts.threadId });
+          queuedCalls.push({ effort: runnerOpts.effort, prompt: runnerOpts.prompt, threadId: runnerOpts.threadId });
           if (queuedCalls.length === 1) {
             await slowGate;
             return { answer: 'Turn 1', threadId: 'thr-q', files: [], commands: 0, isComplete: true, exhausted: false };
@@ -711,7 +715,7 @@ describe('agent runners and exhaustion migration', () => {
         },
       });
       const qStart = await queueManager.start({ task: 'First turn' });
-      const qMsg = await queueManager.message({ id: qStart.id, message: 'Queued follow-up' });
+      const qMsg = await queueManager.message({ id: qStart.id, message: 'Queued follow-up', effort: 'low' });
       assert.equal(qMsg.status, 'queued');
       assert.equal(qMsg.queued, 1);
       releaseSlow();
@@ -719,6 +723,7 @@ describe('agent runners and exhaustion migration', () => {
       assert.equal(qWait.agents[0].status, 'completed');
       assert.equal(qWait.agents[0].answer, 'Turn 2: Queued follow-up');
       assert.equal(queuedCalls[1].threadId, 'thr-q');
+      assert.deepEqual(queuedCalls.map(c => c.effort), ['high', 'low']);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }
