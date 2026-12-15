@@ -55,11 +55,32 @@ function assemble(stage, bundle) {
   execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', bundle]);
 }
 
+// Ask only the installed GUI to quit. The same executable also runs MCP servers as Node.
+function quitIfRunning(target) {
+  const script = `
+    ObjC.import('AppKit');
+    function run([id, target]) {
+      const apps = ObjC.unwrap($.NSRunningApplication.runningApplicationsWithBundleIdentifier(id));
+      const app = apps.find(item => Number(item.activationPolicy) === 0 && ObjC.unwrap(item.bundleURL.path) === target);
+      if (!app) return 'closed';
+      if (!app.terminate) throw new Error('AgentProfiles не удалось закрыть.');
+      for (let i = 0; i < 300; i++) {
+        if (app.terminated) return 'restart';
+        $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.1));
+      }
+      throw new Error('AgentProfiles не закрылся за 30 секунд. Установка отменена.');
+    }
+  `;
+  return execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', script, identifier, target],
+    { encoding: 'utf8' }).trim() === 'restart';
+}
+
 export function installMacApp(directory) {
   const target = path.join(directory, name + '.app');
   const stage = fs.mkdtempSync(path.join(directory, '.' + name + '-'));
   const bundle = path.join(stage, name + '.app');
   const previous = path.join(stage, 'previous.app');
+  let restart = false;
   try {
     if (fs.existsSync(target)) {
       const id = execFileSync('/usr/bin/plutil', ['-extract', 'CFBundleIdentifier', 'raw',
@@ -67,6 +88,7 @@ export function installMacApp(directory) {
       if (id !== identifier) throw new Error(`В ${target} находится другое приложение.`);
     }
     assemble(stage, bundle);
+    restart = quitIfRunning(target);
     if (fs.existsSync(target)) fs.renameSync(target, previous);
     try {
       fs.renameSync(bundle, target);
@@ -77,6 +99,9 @@ export function installMacApp(directory) {
     console.log(`Установлено: ${target}`);
     fs.rmSync(previous, { recursive: true, force: true });
   } finally {
+    // Also reopen the previous build if installation rolled back.
+    if (restart && fs.existsSync(target)) execFileSync('/usr/bin/open', [target]);
     if (!fs.existsSync(previous)) fs.rmSync(stage, { recursive: true, force: true });
   }
+  return restart;
 }

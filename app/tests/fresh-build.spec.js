@@ -57,7 +57,7 @@ test('macOS install replaces only our bundle and includes the standalone launche
     expect(() => installMacApp(directory)).toThrow('другое приложение');
     expect(JSON.parse(fs.readFileSync(plist)).CFBundleIdentifier).toBe('org.example.other');
     fs.writeFileSync(plist, JSON.stringify({ CFBundleIdentifier: 'com.xopoko.AgentProfiles' }));
-    installMacApp(directory);
+    expect(installMacApp(directory)).toBe(false);
     expect(fs.readdirSync(directory)).toEqual(['AgentProfiles.app']);
     for (const file of ['MacOS/AgentProfiles', 'Resources/AgentProfiles.icns', 'Resources/app/dist/index.html',
       'Resources/launcher/core/index.mjs', 'Resources/launcher/mcp.mjs', 'Resources/launcher/runners/index.mjs']) {
