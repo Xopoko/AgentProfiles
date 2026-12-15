@@ -187,6 +187,9 @@ export async function runAntigravity(ctx, opts) {
           if (step?.step_type === 'tool' && step.tool_name === 'run_command') {
             if (step.state === 'DONE') r.commands++;
             const cmd = step.tool_info?.parameters?.CommandLine;
+            if (typeof cmd === 'string' && (step.state === 'ERROR' || step.state === 'DONE')) {
+              opts.onSimulatorAttempt?.(cmd, step.state === 'ERROR' ? step.tool_info?.error?.message : null);
+            }
             return { activity: typeof cmd === 'string' ? commandActivity(cmd) : 'running a command' };
           }
           if (step?.step_type === 'agent_response' && typeof step.text_delta === 'string') {

@@ -98,6 +98,22 @@ describe('macOS project checks', { skip: process.platform !== 'darwin' }, () => 
     }
   });
 
+  it('keeps the report when the local model quotes a completed check above it', async t => {
+    const cwd = await workspace(t, 'echo passed');
+    let request;
+    const checks = [];
+    const result = await withProjectChecks(ctx, { ...reader, cwd, prompt: 'Verify',
+      onProgress: info => { if (info.check) checks.push(info.check); },
+    }, async (_, turn) => {
+      if (request) return { ...done, answer: request + '\n\nTests passed.' };
+      request = turn.prompt.match(/AP_CHECK_\w+/)[0] + ' ["./dev test changed --plan"]';
+      return { ...done, answer: 'Both are Swift Testing suites. Requesting the check:\n\n' + request };
+    });
+    assert.deepEqual(checks, [{ command: './dev test changed --plan', exitCode: 0 }]);
+    assert.equal(result.answer, 'Tests passed.');
+    assert.equal(result.blocked, undefined);
+  });
+
   it('does not replay stale requests, re-run a check or execute an interrupted answer', async t => {
     const cwd = await workspace(t, 'echo ok');
     const request = ' ["./dev test changed --plan"]';
@@ -116,6 +132,28 @@ describe('macOS project checks', { skip: process.platform !== 'darwin' }, () => 
       controller.abort();
       return { ...done, answer: turn.prompt.match(/AP_CHECK_\w+/)[0] + request };
     }), { name: 'AbortError' });
+  });
+
+  it('recovers a failed simulator connection without trusting an answer based on old logs', async t => {
+    const cwd = await workspace(t, 'echo fresh');
+    const check = './dev test -d phone Suite';
+    const error = 'xcrun failed (1)\nCoreSimulatorService connection became invalid.';
+    const handled = [];
+    const result = await withProjectChecks(ctx, { ...writer, cwd, prompt: 'Test' }, async (_, turn) => {
+      if (turn.isFollowUp) {
+        handled.push(...JSON.parse(turn.prompt.split('\n').at(-1)));
+        return { ...done, answer: 'Current result' };
+      }
+      turn.onSimulatorAttempt(check, error);
+      turn.onSimulatorAttempt(check, error);
+      turn.onSimulatorAttempt(check + '; echo x', error);
+      turn.onSimulatorAttempt(check + ' Other', 'Test failure');
+      turn.onSimulatorAttempt(check + ' Recovered', error);
+      turn.onSimulatorAttempt(check + ' Recovered', null);
+      return { ...done, answer: 'An old log showed a pass' };
+    });
+    assert.equal(result.answer, 'Current result');
+    assert.deepEqual(handled, [{ command: check, exitCode: 0, output: 'fresh' }]);
   });
 
   it('limits simulator runs to an opted-in writer and retains the outer sandbox', async t => {

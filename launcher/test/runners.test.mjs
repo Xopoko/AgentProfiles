@@ -915,6 +915,32 @@ describe('runner results and agent turns', () => {
     assert.equal(ctx.env.XCODE_XCCONFIG_FILE, undefined);
   });
 
+  it('links simulator failures to the actual shell invocation in both CLIs', async () => {
+    const command = './dev test -d phone Suite';
+    const error = 'xcrun failed (1)\nCoreSimulatorService connection became invalid.';
+    const attempts = [];
+    const opts = { sandbox: 'workspace-write', cwd: os.tmpdir(), prompt: 'Test',
+      onSimulatorAttempt: (...args) => attempts.push(args) };
+    const claude = fakeCtx(os.tmpdir(), 'darwin', {}, [
+      { type: 'assistant', message: { content: [{ type: 'tool_use', id: 't', name: 'Bash', input: { command } }] } },
+      { type: 'user', message: { content: [
+        { type: 'tool_result', tool_use_id: 'other', is_error: true, content: error },
+        { type: 'tool_result', tool_use_id: 't', is_error: true, content: error },
+      ] } },
+      { type: 'result', subtype: 'success', result: 'done' },
+    ], []);
+    claude.runCommand = async () => ({ stdout: '/usr/bin/claude', exitCode: 0 });
+    await runClaudeCode(claude, opts);
+    const agy = fakeCtx(os.tmpdir(), 'darwin', {}, [
+      { event: 'step_update', step_update: { step_type: 'tool', tool_name: 'run_command', state: 'ERROR',
+        tool_info: { parameters: { CommandLine: command }, error: { message: error } } } },
+      { event: 'result', result: { status: 'SUCCESS', response: 'done' } },
+    ], []);
+    agy.runCommand = async () => ({ stdout: '/usr/bin/agy', exitCode: 0 });
+    await runAntigravity(agy, opts);
+    assert.deepEqual(attempts, [[command, error], [command, error]]);
+  });
+
   it('distinguishes unresolved permission denials from a successful recovery', async () => {
     const run = async result => {
       const ctx = fakeCtx(os.tmpdir(), 'darwin', {}, [

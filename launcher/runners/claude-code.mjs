@@ -106,6 +106,7 @@ export async function runClaudeCode(ctx, opts) {
   }
   let denial;
   let hadSuccess = false;
+  const testCommands = new Map();
   const run = await runStreamingProcess(
     ctx,
     { bin: claudeBin, args, cwd: opts.cwd, env, input },
@@ -133,6 +134,9 @@ export async function runClaudeCode(ctx, opts) {
               if (/^(Bash|PowerShell)$/i.test(name)) {
                 r.commands++;
                 const cmd = block.input?.command;
+                if (opts.onSimulatorAttempt && name === 'Bash' && block.id && /^\.\/dev (test|ui) -d /.test(cmd)) {
+                  testCommands.set(block.id, cmd);
+                }
                 activity = typeof cmd === 'string' ? commandActivity(cmd) : 'running a command';
               } else if (/^(Edit|Write|MultiEdit|NotebookEdit)$/i.test(name)) {
                 const fp = block.input?.file_path || block.input?.notebook_path;
@@ -153,6 +157,11 @@ export async function runClaudeCode(ctx, opts) {
         if (ev.type === 'user' && Array.isArray(ev.message?.content)) {
           for (const block of ev.message.content) {
             if (block?.type !== 'tool_result') continue;
+            const test = testCommands.get(block.tool_use_id);
+            if (test) {
+              testCommands.delete(block.tool_use_id);
+              opts.onSimulatorAttempt(test, block.is_error ? block.content : null);
+            }
             if (!block.is_error) hadSuccess = true;
             else if (typeof block.content === 'string') {
               const line = block.content.split('\n').find(line => DENIED.test(line));
