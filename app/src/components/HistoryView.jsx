@@ -76,7 +76,7 @@ export function HistoryView({
         aria-disabled={loading || undefined} aria-label="Обновить историю"
         onClick={() => { if (!loading) onRefresh(); }}>
         <RefreshCw size={16} aria-hidden="true" />
-        Обновить
+        Обновить историю
       </button>
     </>
   );

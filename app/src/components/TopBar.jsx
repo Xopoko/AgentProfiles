@@ -47,6 +47,9 @@ function SaveState({ saveState, saveError, savedTo, onRetrySave }) {
 export function TopBar({
   view,
   onChangeView,
+  onRefresh,
+  refreshing,
+  refreshHint,
   onOpenSettings,
   settingsOpen,
   runningCount,
@@ -109,6 +112,12 @@ export function TopBar({
       </nav>
 
       <div className="topbar-controls">
+        <button type="button" className={`btn topbar-refresh${refreshing ? ' is-spinning' : ''}`}
+          title={refreshHint || 'Обновить все данные'} aria-busy={refreshing}
+          aria-disabled={refreshing || undefined} disabled={!onRefresh} onClick={onRefresh}>
+          <RotateCw size={16} aria-hidden="true" />
+          {refreshing ? 'Обновляю…' : 'Обновить'}
+        </button>
         <SaveState saveState={saveState} saveError={saveError} savedTo={savedTo} onRetrySave={onRetrySave} />
 
         <div className="topbar-history">

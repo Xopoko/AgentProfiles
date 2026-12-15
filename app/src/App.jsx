@@ -143,6 +143,8 @@ export default function App() {
   const [updatingAgents, setUpdatingAgents] = useState(() => new Set());
   const [status, setStatus] = useState(() => normalizeStatus(null));
   const [statusUpdatedAt, setStatusUpdatedAt] = useState(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [refreshHint, setRefreshHint] = useState('');
   const [statusLoading, setStatusLoading] = useState(false);
   const [statusError, setStatusError] = useState(null);
 
@@ -169,6 +171,10 @@ export default function App() {
   const dirtyRef = useRef(false);
   const readOnlyRef = useRef(null);
   const savedSourcesRef = useRef('');
+  const refreshingRef = useRef(false);
+  const statusRequest = useRef(0);
+  const catalogRequest = useRef(0);
+  const eventsRequest = useRef(0);
   const historyRequest = useRef(0);
   const foregroundHistory = useRef(false);
   const toastIdRef = useRef(0);
@@ -236,16 +242,21 @@ export default function App() {
   // a refresh button that turns disabled under the keyboard drops its focus.
   const refreshStatus = useCallback(
     async (force = false, { background = false } = {}) => {
-      if (!api?.status) return;
+      if (!api?.status || (background && refreshingRef.current)) return false;
+      const request = ++statusRequest.current;
       if (!background) setStatusLoading(true);
       try {
         const raw = await api.status(force ? { force: true } : undefined);
+        if (request !== statusRequest.current) return false;
         setStatus(normalizeStatus(raw));
         setStatusUpdatedAt(Date.now());
         lastStatusPushRef.current = Date.now();
         setStatusError(null);
+        return raw;
       } catch (err) {
+        if (request !== statusRequest.current) return false;
         setStatusError(err?.message || 'Ошибка чтения состояния');
+        return false;
       } finally {
         if (!background) setStatusLoading(false);
       }
@@ -255,8 +266,9 @@ export default function App() {
 
   const loadHistory = useCallback(
     async (daysToLoad, { updateEvents = false, background = false } = {}) => {
-      if (!api?.history) return;
-      const request = updateEvents ? null : ++historyRequest.current;
+      if (!api?.history || (background && refreshingRef.current)) return false;
+      const counter = updateEvents ? eventsRequest : historyRequest;
+      const request = ++counter.current;
       if (!updateEvents && !background) {
         foregroundHistory.current = true;
         setStatsLoading(true);
@@ -264,17 +276,19 @@ export default function App() {
       try {
         const norm = updateEvents ? normalizeHistory(await api.history(daysToLoad), daysToLoad)
           : await readHistory(daysToLoad, background && !foregroundHistory.current);
-        if (!updateEvents && request !== historyRequest.current) return;
+        if (request !== counter.current) return false;
         if (updateEvents) {
           setRecentEvents(norm.events || []);
         } else {
           setHistory((current) => joinHistory(current, norm));
           setStatsError(null);
         }
+        return true;
       } catch (err) {
-        if (request === historyRequest.current) setStatsError(err?.message || 'Ошибка чтения истории');
+        if (!updateEvents && request === historyRequest.current) setStatsError(err?.message || 'Ошибка чтения истории');
+        return false;
       } finally {
-        if (request === historyRequest.current) {
+        if (!updateEvents && request === historyRequest.current) {
           foregroundHistory.current = false;
           setStatsLoading(false);
         }
@@ -286,10 +300,14 @@ export default function App() {
   // Agents and models change when a CLI updates or a provider ships a model: re-read them.
   const refreshCatalog = useCallback(
     async (force = false) => {
-      if (!api?.catalog) return;
+      if (!api?.catalog || (!force && refreshingRef.current)) return false;
+      const request = ++catalogRequest.current;
       const [cat, upd] = await Promise.allSettled([api.catalog({ force }), api.updates?.({ force })]);
+      if (request !== catalogRequest.current) return false;
       if (cat.status === 'fulfilled') setCatalog(normalizeCatalog(cat.value));
       if (upd.status === 'fulfilled' && upd.value) setAgentUpdates(upd.value);
+      return cat.status === 'fulfilled' && upd.status === 'fulfilled'
+        && !Object.values(upd.value || {}).some((item) => item?.error && !item.via);
     },
     [api]
   );
@@ -363,7 +381,7 @@ export default function App() {
   const reloadHistory = useCallback((options) => {
     if (view === 'history') loadHistory(statsDays, options);
     else {
-      loadHistory(1, { updateEvents: true });
+      loadHistory(1, { ...options, updateEvents: true });
       loadHistory(7, options);
     }
   }, [view, statsDays, loadHistory]);
@@ -396,24 +414,55 @@ export default function App() {
     previousLive.current = liveIds;
   }, [liveIds, reloadHistory]);
 
-  // Subscribe to external scheme changes & main-process status updates
+  const refreshScheme = useCallback(async (notify = false) => {
+    // A save checks its own etag. Never replace edits made while the read was in flight.
+    const pending = () => dirtyRef.current || savingRef.current || conflictRef.current;
+    if (pending()) return false;
+    const previous = etagRef.current;
+    const loaded = await api.scheme.load();
+    if (pending() || etagRef.current !== previous) return false;
+    if (loaded.etag === previous) return !loaded.readOnlyReason;
+    if (keepWorkingScheme(loaded)) return false;
+    acceptScheme(loaded);
+    if (notify) showToast('Настройки изменили снаружи — показаны новые');
+    return !loaded.readOnlyReason;
+  }, [api, acceptScheme, keepWorkingScheme, showToast]);
+
+  async function refreshAll() {
+    if (refreshingRef.current) return;
+    refreshingRef.current = true;
+    setRefreshing(true);
+    announce('Обновляю данные…');
+    const [settingsOk, snapshot, catalogOk, historyOk, eventsOk] = await Promise.all([
+      refreshScheme(), refreshStatus(true), refreshCatalog(true),
+      loadHistory(view === 'history' ? statsDays : 7),
+      loadHistory(1, { updateEvents: true }),
+    ].map((read) => read.catch(() => false)));
+    const failed = [];
+    if (!settingsOk) failed.push('настройки');
+    if (!catalogOk) failed.push('каталог и версии агентов');
+    if (!historyOk) failed.push('история');
+    if (!eventsOk) failed.push('события');
+    if (!snapshot) failed.push('состояние и лимиты');
+    if (snapshot) {
+      for (const source of schemeRef.current.sources) {
+        if (source.off) continue;
+        const reading = snapshot.sources?.[source.id];
+        if (!reading?.ok || reading.problem === 'stale') failed.push(source.name || source.id);
+      }
+    }
+    const message = failed.length
+      ? `Не удалось обновить: ${failed.join(', ')}`
+      : `Данные обновлены в ${new Date().toLocaleTimeString('ru-RU')}`;
+    refreshingRef.current = false;
+    setRefreshing(false);
+    setRefreshHint(message);
+    showToast(message, { tone: failed.length ? 'error' : 'default' });
+  }
+
   useEffect(() => {
     if (!api) return undefined;
-    const unsubScheme = api.onSchemeChanged?.(async () => {
-      try {
-        // A pending save checks its own etag. A delayed file event must not
-        // discard edits or replace a newer read while the request is in flight.
-        if (dirtyRef.current) return;
-        const previous = etagRef.current;
-        const loaded = await api.scheme.load();
-        if (dirtyRef.current || etagRef.current !== previous || loaded.etag === previous) return;
-        if (keepWorkingScheme(loaded)) return;
-        acceptScheme(loaded);
-        showToast('Настройки изменили снаружи — показаны новые');
-      } catch {
-        // ignore transient reload errors
-      }
-    });
+    const unsubScheme = api.onSchemeChanged?.(() => refreshScheme(true).catch(() => {}));
 
     const unsubStatus = api.onStatusUpdated?.((raw) => {
       setStatus(normalizeStatus(raw));
@@ -426,7 +475,7 @@ export default function App() {
       unsubScheme?.();
       unsubStatus?.();
     };
-  }, [api, acceptScheme, keepWorkingScheme, showToast]);
+  }, [api, refreshScheme]);
 
   // Fallback status polling (e.g. browser/Playwright where main isn't pushing)
   useEffect(() => {
@@ -781,6 +830,9 @@ export default function App() {
         view={view}
         onChangeView={(next) => navigate(next)}
         runningCount={status.running.length}
+        onRefresh={loading || bootError ? undefined : refreshAll}
+        refreshing={refreshing}
+        refreshHint={refreshHint}
         onOpenSettings={() => setSettings((open) => (open ? null : {}))}
         settingsOpen={Boolean(settings)}
         saveState={saveState}
@@ -883,7 +935,7 @@ export default function App() {
                   status={status}
                   nowMs={shownNow}
                   statusUpdatedAt={statusUpdatedAt}
-                  statusLoading={statusLoading}
+                  statusLoading={statusLoading || refreshing}
                   statusError={statusError}
                   onRefreshStatus={() => refreshStatus(true)}
                   sourceId={sourceId}

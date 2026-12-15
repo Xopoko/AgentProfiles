@@ -31,7 +31,7 @@ export function StatusLine({ statusUpdatedAt, statusLoading, statusError, nowMs,
           data-testid="status-refresh"
         >
           <RefreshCw size={15} className={statusLoading ? 'accounts-spin' : undefined} aria-hidden="true" />
-          Обновить
+          Обновить лимиты
         </button>
       </p>
       {statusError && <p className="accounts-message" data-tone="danger" role="alert">Не удалось обновить состояние: {statusError}</p>}

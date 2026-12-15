@@ -141,3 +141,10 @@ button.topbar-save:hover:is(.is-unapplied) { background: var(--warn-soft); }
   .topbar-brand { margin-inline-end: 8px; }
   .topbar-tabs button { font-size: 14px; }
 }
+
+.topbar-refresh { min-width: 120px; font-size: 14px; }
+.topbar-refresh[aria-busy="true"] { cursor: progress; color: var(--accent); }
+@media (max-width: 1280px) {
+  .topbar-brand { flex-basis: auto; margin-inline-end: 14px; }
+  .topbar-brand > span { display: none; }
+}

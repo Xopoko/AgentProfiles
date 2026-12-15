@@ -327,3 +327,64 @@ test('history refresh stops retrying when pages keep overlapping at the same tot
   } };
   await expect(readHistoryRange(api, 7, rows, false)).rejects.toThrow('История меняется');
 });
+
+test('global refresh bypasses caches, waits for every read and keeps the selected period', async ({ page }) => {
+  await installFakeApi(page);
+  await open(page);
+  await page.getByRole('tab', { name: 'История' }).click();
+  await page.getByRole('radio', { name: '30 дней' }).click();
+  await expect(page.getByRole('button', { name: 'Обновить историю' })).toBeEnabled();
+  await page.evaluate(() => {
+    window.reads = [];
+    for (const key of ['load', 'status', 'catalog', 'updates', 'history']) {
+      const owner = key === 'load' ? window.api.scheme : window.api;
+      const read = owner[key];
+      owner[key] = async (arg) => {
+        window.reads.push([key, arg?.force ?? arg ?? null]);
+        if (key === 'updates') await new Promise(resolve => { window.finishUpdates = resolve; });
+        return read(arg);
+      };
+    }
+  });
+  const button = page.getByRole('banner').getByRole('button', { name: 'Обновить', exact: true });
+  await button.click();
+  await expect(page.getByRole('button', { name: 'Обновляю…' })).toBeDisabled();
+  await page.evaluate(() => {
+    window.dispatchEvent(new Event('focus'));
+    window.finishUpdates();
+  });
+  await expect(page.getByTestId('toast')).toContainText('Данные обновлены в');
+  await expect(button).toBeEnabled();
+  expect(await page.evaluate(() => window.reads.sort())).toEqual([
+    ['catalog', true], ['history', 1], ['history', 30], ['load', null], ['status', true], ['updates', true],
+  ]);
+  await expect(page.getByRole('radio', { name: '30 дней' })).toBeChecked();
+  expect(await savedCalls(page)).toEqual([]);
+});
+
+test('a partial refresh reports failed reads and allows retry', async ({ page }) => {
+  await installFakeApi(page);
+  await open(page);
+  await page.evaluate(() => {
+    const original = window.api.status;
+    window.api.status = async () => {
+      window.api.status = original;
+      throw new Error('offline');
+    };
+  });
+  const refresh = page.getByRole('button', { name: 'Обновить', exact: true });
+  await refresh.click();
+  await expect(page.getByTestId('toast')).toContainText('Не удалось обновить: состояние и лимиты');
+  await refresh.click();
+  await expect(page.getByTestId('toast')).toContainText('Данные обновлены в');
+});
+
+test('global refresh flags stale readings even when the status request succeeded', async ({ page }) => {
+  const data = structuredClone(fixture);
+  data.status.sources['openai-main'].problem = 'stale';
+  await installFakeApi(page, data);
+  await open(page);
+  await page.getByRole('button', { name: 'Обновить', exact: true }).click();
+  const main = data.scheme.sources.find(source => source.id === 'openai-main');
+  await expect(page.getByTestId('toast')).toContainText('Не удалось обновить: ' + main.name);
+});
