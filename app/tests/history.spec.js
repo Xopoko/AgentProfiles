@@ -241,6 +241,51 @@ test('a run that moved shows where it came from and how long each card held it',
   await expect(steps.nth(3)).toHaveText(/Завершено/);
 });
 
+test('effort shows the last choice in the row and every turn in the details', async ({ page }) => {
+  const turn = (i, requested, applied = requested, model = 'gpt-6.2-sol') => ({ at: iso(AT + i * 60_000), requested, applied, model });
+  const turns = [turn(0, 'high'), turn(1, 'max', 'xhigh'), turn(2, 'low', null, 'claude-haiku-5-5'), turn(3, null)];
+  const long = Array.from({ length: 12 }, (_, i) => turn(i, i === 11 ? 'medium' : 'high'));
+  await openHistory(page, { ...fixture.history, recentRuns: [
+    run(0, { effort: 'high', effortTurns: turns }), run(1, { effortTurns: long }),
+    run(2, { effort: 'default' }), run(3, { effort: 'xhigh' }), run(4),
+  ] });
+  await page.setViewportSize({ width: 900, height: 760 });
+
+  const effort = (id) => page.getByTestId(`run-row-${id}`).locator('.ap-run-effort-cell');
+  await expect(effort('r0')).toHaveText('Effort · по умолчанию');
+  await expect(effort('r1')).toHaveText('Effort · medium');
+  await expect(effort('r2')).toHaveText('Effort · по умолчанию');
+  await expect(effort('r3')).toHaveText('Effort · xhigh');
+  await expect(effort('r4')).toHaveCount(0);
+  expect(await effort('r0').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+
+  const details = page.getByTestId('run-inspector');
+  const items = details.getByTestId('run-effort-turns').getByRole('listitem');
+  await page.getByTestId('run-row-r0').click();
+  await expect(items).toHaveCount(4);
+  await expect(items.nth(0)).toContainText('Первое обращение');
+  await expect(items.nth(0)).toContainText(formatShortDateTime(turns[0].at));
+  await expect(items.nth(0)).toContainText('Выбрано — Высокое (high)');
+  await expect(items.nth(0)).not.toContainText('Применено');
+  await expect(items.nth(1)).toContainText('Продолжение 1');
+  await expect(items.nth(1)).toContainText('Применено — Очень высокое (xhigh)');
+  await expect(items.nth(2)).toContainText('Не поддерживается');
+  await expect(items.nth(2)).toContainText('Haiku');
+  await expect(items.nth(3)).toContainText('Выбрано — по умолчанию');
+
+  await page.getByTestId('run-row-r1').click();
+  await expect(items).toHaveCount(5);
+  await expect(items.nth(1)).toContainText('Продолжение 8');
+  await details.getByRole('button', { name: 'Показать все обращения · 12' }).click();
+  await expect(items).toHaveCount(12);
+
+  await page.getByTestId('run-row-r3').click();
+  await expect(details).toContainText('В отчёте — Очень высокое (xhigh)');
+  await expect(items).toHaveCount(0);
+  await page.getByTestId('run-row-r4').click();
+  await expect(details).not.toContainText('Рассуждение (effort)');
+});
+
 test('failed, abandoned and silent runs say what is wrong', async ({ page }) => {
   const data = structuredClone(fixture);
   data.status.running[0].quietMs = 12 * 60_000;

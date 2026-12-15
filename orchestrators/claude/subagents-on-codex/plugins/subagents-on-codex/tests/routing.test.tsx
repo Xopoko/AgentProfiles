@@ -3803,6 +3803,71 @@ check('an effort suffix of a Gemini model gives way to a task effort only', asyn
   ])
 })
 
+const effortTurnsOf = (report: string) => {
+  const lines = report.split('\n## Task')[0]!.match(/^- Effort turns: .*$/gm) ?? []
+  expect(lines.length).toBe(1)
+  const turns = JSON.parse(lines[0]!.slice('- Effort turns: '.length)) as Record<string, unknown>[]
+  for (const turn of turns) {
+    expect(Object.keys(turn)).toEqual(['at', 'requested', 'applied', 'model'])
+    expect(turn.at).toMatch(/^\d{4}-\d\d-\d\dT/)
+  }
+  return turns.map(turn => [turn.requested, turn.applied, turn.model])
+}
+
+check('CLI reports keep the effort of every turn, also after a restore', async ($, f) => {
+  f.put(`${f.root}/.codex/models_cache.json`, JSON.stringify({ models: [{ slug: 'test-model', supported_reasoning_levels: [{ effort: 'low' }, { effort: 'high' }] }] }))
+  await f.start({ CODEX_SUBAGENTS_MODEL: 'test-model' })
+  await f.spawn({ prompt: '[effort: max] task' })
+  await f.step()
+  await f.step()
+  const first = ['max', 'high', 'test-model']
+  expect(effortTurnsOf(f.report())).toEqual([first])
+  expect(f.report()).toMatch(/^- Effort: high\n- Effort turns: /m)
+  await $.turn.start({ agentId: 'agent-1', turnId: 'turn-2', text: '[effort: low] continue' })
+  await f.step(0, 'agent-1', 'turn-2')
+  const second = ['low', 'low', 'test-model']
+  expect(effortTurnsOf(f.report())).toEqual([first, second])
+  f.put(`${f.root}/.claude/codex-subagents/reports/restored-effort.md`, f.report())
+  await $.turn.start({ agentId: 'restored-effort', turnId: 'turn-3', text: 'continue' })
+  await f.step(0, 'restored-effort', 'turn-3')
+  expect(effortTurnsOf(f.report('restored-effort'))).toEqual([first, second, [null, 'low', 'test-model']])
+  await f.spawn({}, 'no-effort')
+  await f.step(0, 'no-effort')
+  expect(effortTurnsOf(f.report('no-effort'))).toEqual([[null, null, 'test-model']])
+})
+
+check('native reports keep the effort of every turn and one entry for a rerouted turn', async (_, f) => {
+  f.put(schemePath(f), JSON.stringify(levelsScheme(f, [{ id: 'l1', executors: [{ ...opusCard, effort: 'medium' }, astraCard] }])))
+  await f.start()
+  await f.spawn()
+  await f.step()
+  const first = [null, 'medium', opusCard.model]
+  expect(effortTurnsOf(f.report())).toEqual([first])
+  f.put(`${f.root}/.claude/codex-subagents/reports/restored-native.md`, f.report())
+  await f.step(0, 'restored-native', 'turn-2')
+  expect(effortTurnsOf(f.report('restored-native'))).toEqual([first, first])
+  await f.spawn({ prompt: '[effort: high] task' }, 'rerouted')
+  f.refusedModels.add(opusCard.model)
+  f.spentModels.add(opusCard.model)
+  await f.step(0, 'rerouted')
+  expect(f.calls.length).toBe(1)
+  expect(effortTurnsOf(f.report('rerouted'))).toEqual([['high', 'high', astraCard.model]])
+})
+
+check('native agents without a scheme record their turns in the report written at spawn', async (_, f) => {
+  f.gatewayUp = true
+  await f.start({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:8796' })
+  await f.spawn({ prompt: '[model: sonnet] [effort: ultra] task' })
+  await f.step()
+  await f.step(1)
+  await f.step(0, 'agent-1', 'turn-2')
+  expect(f.report()).toMatch(/^- Effort: ultra\n- Effort turns: /m)
+  expect(effortTurnsOf(f.report())).toEqual([['ultra', 'max', 'sonnet'], [null, 'max', 'sonnet']])
+  await f.spawn({ prompt: '[model: local] [effort: low] task' }, 'local-agent')
+  await f.step(0, 'local-agent')
+  expect(effortTurnsOf(f.report('local-agent'))).toEqual([['low', null, 'local']])
+})
+
 check('a Workflow row counts agents that run in the Claude Code loop', async ($, f) => {
   f.put(schemePath(f), JSON.stringify(levelsScheme(f, [{ id: 'l1', executors: [astraCard] }, { id: 'l2', executors: [opusCard] }])))
   await f.start()

@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { parseReportHeader, reportRun, REPORT_HEADER_BYTES } from './history.mjs';
+import { parseReportHeader, readReportHeader, reportRun, REPORT_HEADER_BYTES } from './history.mjs';
 import { binaryLookup, claudeLimitKey, missingAgentIds, SUPPORTED_AGENTS } from './route.mjs';
 import { resolveAgentBinary } from './catalog.mjs';
 import {
@@ -565,8 +565,7 @@ async function findRunningAgents(ctx, now) {
         if (now - st.mtimeMs > RUNNING_STALE_MS + 5 * 60_000) continue;
 
         fh = await fs.open(item.filePath, 'r');
-        const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
-        const header = buf.toString('utf8', 0, bytesRead);
+        const { headerText: header } = await readReportHeader(fh, buf);
         if (!/^- Status:\s*running\s*$/im.test(header)) continue;
 
         const rec = parseReportHeader(header, {

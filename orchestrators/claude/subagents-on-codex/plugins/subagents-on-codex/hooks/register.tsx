@@ -957,11 +957,12 @@ let reportDir: string | undefined
 let tasksDir: string | undefined
 const reportWrites = new Map<string, Promise<void>>()
 
-function writeReport($: EngineInterface, path: string, lines?: string[]) {
+function writeReport($: EngineInterface, path: string, lines?: string[], edit?: (text: string) => string) {
   const pending = (reportWrites.get(path) ?? Promise.resolve())
     .then(async () => {
       if (lines) return writeAtomic($, path, lines.join('\n') + '\n')
       const current = await $.fs.read(path)
+      if (edit) return writeAtomic($, path, edit(current))
       if (/^- Status: running$/m.test(current.split('\n## Task', 1)[0] ?? '')) {
         await writeAtomic($, path, current.replace(/^- Updated: .+$/m, '- Updated: ' + new Date().toISOString()))
       }
@@ -969,6 +970,79 @@ function writeReport($: EngineInterface, path: string, lines?: string[]) {
   reportWrites.set(path, pending)
   return pending.then(() => {
     if (reportWrites.get(path) === pending) reportWrites.delete(path)
+  })
+}
+
+// The effort of every turn of an agent, by agent id: one entry a turn, which a retry
+// or a move to another executor updates. `turnId` is the turn of the last entry;
+// `launch` and `isWorkflow` tell what a native agent's first turn was asked for.
+type EffortTurn = { at: string; requested: string | null; applied: string | null; model: string }
+type EffortHistory = { turns: EffortTurn[]; turnId?: string; launch?: string; isWorkflow?: boolean }
+const effortHistory = new Map<string, EffortHistory>()
+
+const historyOf = (id: string) => {
+  const history: EffortHistory = effortHistory.get(id) ?? { turns: [] }
+  effortHistory.set(id, history)
+  return history
+}
+
+const turnEffortTag = (turnId: string) => readRoutingTags(turnText.get(turnId) ?? '').effort
+
+const startEffortTurn = (id: string, e: StepInput, requested?: string) => {
+  const history = historyOf(id)
+  if (e.index !== 0 || history.turnId === e.turnId) return
+  history.turnId = e.turnId
+  history.turns.push({ at: new Date().toISOString(), requested: requested ?? null, applied: null, model: '' })
+}
+
+const applyEffortTurn = (id: string, model: string, applied?: string) => {
+  const turn = effortHistory.get(id)?.turns.at(-1)
+  if (turn) Object.assign(turn, { applied: applied || null, model })
+}
+
+// Called once an executor is chosen, so a turn keeps the last one that was tried.
+const applyCliEffort = (r: Routed) => {
+  // An active profile can override the base config's effort.
+  const hasProfile = !!r.profile && r.profile !== STANDARD_PROFILE && !r.profileMissingFor
+  const fallback = r.harness === 'codex' && !hasProfile ? codexDefaultsOf(r).effort : undefined
+  applyEffortTurn(r.id, modelOf(r) || 'Codex config', effortOf(r) || fallback)
+}
+
+const noteNativeEffort = (id: string, route: NativeRoute, e: StepInput) => {
+  const history = historyOf(id)
+  const isLaunch = !history.turns.length && !route.startedExecution
+  const own = history.isWorkflow && e.effort !== undefined && sessionEffort !== undefined && String(e.effort) !== sessionEffort
+    ? String(e.effort) : undefined
+  startEffortTurn(id, e, turnEffortTag(e.turnId) ?? (isLaunch ? history.launch ?? own : undefined))
+  const { effort } = nativeStep(e, route)
+  applyEffortTurn(id, route.model, route.model === GATEWAY_LOCAL_MODEL || effort === undefined ? undefined : String(effort))
+}
+
+const effortTurnsLine = (id: string) => {
+  const turns = effortHistory.get(id)?.turns
+  return turns?.length ? [`- Effort turns: ${JSON.stringify(turns).replace(/[\u2028\u2029]/g, ' ')}`] : []
+}
+
+const restoreEffortTurns = (id: string, value?: string, launch?: string, isWorkflow?: boolean) => {
+  if (effortHistory.has(id)) return
+  let saved: unknown
+  try { saved = value && JSON.parse(value) } catch { saved = [] }
+  const level = (effort: unknown) => typeof effort === 'string' ? effort : null
+  const turns = (Array.isArray(saved) ? saved : []).flatMap((turn: unknown): EffortTurn[] =>
+    isSettingsObject(turn) && typeof turn.at === 'string' && typeof turn.model === 'string'
+      ? [{ at: turn.at, requested: level(turn.requested), applied: level(turn.applied), model: turn.model }] : [])
+  effortHistory.set(id, { turns, launch, isWorkflow })
+}
+
+// A native agent without a plan has its report written once, at spawn: only this line changes later.
+const saveEffortTurns = async ($: EngineInterface, id: string) => {
+  const [line] = effortTurnsLine(id)
+  if (!reportDir || !line) return
+  await writeReport($, `${reportDir}/${id}.md`, undefined, text => {
+    const head = text.split('\n## Task', 1)[0] ?? ''
+    const bare = head.replace(/^- Effort turns: .*\n/m, '')
+    const anchor = /^- Effort: /m.test(bare) ? /^- Effort: .*$/m : /^- Model: .*$/m
+    return bare.replace(anchor, field => `${field}\n${line}`) + text.slice(head.length)
   })
 }
 
@@ -999,6 +1073,7 @@ const saveReport = ($: EngineInterface, r: Routed, status: 'running' | 'complete
     `- ${sessionField}: ${line(r.threadId ?? 'not started yet')}`,
     ...(pending ? [] : [`- Model: ${line(modelOf(r) || 'Codex config')}${isDefaultModel ? ' (default)' : ''}`]),
     `- Effort: ${line(effortValue || `${name} config`)}${r.effort || (r.harness === 'antigravity' && !!effortValue) ? '' : ' (default)'}`,
+    ...effortTurnsLine(r.id),
     `- Profile: ${profile}${profileNote}`,
     `- Sandbox: ${agentSandbox(r)}`,
     `- Read only: ${r.isReadOnly}`,
@@ -1142,6 +1217,11 @@ async function* claudeStep($: EngineInterface, e: StepInput, next: StepNext): As
   const attempted: string[] = []
   while (true) {
     attempted.push(model)
+    const turn = e.agentId ? effortHistory.get(e.agentId)?.turns.at(-1) : undefined
+    if (e.agentId && turn && turn.model !== model) {
+      turn.model = model
+      await saveEffortTurns($, e.agentId)
+    }
     const run = next(model === e.model ? e : { ...e, model })
     const held: TurnStepChunk[] = []
     let isStreaming = false
@@ -1392,6 +1472,7 @@ const saveNativeReport = (
     `- Model: ${line(route.model)}`,
   ]
   if (route.effort) lines.push(`- Effort: ${line(route.effort)}`)
+  lines.push(...effortTurnsLine(id))
   if (route.executorId) lines.push(`- Executor: ${line(route.executorId)}`)
   if (route.sourceId) lines.push(`- Source: ${line(route.sourceId)}`)
   if (route.level !== undefined) lines.push(`- Level: ${route.level}`)
@@ -1439,6 +1520,7 @@ async function restoreNative($: EngineInterface, id: string) {
   const excluded = parseJson(field('Excluded executors') ?? '')
   const body = text.slice(head.length).replace(/^\r?\n## Task\r?\n(?:\r?\n)?/, '')
   const length = Number(field('Task length'))
+  restoreEffortTurns(id, field('Effort turns'), field('Requested effort'), agentType === 'workflow-agent' || field('Workflow') === 'true')
   const hasAnswer = Number.isSafeInteger(length) && length >= 0 && body.startsWith('\n\n## Report\n\n', length)
   native.set(id, {
     model, effort: field('Effort'), executorId, sourceId, level, startedAt, isReadOnly, routing,
@@ -1545,6 +1627,7 @@ const restoreFromReport = async ($: EngineInterface, id: string, settings = rout
     ? reportRouting : undefined
   const directEnvCopilot = harness === 'copilot' && !fallback && !settings.fromScheme &&
     (!executorId || !settings.executors.some(exec => exec.id === executorId))
+  restoreEffortTurns(id, field('Effort turns'))
   debug($, { ev: 'restore', id, harness, thread, cwd, account, executorId, sourceId, level })
   return {
     id,
@@ -4687,6 +4770,7 @@ export const register: Register = on => {
           route.routing = route.routedAgent.levelEvents
         }
         native.set(id, route)
+        Object.assign(historyOf(id), { launch: tagged.effort ?? callEffort, isWorkflow: !!e.workflow })
         if (e.workflow) {
           if (e.workflow.runId) rememberWorkflowAgent(workflowAgentsByRun, e.workflow.runId, id)
           if (e.tool_use_id) rememberWorkflowAgent(workflowAgentsByCall, e.tool_use_id, id)
@@ -4822,6 +4906,10 @@ export const register: Register = on => {
       if (!isEnabled && !routed.has(id) && !native.has(id)) return yield* claudeStep($, e, next)
       const nativeRoute = native.get(id) ?? (!routed.has(id) && !notCodex.has(id) && await restoreNative($, id) ? native.get(id) : undefined)
       if (nativeRoute) {
+        if (!next.signal.aborted) {
+          noteNativeEffort(id, nativeRoute, e)
+          if (e.index === 0 && !nativeRoute.routedAgent) await saveEffortTurns($, id)
+        }
         if (!nativeRoute.routedAgent && !nativeRoute.routing) return yield* claudeStep($, nativeStep(e, nativeRoute), next)
         const step = yield* plannedNativeStep($, id, nativeRoute, e, next)
         if (step) return step
@@ -4874,7 +4962,10 @@ export const register: Register = on => {
         r.profile ??= await profileFromDirectory($, r.cwd)
         $.ui.invalidate('ui.render')
         saveReport($, r, 'running')
-        const onThread = () => saveReport($, r, 'running')
+        const onThread = () => {
+          applyCliEffort(r)
+          return saveReport($, r, 'running')
+        }
         const run = runWithExecutors($, r, task, next.signal, onThread, e.index === 0 || !!r.excludedExecutors?.size)
         try {
           while (true) {
@@ -4918,6 +5009,7 @@ export const register: Register = on => {
         try {
           if (r.nativeContinuation) {
             const continuation = r.nativeContinuation
+            startEffortTurn(id, e, turnEffortTag(e.turnId))
             plan = deliver(yield* execute(continuation))
             r.nativeContinuation = undefined
           } else if (e.index === 0) {
@@ -4987,6 +5079,8 @@ export const register: Register = on => {
                   }
                   routed.delete(id)
                   native.set(id, route)
+                  startEffortTurn(id, e, tagged.effort ?? r.effort)
+                  noteNativeEffort(id, route, e)
                   await saveNativeReport($, id, route, r.description, r.agentType, r.cwd, tagged.text)
                   $.ui.invalidate('ui.render')
                   return yield* claudeStep($, nativeStep(e, route), next)
@@ -5063,6 +5157,8 @@ export const register: Register = on => {
               }
             }
             if (tagged?.effort) r.effort = tagged.effort
+            // A follow-up without a level of its own keeps the agent's, but asked for none.
+            startEffortTurn(id, e, tagged?.effort ?? (r.threadId || r.fallback ? undefined : r.effort))
             $.ui.invalidate('ui.render')
             if (!r.threadId && !r.fallback && r.isWorkflow && tagged) r.prompt = tagged.text
             plan = deliver(yield* execute(tagged ? tagged.text : r.prompt))
@@ -5125,6 +5221,7 @@ export const register: Register = on => {
             }
             routed.delete(id)
             native.set(id, route)
+            noteNativeEffort(id, route, e)
             await saveNativeReport($, id, route, r.description, r.agentType, r.cwd, r.prompt, error.reason, route.routedAgent ? 'running' : 'native')
             debug($, { ev: 'native.fallback', id, executor: error.exec.id, model: route.model, why: clip(error.reason) })
             $.ui.invalidate('ui.render')

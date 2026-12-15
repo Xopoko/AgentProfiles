@@ -20,6 +20,40 @@ const reportText = (value, max = 256) => typeof value === 'string' && value.trim
   ? value.trim().slice(0, max)
   : null;
 
+function parseEffortTurns(raw) {
+  if (!raw) return [];
+  let turns;
+  try { turns = JSON.parse(raw); } catch { return []; }
+  if (!Array.isArray(turns)) return [];
+  return turns.flatMap(turn => {
+    const at = toIso(dateField(turn?.at));
+    if (!at) return [];
+    return [{
+      at, requested: reportText(turn.requested, 32), applied: reportText(turn.applied, 32),
+      model: reportText(turn.model),
+    }];
+  });
+}
+
+// Long conversations can grow past the normal header buffer. Extend only
+// headers containing turn history, stopping before large tasks and answers.
+export async function readReportHeader(fh, buf) {
+  let { bytesRead } = await fh.read(buf, 0, buf.length, 0);
+  const first = buf.toString('utf8', 0, bytesRead);
+  if (bytesRead < buf.length || !first.includes('- Effort turns:') || first.includes('\n## Task')) {
+    return { headerText: first, bytesRead };
+  }
+  const chunks = [Buffer.from(buf)];
+  while (bytesRead < 4 * 1024 * 1024) {
+    const { bytesRead: n } = await fh.read(buf, 0, buf.length, bytesRead);
+    if (!n) break;
+    chunks.push(Buffer.from(buf.subarray(0, n)));
+    bytesRead += n;
+    if (n < buf.length || buf.includes('## Task')) break;
+  }
+  return { headerText: Buffer.concat(chunks).toString('utf8'), bytesRead };
+}
+
 function parseRouting(raw) {
   if (!raw) return { selection: null, events: [] };
   let routing;
@@ -196,6 +230,7 @@ export function parseReportHeader(headerText, meta) {
     resume: reportText(/^Continue with `([^`\r\n]+)`\.?\r?$/m.exec(head)?.[1], 512),
     failure: reportText(fields.get('Failure'), 400),
     effort: reportText(fields.get('Effort')),
+    effortTurns: parseEffortTurns(fields.get('Effort turns')),
     profile: reportText(fields.get('Profile')),
     files: fields.get('Files changed')?.split(', ').filter(Boolean),
     timestampMs,
@@ -239,6 +274,7 @@ export function reportRun(rec) {
     ...(rec.failure || (rec.status === 'failed' && rec.summary)
       ? { error: rec.failure || reportText(rec.summary, 400) } : {}),
     ...(rec.effort && { effort: rec.effort }),
+    ...(rec.effortTurns?.length && { effortTurns: rec.effortTurns }),
     ...(rec.profile && { profile: rec.profile }),
     ...(rec.files && { files: [...rec.files] }),
   };
@@ -383,8 +419,7 @@ export async function history(options = {}, envOpts) {
         let cached = reportCache.get(item.filePath);
         if (cached?.version !== version) {
           fh = await fs.open(item.filePath, 'r');
-          const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
-          const headerText = buf.toString('utf8', 0, bytesRead);
+          const { bytesRead, headerText } = await readReportHeader(fh, buf);
           const rec = parseReportHeader(headerText, {
             id: item.id,
             defaultOrch: item.defaultOrch,

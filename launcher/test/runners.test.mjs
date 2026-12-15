@@ -724,6 +724,15 @@ describe('agent runners and exhaustion migration', () => {
       assert.equal(qWait.agents[0].answer, 'Turn 2: Queued follow-up');
       assert.equal(queuedCalls[1].threadId, 'thr-q');
       assert.deepEqual(queuedCalls.map(c => c.effort), ['high', 'low']);
+      const { recentRuns } = await history({ days: 7 }, { home: dir, env: { USERPROFILE: dir }, now: () => now });
+      const levels = id => recentRuns.find(run => run.id === id).effortTurns
+        .map(turn => [turn.requested, turn.applied, turn.model]);
+      assert.deepEqual(levels(started.id), [
+        ['max', 'xhigh', 'gemini-4-neon-xhigh'], ['medium', 'medium', 'gemini-4-neon-medium'],
+      ]);
+      assert.deepEqual(levels(qStart.id), [
+        [null, 'high', 'gemini-4-neon-high'], ['low', 'low', 'gemini-4-neon-low'],
+      ]);
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
     }

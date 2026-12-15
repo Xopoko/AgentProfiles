@@ -147,6 +147,8 @@
   text-overflow: ellipsis;
 }
 .ap-run-table small[data-tone] { white-space: normal; }
+/* A narrow column wraps the effort instead of cutting it off. */
+.ap-run-table .ap-run-effort-cell { white-space: normal; overflow-wrap: anywhere; }
 .ap-run-table small[data-tone="warn"] { color: var(--warn); }
 .ap-run-table small[data-tone="danger"] { color: var(--danger); }
 
@@ -290,6 +292,22 @@
 }
 .ap-run-result .ap-run-error { color: var(--text-2); font-family: var(--mono); font-size: 13px; }
 .ap-run-unfold { margin: 6px 0 0 -8px; }
+
+.ap-run-effort ol { margin: 14px 0 0; padding: 0; list-style: none; }
+.ap-run-effort li { line-height: 1.4; }
+.ap-run-effort li + li { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.ap-run-effort li + li.is-after-gap { border-top: 1px dashed var(--line-strong); }
+.ap-run-effort .ap-run-step-head { flex-wrap: wrap; gap: 0 10px; }
+.ap-run-effort strong { font-weight: 570; }
+.ap-run-effort time { color: var(--text-3); font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ap-run-effort li :is(p, small) {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-2);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.ap-run-effort li p[data-tone="warn"] { color: var(--warn); }
 
 .ap-run-timeline {
   margin: 20px 0 0;

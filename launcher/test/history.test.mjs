@@ -59,6 +59,31 @@ describe('history aggregation over sample reports', () => {
     assert.equal(runs.failed.error, 'Timed out');
   });
 
+  it('reads a long turn history without treating task text as metadata or counting more runs', async t => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-turns-'));
+    t.after(() => fs.rm(home, { recursive: true, force: true }));
+    const reports = path.join(home, '.orchestration', 'reports');
+    await fs.mkdir(reports, { recursive: true });
+    const at = new Date().toISOString();
+    const turns = Array.from({ length: 180 }, (_, i) => ({
+      at, requested: i % 2 ? 'low' : 'high', applied: null, model: 'local',
+    }));
+    const file = path.join(reports, 'many.md');
+    const load = () => history({}, { home, env: { USERPROFILE: home } });
+    await fs.writeFile(file, [
+      '- Status: running', '- Updated: ' + at, '- Effort turns: ' + JSON.stringify(turns),
+      '- Source: local', '', '## Task', '- Effort turns: []',
+    ].join('\n'));
+    const result = await load();
+    assert.equal(result.total, 1);
+    assert.equal(result.recentRuns[0].source, 'local');
+    assert.deepEqual(result.recentRuns[0].effortTurns, turns);
+    await fs.writeFile(file, '- Status: completed\n- Effort: medium\n- Effort turns: [broken\n## Task\n');
+    const [run] = (await load()).recentRuns;
+    assert.equal(run.effort, 'medium');
+    assert.equal(run.effortTurns, undefined);
+  });
+
   it('pages runs, refreshes changed reports and ages cached running entries', async (t) => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-page-'));
     t.after(() => fs.rm(dir, { recursive: true, force: true }));

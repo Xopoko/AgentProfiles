@@ -3,7 +3,7 @@ import {
   Activity, ArrowLeft, ArrowRight, ArrowUpRight, Check, CircleAlert, CircleHelp,
   Eye, ListOrdered, Pause, PencilLine, Unplug, X,
 } from 'lucide-react';
-import { agentLabel, modelLabel } from '../domain/catalog.js';
+import { agentLabel, effortLabel, modelLabel, sameModel } from '../domain/catalog.js';
 import { formatClock, formatShortDate, formatShortDateTime, formatTimeHM, shortFolderName } from '../domain/format.js';
 import { queueExecutors } from '../domain/queue.js';
 import { EVENT_KINDS, fallbackText, parseFallback, reasonText } from '../domain/reasons.js';
@@ -15,6 +15,8 @@ const PAGE_SIZE = 15;
 const QUIET_MS = 3 * 60_000;
 const LOST_MS = 30 * 60_000;
 const LONG_SUMMARY = 280;
+const MAX_TURNS = 6;
+const LAST_TURNS = 4;
 const TIME_FORMAT = new Intl.DateTimeFormat('ru-RU', {
   hour: '2-digit',
   minute: '2-digit',
@@ -108,6 +110,17 @@ function movedFrom(run, names, catalog) {
   const account = names.sources.get(source) || source;
   if (account && account !== accountOf(run, names)) return account;
   return card.model && card.model !== run.model ? modelLabel(card.model, catalog) : null;
+}
+
+const isDefaultEffort = (effort) => effort == null || effort === 'default';
+const effortText = (effort) => (isDefaultEffort(effort) ? 'по умолчанию' : effortLabel(effort));
+const turnsOf = (run) => (Array.isArray(run.effortTurns) ? run.effortTurns.filter(Boolean) : []);
+
+// The effort chosen last, or null when the report says nothing about it.
+function chosenEffort(run) {
+  const last = turnsOf(run).at(-1);
+  if (last) return last.requested ?? 'default';
+  return run.effort || null;
 }
 
 function StatusMark({ run }) {
@@ -261,6 +274,52 @@ function RunSummary({ text }) {
   );
 }
 
+function EffortTurn({ turn, index, showModel, catalog }) {
+  const chosen = !isDefaultEffort(turn.requested);
+  const differs = !isDefaultEffort(turn.applied) && turn.applied !== turn.requested;
+  return (
+    <>
+      <div className="ap-run-step-head">
+        <strong>{index ? `Продолжение ${index}` : 'Первое обращение'}</strong>
+        <time dateTime={turn.at || undefined}>{formatShortDate(turn.at)}, {timeLabel(turn.at)}</time>
+      </div>
+      <p>Выбрано — {effortText(turn.requested)}</p>
+      {chosen && turn.applied === null && <p data-tone="warn">Не поддерживается</p>}
+      {differs && <p data-tone={chosen ? 'warn' : undefined}>Применено — {effortText(turn.applied)}</p>}
+      {showModel && turn.model && <small>{modelLabel(turn.model, catalog)}</small>}
+    </>
+  );
+}
+
+// A long conversation keeps its first and latest turns in sight; the rest unfolds.
+function RunEffort({ run, catalog }) {
+  const [open, setOpen] = useState(false);
+  const turns = turnsOf(run);
+  if (!turns.length && !run.effort) return null;
+  const long = turns.length > MAX_TURNS;
+  const lastFrom = turns.length - LAST_TURNS;
+  const showModel = turns.some((turn) => turn.model && !sameModel(turn.model, run.model));
+  return (
+    <section className="ap-section ap-run-effort">
+      <h3>Рассуждение (effort)</h3>
+      {turns.length ? (
+        <ol data-testid="run-effort-turns">
+          {turns.map((turn, index) => (!long || open || index === 0 || index >= lastFrom) && (
+            <li key={index} className={long && !open && index === lastFrom ? 'is-after-gap' : undefined}>
+              <EffortTurn {...{ turn, index, showModel, catalog }} />
+            </li>
+          ))}
+        </ol>
+      ) : <p className="ap-run-note">В отчёте — {effortText(run.effort)}</p>}
+      {long && (
+        <button type="button" className="ap-link ap-run-unfold" aria-expanded={open} onClick={() => setOpen(!open)}>
+          {open ? 'Свернуть' : `Показать все обращения · ${turns.length}`}
+        </button>
+      )}
+    </section>
+  );
+}
+
 function RunDetails({ runs, run, onPick, onNavigate, onClose, names, catalog, nowMs, cardIds }) {
   const active = run.status === 'running';
   const quiet = quietOf(run);
@@ -352,6 +411,7 @@ function RunDetails({ runs, run, onPick, onNavigate, onClose, names, catalog, no
               : mode && <p className="ap-run-note">{mode}</p>}
           </section>
         )}
+        <RunEffort key={`effort-${run.id}`} run={run} catalog={catalog} />
         <RunTimeline run={run} names={names} catalog={catalog} nowMs={nowMs} />
       </div>
       {run.executor && cardIds.has(run.executor) && (
@@ -478,6 +538,7 @@ export function RunsView({
                     const subtitle = [run.orchestrator && agentLabel(run.orchestrator, catalog),
                       run.cwd && shortFolderName(run.cwd)].filter(Boolean).join(' · ');
                     const name = modelLabel(run.model, catalog);
+                    const effort = chosenEffort(run);
                     const account = accountOf(run, names) || '—';
                     const from = movedFrom(run, names, catalog);
                     const quiet = quietOf(run);
@@ -501,7 +562,15 @@ export function RunsView({
                         <td><span className="ap-row ap-run-model-cell" title={name}>
                           {run.model && <ModelGlyph modelId={run.model} agentId={run.agent} size={21} catalog={catalog} />}
                           <span>{name}</span>
-                        </span></td>
+                        </span>
+                          {effort && (
+                            <small className="ap-run-effort-cell" title={run.effortTurns?.length
+                              ? `Обращений — ${run.effortTurns.length}. Последний выбор — ${effortText(effort)}`
+                              : `В отчёте — ${effortText(effort)}`}>
+                              Effort · {isDefaultEffort(effort) ? effortText(effort) : effort}
+                            </small>
+                          )}
+                        </td>
                         <td className="ap-run-source" title={from ? `${account}, переезд с ${from}` : account}>
                           {account}
                           {from && <small>переезд с {from}</small>}

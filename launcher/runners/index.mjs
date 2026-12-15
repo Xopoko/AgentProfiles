@@ -182,6 +182,10 @@ function assignmentEvents(route, at) {
   ].slice(-8);
 }
 
+function effortTurn(at, requested, route) {
+  return { at, requested: requested || null, applied: route.effort || null, model: route.model };
+}
+
 function formatProgressNote(agent, nowMs) {
   const startedMs = Date.parse(agent.startedAt);
   const mins = Number.isFinite(startedMs) ? Math.max(0, Math.floor((nowMs - startedMs) / 60_000)) : 0;
@@ -397,6 +401,7 @@ export class AgentManager {
         : null,
       routingSelection: route.selectionPlan?.metadata,
       routingEvents: assignmentEvents(route, startedAt),
+      effortTurns: [effortTurn(startedAt, requestedEffort, route)],
       queue: [],
       abortController: null,
       turnPromise: null,
@@ -440,6 +445,7 @@ export class AgentManager {
       agent: agent.route.agent,
       model: agent.route.model,
       effort: agent.route.effort,
+      effortTurns: [...agent.effortTurns],
       profile: agent.profile,
       profileMissingFor: agent.profileMissingFor,
       sandbox: agent.sandbox,
@@ -504,6 +510,7 @@ export class AgentManager {
       agent.routingTask.effort = effort;
       agent.route = withTaskEffort(agent.route, effort);
     }
+    agent.effortTurns.push(effortTurn(new Date(this.ctx.now()).toISOString(), effort, agent.route));
     return text;
   }
 
@@ -796,6 +803,9 @@ export class AgentManager {
     agent.routingEvents = agent.routingEvents.slice(-8);
     if (!localRoute(next) && agent.releaseLocal) await this._releaseLocal(agent);
     agent.route = next;
+    // A fallback continues the same request, possibly at a different supported level.
+    const turn = agent.effortTurns.at(-1);
+    agent.effortTurns[agent.effortTurns.length - 1] = effortTurn(turn.at, turn.requested, next);
     agent.threadId = null;
     agent.fallbackReason = reason === 'source-exhausted' ? `${failedExecutor} exhausted` : `${failedExecutor}: ${reason}`;
     agent.activity = `migrating to ${next.executor}`;
