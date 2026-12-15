@@ -1,7 +1,7 @@
 // Keep the ordinary schemas as the source of constraints and read-only hints.
 export function economyTools(tools, mode) {
   const descriptions = {
-    agent_models: 'Current choices for manual or lead selection.',
+    agent_models: 'Optional refresh after settings changes or on catalog overflow. Skip for normal launches.',
     agent_read: 'Inspect only. Pass id to continue a reader.',
     agent_start: 'Delegate edits.',
     agent_message: 'Send only changes to an existing session. Queues if busy.',

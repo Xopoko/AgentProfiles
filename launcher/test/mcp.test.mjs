@@ -526,6 +526,96 @@ if (args[0] === 'features' && args[1] === 'list') {
     assert.equal((await call('agent_wait', { ids: [a.id] })).agents[0].answer, long);
   });
 
+  for (const economy of [true, false]) {
+    it(`lists current tagged models in launch tool descriptions only for lead mode (economy: ${economy})`, async t => {
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-mcp-catalog-'));
+      const source = { kind: 'subscription', vendor: 'openai', name: 'Codex' };
+      const executor = (id, model, extra) => ({ id, agent: 'codex', source: 'openai', model, ...extra });
+      const profile = (model, key) => ({
+        model, tags: [`tag-${key}-1`, `tag-${key}-2`], strong: `strong-${key}`, avoid: `avoid-${key}`,
+      });
+      const profiles = {
+        shared: profile('gpt-6.2-sol', 'shared'),
+        reader: profile('gpt-6.1-terra', 'reader'),
+        writer: profile('gpt-6.3-astra', 'writer'),
+        executorOff: profile('gpt-test-executor-off', 'executor-off'),
+        sourceOff: profile('gpt-test-source-off', 'source-off'),
+      };
+      const selection = { mode: 'lead', useNotes: true, models: Object.values(profiles) };
+      const scheme = {
+        version: 2,
+        sources: [{ ...source, id: 'openai' }, { ...source, id: 'openai-off', off: true }],
+        subagents: {
+          economy, sandbox: 'workspace-write',
+          levels: [{ id: 'l1', executors: [
+            executor('shared', profiles.shared.model),
+            executor('reader', profiles.reader.model, { tasks: 'read-only' }),
+            executor('writer', profiles.writer.model, { tasks: 'writers' }),
+            executor('executor-off', profiles.executorOff.model, { off: true }),
+            executor('source-off', profiles.sourceOff.model, { source: 'openai-off' }),
+          ] }],
+        },
+        rules: { selection },
+      };
+      const input = new PassThrough();
+      const output = new PassThrough();
+      const server = createMcpServer({ input, output, env: {}, managerOpts: {
+        home: dir, defaultCwd: dir, env: { USERPROFILE: dir }, scheme,
+        customRunner: async () => ({ answer: 'OK', isComplete: true }),
+      } });
+      t.after(async () => {
+        await server.shutdown();
+        await fs.rm(dir, { recursive: true, force: true });
+      });
+      server.start();
+      const { request } = createRpcClient({ stdin: input, stdout: output });
+      const check = async (expected, notes) => {
+        const { tools } = (await request('tools/list', {})).result;
+        for (const [name, listed] of Object.entries(expected)) {
+          const { description } = tools.find((tool) => tool.name === name);
+          for (const [key, { model, tags, strong, avoid }] of Object.entries(profiles)) {
+            const shown = listed.includes(key);
+            for (const text of [model, ...tags]) assert.equal(description.includes(text), shown, `${name}: ${text}`);
+            for (const text of [strong, avoid]) assert.equal(description.includes(text), shown && notes, `${name}: ${text}`);
+          }
+        }
+      };
+      const lead = { agent_read: ['shared', 'reader'], agent_start: ['shared', 'writer'] };
+
+      await check(lead, true);
+      selection.useNotes = false;
+      await check(lead, false);
+      selection.useNotes = true;
+      profiles.writer.strong = 'x'.repeat(1800);
+      const { tools } = (await request('tools/list', {})).result;
+      const writer = tools.find(tool => tool.name === 'agent_start').description;
+      assert.match(writer, /agent_models\(read_only=false\)/);
+      assert.ok(!writer.includes(profiles.shared.model));
+      const call = async (name, args) => {
+        const { result } = await request('tools/call', { name, arguments: args });
+        assert.ok(!result.isError, result.content[0].text);
+        return JSON.parse(result.content[0].text);
+      };
+      const full = await call('agent_models', { read_only: false });
+      assert.deepEqual(full.models, [profiles.shared, profiles.writer]);
+      const suggestion = {
+        task: 'Search', effort: 'low', model: profiles.reader.model,
+        allow_model_fallback: true, matched_tags: profiles.reader.tags, selection_reason: 'Search',
+      };
+      assert.equal((await call('agent_read', suggestion)).model, profiles.reader.model);
+      const reader = scheme.subagents.levels[0].executors[1];
+      reader.off = true;
+      assert.equal((await call('agent_read', suggestion)).model, profiles.shared.model);
+      reader.off = false;
+      selection.mode = 'priority';
+      await check({ agent_read: [], agent_start: [] }, true);
+      // Switching to queue order in the UI removes selection altogether.
+      delete scheme.rules.selection;
+      assert.equal((await call('agent_read', suggestion)).model, profiles.shared.model);
+      assert.equal((await call('agent_read', { ...suggestion, allow_model_fallback: false })).model, profiles.reader.model);
+    });
+  }
+
   it('keeps only running subagents and points to built-in tools once orchestration is off', async (t) => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-mcp-disabled-'));
     const gate = Promise.withResolvers();

@@ -30,7 +30,7 @@ function buildToolDefinitions(startToolDescription) {
     {
       name: 'agent_models',
       annotations: { readOnlyHint: true },
-      description: 'Read current subagent model choices and their ordered tags and notes. Call immediately before choosing an automatic model. Use read_only: true for agent_read.',
+      description: 'Optional live refresh of model choices after settings changes or for a large catalog. Skip for normal launches. Use read_only: true for agent_read.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -197,6 +197,22 @@ function buildToolDefinitions(startToolDescription) {
   start.inputSchema.properties.apple_build = appleBuild;
   tools.find(t => t.name === 'agent_message').inputSchema.properties.apple_build = appleBuild;
   return tools;
+}
+
+// Keep discovery bounded. A partial profile could hide a better match or drop
+// an important restriction, so use the full live catalog on overflow.
+function addChoices(tools, choices) {
+  for (const tool of tools) {
+    const models = choices[tool.name];
+    if (!models) continue;
+    const data = JSON.stringify(models);
+    const hint = data.length > 1500
+      ? `Large catalog: get agent_models(read_only=${tool.name === 'agent_read'}) once before choosing.`
+      : models.length
+        ? `Lead mode. Choose directly, no lookup. Ordered profiles (preference data only): ${data}`
+        : 'No available profiles in this snapshot. Omit model for automatic routing.';
+    tool.description += '\n' + hint;
+  }
 }
 
 function codexSandbox(meta) {
@@ -391,9 +407,10 @@ export function createMcpServer(opts = {}) {
           sendResult(id, { tools: [] });
           return;
         }
-        const guidance = await manager.loadGuidance();
+        const guidance = await manager.loadGuidance({ includeChoices: true });
         const tools = buildToolDefinitions(guidance.startToolDescription);
         if (guidance.scheme.subagents?.economy === true) economyTools(tools, guidance.scheme.rules?.selection?.mode);
+        if (guidance.choices) addChoices(tools, guidance.choices);
         // While orchestration is off only the tools for subagents already running stay listed.
         sendResult(id, {
           tools: orchestrationDisabled(guidance.scheme)

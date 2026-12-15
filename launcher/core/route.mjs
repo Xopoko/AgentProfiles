@@ -901,7 +901,7 @@ function describeRouteSkips(skipped) {
   }).join(' ');
 }
 
-function availableSelectionModels(scheme, task, state) {
+export function availableSelectionModels(scheme, task, state) {
   if (scheme.subagents?.enabled === false || orchestrationDisabled(scheme)) return [];
   const selection = scheme.rules?.selection;
   const { eligible } = collectRouteCandidates(scheme, task, state);
@@ -1346,7 +1346,9 @@ export async function planningState(scheme, ctx, opts) {
   const hasSelection = Boolean(scheme.rules?.selection);
   const usesReserves = scheme.sources?.some((source) => source.reservePercent > 0);
   const readSnapshot = () => readReserveSnapshot(ctx, scheme);
-  const needsRefresh = usesReserves && !opts.skipPreRunProbe && !opts.customRunner;
+  // Listing tools must not launch subscription probes. The actual launch checks
+  // the live reserve even if a client cached a previously available model.
+  const needsRefresh = usesReserves && !opts.discovery && !opts.skipPreRunProbe && !opts.customRunner;
   let reserveSnapshot = opts.reserveSnapshot;
   if (reserveSnapshot == null && (usesReserves || hasSelection)) {
     reserveSnapshot = needsRefresh
@@ -1523,6 +1525,9 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
   const rules = scheme?.rules ?? {};
   const guide = typeof rules.guide === 'string' ? rules.guide.trim() : '';
   const selection = rules.selection;
+  const routing = selection?.mode === 'lead'
+    ? 'Choose directly from the launch tool’s ordered profiles by task fit. Pass model, allow_model_fallback=true, matched_tags and a brief selection_reason. Ties favor earlier profiles. No match: omit model. Respect explicit user choices.'
+    : 'Launch directly. Omit model unless explicitly requested. Routing is automatic.';
   const accessAdvice = 'For external reads pass exact read_dirs to agent_read. Set apple_build on each trusted Xcode test/build turn. Request test results, let the worker choose commands. On blocked, address the reported cause before resuming the same id. Never count partial work as verified.';
   const effortAdvice = 'Choose effort afresh for each task and follow-up. Honor explicit requests. Use the lowest reliable level for the reasoning and risk involved. Raise it for unresolved uncertainty or failed attempts. Batch only similar effort.';
   const rawModelRules = Array.isArray(rules.models) ? rules.models : [];
@@ -1538,14 +1543,11 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
   });
 
   if (scheme.subagents?.economy === true) {
-    const routing = !selection ? modelLines.join('\n') : selection.mode === 'lead'
-      ? 'Consult agent_models first. Recommend by tags/notes with allow_model_fallback=true, matched_tags and selection_reason. Respect explicit choices.'
-      : 'Omit model unless requested. Priority and limits are automatic.';
     return {
       instructions: [
         'Delegate heavy reading to agent_read, edits to agent_start. Send paths, goal & checks once. Batch independent parts. Reuse id for related tasks. Prefer wait_sec or one agent_wait over polling.',
         'Handle trivial work directly. Verify key changes and blockers with targeted checks. Skip repeated reads and log dumps.',
-        accessAdvice, effortAdvice, routing, guide,
+        accessAdvice, effortAdvice, !selection && modelLines.length ? modelLines.join('\n') : routing, guide,
       ].filter(Boolean).join('\n'),
       startToolDescription: 'Delegate edits.',
       offeredModelRules,
@@ -1561,9 +1563,7 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
   const firstLine = withModels.length <= 245 ? withModels : baseFirst;
 
   const selectionAdvice = selection ? [
-    'Call agent_models shortly before delegating, with the same read_only you intend to use for agent_start. It returns current model IDs, free-form tags and optional user notes in preference order.',
-    'For lead mode, choose a model whose tags and notes match the meaning of the task. Use the earlier model when more than one fits equally. When none fits, omit model so the configured fallback is applied.',
-    'For a recommendation, pass model, allow_model_fallback: true, up to 8 matching tags as matched_tags, and a short user-facing selection_reason. Do not include hidden reasoning. You may send other suitable model IDs as alternative_models, in preference order.',
+    routing,
     'If the user explicitly names a model, pass that model with allow_model_fallback: false unless the user allows a replacement. In local or priority mode, omit model for automatic routing.',
     'The launcher checks permissions, availability, and limits itself. Model notes only describe preferences.',
   ].join('\n') : '';
@@ -1574,7 +1574,7 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
     accessAdvice, effortAdvice,
     '- `agent_read`: use for all read-only tasks. Pass cwd and task, then wait with `agent_wait`. This is the only launch tool to use in a read-only sandbox.',
     '- `agent_start`: launch a write-capable subagent in the background (returns `{ id, executor, agent, source, model, effort, level }` immediately). Start several independent subagents in parallel before waiting.',
-    '- `agent_models`: refresh available model choices before choosing a model. Settings may change during the session.',
+    '- `agent_models`: optional manual refresh after settings change or when the launch tool requests it. Skip for normal delegation.',
     '- `agent_wait`: wait for finished subagents (`mode: "all"` or `"any"`, optional `ids`, `timeout_sec`). Returns final answers for completed agents and progress notes for still-running ones.',
     '- `agent_message`: send a follow-up message on an agent\'s existing thread/session (queued automatically if the agent is still running).',
     '- `agent_list`: list tracked agents and their current status/progress.',

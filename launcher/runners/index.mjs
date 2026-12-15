@@ -5,9 +5,11 @@ import { localRoute, reserveLocalAgent, startsCyberfrost, ensureCyberfrost } fro
 import { createContext } from '../core/paths.mjs';
 import {
   ORCHESTRATION_DISABLED_MESSAGE,
+  availableSelectionModels,
   buildOrchestratorGuidance,
   loadRoutingModelData,
   orchestrationDisabled,
+  planningState,
   readRoutingTags,
   readSelectionCatalog,
   resolveModelAlias,
@@ -271,10 +273,22 @@ export class AgentManager {
   /**
    * Load the latest scheme + model data and build orchestrator guidance.
    */
-  async loadGuidance() {
+  async loadGuidance({ includeChoices = false } = {}) {
     const scheme = await this._currentScheme();
     if (orchestrationDisabled(scheme)) {
       return { scheme, modelData: {}, ...buildOrchestratorGuidance(scheme) };
+    }
+    // Both tool descriptions use the same snapshot, with separate access filters.
+    if (includeChoices && scheme.rules?.selection?.mode === 'lead' && scheme.subagents?.enabled !== false) {
+      const state = await planningState(scheme, this.ctx, { ...this.opts, discovery: true });
+      return {
+        scheme,
+        ...buildOrchestratorGuidance(scheme, state),
+        choices: {
+          agent_read: availableSelectionModels(scheme, { readOnly: true }, state),
+          agent_start: availableSelectionModels(scheme, { readOnly: false }, state),
+        },
+      };
     }
     const modelData = await loadRoutingModelData(scheme, this.ctx, {
       ...this.opts,
@@ -348,7 +362,11 @@ export class AgentManager {
     const readDirs = await readDirectories(params.read_dirs, readOnly);
     if (readOnly && params.apple_build) throw new Error('apple_build requires a writer.');
     const taggedChoice = scheme.rules?.selection && tagged.model;
-    const requestedModel = taggedChoice || paramModel || tagged.model;
+    // A cached lead recommendation must not turn into an explicit model pin
+    // after switching to queue order or local selection.
+    const staleRecommendation = scheme.rules?.selection?.mode !== 'lead'
+      && params.allow_model_fallback === true && (params.matched_tags || params.selection_reason);
+    const requestedModel = taggedChoice || (staleRecommendation ? undefined : paramModel) || tagged.model;
     const routingTask = {
       text: taskText,
       model: requestedModel,
