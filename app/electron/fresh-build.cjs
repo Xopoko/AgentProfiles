@@ -4,6 +4,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const INPUTS = ['src', 'index.html', 'vite.config.js', 'package.json', 'package-lock.json'];
+if (process.platform === 'darwin') {
+  INPUTS.push('electron', 'assets', 'scripts', '../launcher/core', '../launcher/runners', '../launcher/mcp.mjs');
+}
 
 // A folder's own mtime changes when files are added, removed or renamed in it.
 function newestMtime(target) {
@@ -29,10 +32,10 @@ function needsBuild(root) {
   return INPUTS.some((input) => newestMtime(path.join(root, input)) > builtAt);
 }
 
-// Runs Vite with Electron's own Node, so no console window and no system Node are needed.
+// Runs the build script with Electron's own Node, so no console window and no system Node are needed.
 function build(root) {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [path.join(root, 'node_modules', 'vite', 'bin', 'vite.js'), 'build'], {
+    const child = spawn(process.execPath, [path.join(root, 'scripts', 'build.mjs')], {
       cwd: root,
       env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
       windowsHide: true,

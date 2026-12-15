@@ -2,6 +2,8 @@ import { test, expect } from '@playwright/test';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { installMacApp } from '../scripts/install-macos.mjs';
 import freshBuild from '../electron/fresh-build.cjs';
 
 function project() {
@@ -40,5 +42,29 @@ test('the interface is rebuilt only when it is missing or older than its sources
     expect(freshBuild.needsBuild(root)).toBe(true);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('macOS install replaces only our bundle and includes the standalone launcher', () => {
+  test.skip(process.platform !== 'darwin');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'orch-install-'));
+  const bundle = path.join(directory, 'AgentProfiles.app');
+  const contents = path.join(bundle, 'Contents');
+  const plist = path.join(contents, 'Info.plist');
+  try {
+    fs.mkdirSync(contents, { recursive: true });
+    fs.writeFileSync(plist, JSON.stringify({ CFBundleIdentifier: 'org.example.other' }));
+    expect(() => installMacApp(directory)).toThrow('другое приложение');
+    expect(JSON.parse(fs.readFileSync(plist)).CFBundleIdentifier).toBe('org.example.other');
+    fs.writeFileSync(plist, JSON.stringify({ CFBundleIdentifier: 'com.xopoko.AgentProfiles' }));
+    installMacApp(directory);
+    expect(fs.readdirSync(directory)).toEqual(['AgentProfiles.app']);
+    for (const file of ['MacOS/AgentProfiles', 'Resources/AgentProfiles.icns', 'Resources/app/dist/index.html',
+      'Resources/launcher/core/index.mjs', 'Resources/launcher/mcp.mjs', 'Resources/launcher/runners/index.mjs']) {
+      expect(fs.existsSync(path.join(contents, file))).toBe(true);
+    }
+    execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', bundle]);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
   }
 });

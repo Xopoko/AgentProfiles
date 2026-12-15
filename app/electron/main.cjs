@@ -7,14 +7,16 @@ const { pathToFileURL } = require('node:url');
 const freshBuild = require('./fresh-build.cjs');
 const { historyQuery, zoomStep, savedZoom } = require('./helpers.cjs');
 
-app.setName('Оркестрация');
+const appName = process.platform === 'darwin' ? 'AgentProfiles' : 'Оркестрация';
+app.setName(appName);
+if (process.platform === 'darwin') app.setPath('userData', path.join(app.getPath('appData'), 'Оркестрация'));
 if (process.env.ORCHESTRATION_TEST_DATA) app.setPath('userData', process.env.ORCHESTRATION_TEST_DATA);
 const single = process.env.ORCHESTRATION_MULTI_INSTANCE === '1' || app.requestSingleInstanceLock();
 if (!single) app.quit();
 
 const root = path.resolve(__dirname, '..');
 const corePath = path.resolve(root, '..', 'launcher', 'core', 'index.mjs');
-const devUrl = process.env.VITE_DEV_SERVER_URL || '';
+const devUrl = app.isPackaged ? '' : process.env.VITE_DEV_SERVER_URL || '';
 const uiFile = path.join(root, 'dist', 'index.html');
 const uiUrl = devUrl || pathToFileURL(uiFile).href;
 const STATUS_POLL_MS = 15000;
@@ -182,7 +184,7 @@ async function confirmCloseAfterUpdate() {
   try {
     ({ response } = await dialog.showMessageBox(win, {
       type: 'question',
-      title: 'Оркестрация',
+      title: appName,
       message: `${names} ${updatingAgents.size > 1 ? 'обновляются' : 'обновляется'}.`,
       detail: 'Закрыть окно, когда обновление закончится?',
       buttons: ['Закрыть после обновления', 'Не закрывать'],
@@ -397,8 +399,8 @@ function createWindow() {
     minWidth: 1100,
     minHeight: 700,
     show: false,
-    title: 'Оркестрация',
-    icon: path.join(root, 'assets', 'icon.ico'),
+    title: appName,
+    icon: process.platform === 'darwin' ? undefined : path.join(root, 'assets', 'icon.ico'),
     backgroundColor: chrome().color,
     titleBarStyle: 'hidden',
     titleBarOverlay: { ...chrome(), height: 64 },
@@ -461,6 +463,7 @@ function createWindow() {
     }
   });
 
+  win.on('page-title-updated', (event) => event.preventDefault());
   loadUi();
 }
 
@@ -469,14 +472,14 @@ async function loadUi() {
     win.loadURL(devUrl);
     return;
   }
-  if (freshBuild.needsBuild(root)) {
+  if (!app.isPackaged && freshBuild.needsBuild(root)) {
     try {
       await freshBuild.build(root);
     } catch (err) {
       const hasOld = fs.existsSync(uiFile);
       await dialog.showMessageBox({
         type: hasOld ? 'warning' : 'error',
-        title: 'Оркестрация',
+        title: appName,
         message: hasOld ? 'Не удалось собрать свежую версию, открываю прошлую.' : 'Не удалось собрать окно.',
         detail: String(err?.message || err).slice(-1500),
       });

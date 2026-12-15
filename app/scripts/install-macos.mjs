@@ -1,0 +1,82 @@
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+
+const root = path.resolve(import.meta.dirname, '..');
+const name = 'AgentProfiles';
+const identifier = 'com.xopoko.AgentProfiles';
+const require = createRequire(import.meta.url);
+
+function makeIcon(stage, output) {
+  const icons = path.join(stage, name + '.iconset');
+  fs.mkdirSync(icons);
+  for (const size of [16, 32, 128, 256, 512]) {
+    for (const scale of [1, 2]) {
+      const pixels = String(size * scale);
+      const file = `icon_${size}x${size}${scale === 2 ? '@2x' : ''}.png`;
+      execFileSync('/usr/bin/sips', ['-s', 'format', 'png', '-z', pixels, pixels,
+        path.join(root, 'assets/icon.svg'), '--out', path.join(icons, file)]);
+    }
+  }
+  execFileSync('/usr/bin/iconutil', ['-c', 'icns', icons, '-o', output]);
+}
+
+function assemble(stage, bundle) {
+  const electron = path.resolve(require('electron'), '../../..');
+  execFileSync('/usr/bin/ditto', [electron, bundle]);
+  const contents = path.join(bundle, 'Contents');
+  const resources = path.join(contents, 'Resources');
+  const plist = path.join(contents, 'Info.plist');
+  const { version, main, type } = require('../package.json');
+  fs.renameSync(path.join(contents, 'MacOS/Electron'), path.join(contents, 'MacOS', name));
+  fs.unlinkSync(path.join(resources, 'default_app.asar'));
+  fs.unlinkSync(path.join(resources, 'electron.icns'));
+  execFileSync('/usr/bin/plutil', ['-remove', 'ElectronAsarIntegrity', plist]);
+  for (const [key, value] of Object.entries({
+    CFBundleName: name, CFBundleDisplayName: name, CFBundleExecutable: name,
+    CFBundleIdentifier: identifier, CFBundleIconFile: name + '.icns',
+    CFBundleVersion: version, CFBundleShortVersionString: version,
+  })) {
+    execFileSync('/usr/bin/plutil', ['-replace', key, '-string', value, plist]);
+  }
+  makeIcon(stage, path.join(resources, name + '.icns'));
+
+  const app = path.join(resources, 'app');
+  fs.mkdirSync(app);
+  fs.writeFileSync(path.join(app, 'package.json'), JSON.stringify({ name, version, main, type }));
+  for (const dir of ['dist', 'electron']) {
+    fs.cpSync(path.join(root, dir), path.join(app, dir), { recursive: true });
+  }
+  for (const file of ['core', 'runners', 'mcp.mjs']) {
+    fs.cpSync(path.join(root, '../launcher', file), path.join(resources, 'launcher', file), { recursive: true });
+  }
+  execFileSync('/usr/bin/codesign', ['--force', '--deep', '--sign', '-', bundle]);
+  execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', bundle]);
+}
+
+export function installMacApp(directory) {
+  const target = path.join(directory, name + '.app');
+  const stage = fs.mkdtempSync(path.join(directory, '.' + name + '-'));
+  const bundle = path.join(stage, name + '.app');
+  const previous = path.join(stage, 'previous.app');
+  try {
+    if (fs.existsSync(target)) {
+      const id = execFileSync('/usr/bin/plutil', ['-extract', 'CFBundleIdentifier', 'raw',
+        path.join(target, 'Contents/Info.plist')], { encoding: 'utf8' }).trim();
+      if (id !== identifier) throw new Error(`В ${target} находится другое приложение.`);
+    }
+    assemble(stage, bundle);
+    if (fs.existsSync(target)) fs.renameSync(target, previous);
+    try {
+      fs.renameSync(bundle, target);
+    } catch (error) {
+      if (fs.existsSync(previous)) fs.renameSync(previous, target);
+      throw error;
+    }
+    console.log(`Установлено: ${target}`);
+    fs.rmSync(previous, { recursive: true, force: true });
+  } finally {
+    if (!fs.existsSync(previous)) fs.rmSync(stage, { recursive: true, force: true });
+  }
+}
