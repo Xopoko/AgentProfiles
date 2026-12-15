@@ -1046,7 +1046,7 @@ const saveEffortTurns = async ($: EngineInterface, id: string) => {
   })
 }
 
-const saveReport = ($: EngineInterface, r: Routed, status: 'running' | 'completed' | 'cut off' | 'failed', answer = '', files: string[] = []): Promise<void> => {
+const saveReport = ($: EngineInterface, r: Routed, status: 'running' | 'completed' | 'cut off' | 'failed' | 'blocked', answer = '', files: string[] = []): Promise<void> => {
   if (!reportDir) return Promise.resolve()
   const line = (value: string) => value.replace(/[\r\n\u2028\u2029]+/g, ' ')
   const pending = r.routing && !r.executorId
@@ -1092,6 +1092,7 @@ const saveReport = ($: EngineInterface, r: Routed, status: 'running' | 'complete
     if (r.effort) lines.push(`- Requested effort: ${line(r.effort)}`)
   }
   if (r.accountResets) lines.push(`- Usage resets: ${line(r.accountResets)}`)
+  if (status === 'blocked') lines.push(`- Failure: ${line(answer.split('\n')[0]!.replace(/^BLOCKED: /, ''))}`)
   if (status === 'failed' && r.fallbackFailure) lines.push(`- Failure: ${line(r.fallbackFailure)}`)
   if (files.length) lines.push(`- Files changed: ${line(files.join(', '))}`)
   if (!pending && (status === 'running' || status === 'cut off')) {
@@ -1780,6 +1781,7 @@ type HarnessRun = {
   exitCode: number | null
   stderrTail: string
   isComplete: boolean
+  agyIssue?: 'blocked' | 'failed'
   usageLimitEvent?: boolean
   usageLimitStderr?: boolean
   // Codex printed its exact usage-limit code: a limit even beside a generic error event.
@@ -3188,7 +3190,7 @@ async function* runWithExecutors(
           ? yield* runAntigravity($, r, exec, input, signal, onThread)
           : yield* runCopilotTurn($, r, exec, src, input, signal, onThread)
         const quotaError = quotaErrorOf(harness === 'antigravity' ? 'antigravity' : harness === 'local' ? 'local' : 'copilot', run)
-        if (signal.aborted || !quotaError && (run.isComplete && run.answer.trim() || !inFallback)) {
+        if (signal.aborted || !quotaError && (run.agyIssue || run.isComplete && run.answer.trim() || !inFallback)) {
           keepRoute = true
           return run
         }
@@ -3339,7 +3341,7 @@ async function* runAntigravity(
     }))
   } else if (sandbox === 'workspace-write') {
     argv.push('--sandbox', '--mode', 'accept-edits', '--settings', JSON.stringify({
-      toolPermission: 'request-review',
+      toolPermission: 'proceed-in-sandbox',
       enableTerminalSandbox: true,
       permissions: { deny: ['unsandboxed(*)'] },
     }))
@@ -3351,7 +3353,9 @@ async function* runAntigravity(
   const input = JSON.stringify({ event: 'user', message: { content: text } }) + '\n'
   debug($, { ev: 'antigravity.start', resume: r.threadId, executor: exec.id, model, effort, input: clip(text) })
 
-  return yield* runProcess($, r.harness, { argv, cwd: r.cwd, input, env: HIDDEN_ENV }, signal, (ev, run) => {
+  let denied = false
+  let toolAfterText = false
+  const result = yield* runProcess($, r.harness, { argv, cwd: r.cwd, input, env: HIDDEN_ENV }, signal, (ev, run) => {
     const conversation = ev.event === 'init' ? ev.conversation_id : ev.event === 'result' ? ev.result?.conversation_id : undefined
     let note: string | undefined
     if (typeof conversation === 'string') {
@@ -3364,7 +3368,13 @@ async function* runAntigravity(
     }
     if (ev.event === 'result') {
       run.isComplete = ev.result?.status === 'SUCCESS'
-      if (typeof ev.result?.response === 'string' && (run.isComplete || ev.result.response)) run.answer = ev.result.response
+      const response = ev.result?.response
+      if (typeof response === 'string' && response.trim()) {
+        run.answer = response
+      } else if (run.isComplete) {
+        denied ||= Array.isArray(ev.result.denied_actions) && ev.result.denied_actions.length > 0
+        if (denied || toolAfterText || !run.answer.trim()) run.agyIssue = denied ? 'blocked' : 'failed'
+      }
       if (!run.isComplete) {
         run.errors.push(String(ev.result?.error ?? ev.result?.status ?? 'Missing Antigravity result'))
         rememberQuota(run, ev, GEMINI_LIMIT, { status: ev.result?.status, error: ev.result?.error, code: ev.result?.code })
@@ -3374,12 +3384,20 @@ async function* runAntigravity(
       rememberQuota(run, ev, GEMINI_LIMIT)
     } else if (ev.event === 'step_update') {
       const step = ev.step_update
+      if (step?.step_type === 'tool') {
+        toolAfterText = true
+        if (step.state === 'ERROR' && /permission check failed|user denied permission/i.test(step.tool_info?.error?.message)) denied = true
+      }
       if (step?.step_type === 'tool' && step.tool_name === 'run_command') {
         if (step.state === 'DONE') run.commands++
         const command = step.tool_info?.parameters?.CommandLine
         return { activity: typeof command === 'string' ? commandActivity(command) : 'running a command' }
       }
       if (step?.step_type === 'agent_response' && typeof step.text_delta === 'string') {
+        if (toolAfterText && step.text_delta.trim()) {
+          run.answer = ''
+          toolAfterText = false
+        }
         const first = !run.answer
         run.answer += step.text_delta
         return { activity: 'writing its answer', note: first ? 'Gemini · writing its answer' : undefined }
@@ -3387,6 +3405,14 @@ async function* runAntigravity(
     }
     return { note }
   })
+  // The tool may already have modified files. Do not retry on another executor.
+  if (result.agyIssue) {
+    if (/headless mode cannot prompt|auto-denied/i.test(result.stderrTail)) result.agyIssue = 'blocked'
+    result.answer = result.agyIssue === 'blocked'
+      ? 'BLOCKED: AGY could not obtain tool permission in headless mode. Check partial changes before continuing.'
+      : 'AGY returned no final answer. Check changes and ask for a summary on the same thread.'
+  }
+  return result
 }
 
 const COPILOT_PROMPT_LIMIT = 24_000
@@ -4972,7 +4998,8 @@ export const register: Register = on => {
                 return ''
               }
               const answer = formatAnswer(r, step.value)
-              await saveReport($, r, step.value.answer ? step.value.isComplete ? 'completed' : 'cut off' : 'failed', answer, step.value.files)
+              const status = step.value.agyIssue ?? (step.value.answer ? step.value.isComplete ? 'completed' : 'cut off' : 'failed')
+              await saveReport($, r, status, answer, step.value.files)
               return answer
             }
             block = 1

@@ -944,6 +944,41 @@ check('a read-only Gemini fallback uses the sandbox, denies writes and keeps the
   expect(f.report()).toContain('- Sandbox: read-only')
 })
 
+check('an AGY permission refusal does not replay a possibly edited task on a fallback', async (_, f) => {
+  await startExhausted(f)
+  f.geminiEvents = [
+    { event: 'step_update', step_update: { step_type: 'agent_response', text_delta: 'Checking' } },
+    { event: 'step_update', step_update: { step_type: 'tool', state: 'ERROR', tool_name: 'run_command' } },
+    { event: 'result', result: { status: 'SUCCESS', response: '', denied_actions: [{ action: 'command' }] } },
+  ]
+  await f.spawn()
+  expect(f.input((await f.step()).chunks).message).toContain('BLOCKED:')
+  expect(f.report()).toContain('- Status: blocked')
+  expect(f.calls.length).toBe(1)
+})
+
+check('sandboxed Gemini accepts commands and keeps streamed answers when the summary is empty', async (_, f) => {
+  const scheme = levelsScheme(f, [{ id: 'l1', executors: [
+    { id: 'agy', agent: 'antigravity', source: 'google', model: 'gemini-4-neon-high' },
+  ] }])
+  scheme.sources.push({ id: 'google', kind: 'subscription', vendor: 'google', name: 'Google' })
+  f.put(schemePath(f), JSON.stringify(scheme))
+  await f.start()
+  f.geminiEvents = [
+    { event: 'step_update', step_update: { step_type: 'agent_response', text_delta: 'Done' } },
+    { event: 'result', result: { status: 'SUCCESS', response: '  ' } },
+  ]
+  await f.spawn()
+  expect(f.input((await f.step()).chunks).message).toBe('Done')
+  const settings = JSON.parse(option(f.calls[0]!.argv, '--settings') ?? '')
+  expect(settings.toolPermission).toBe('proceed-in-sandbox')
+  expect(settings.permissions.deny).toContain('unsandboxed(*)')
+  f.geminiEvents = [{ event: 'result', result: { status: 'SUCCESS', response: '' } }]
+  await f.spawn({}, 'empty')
+  expect(f.input((await f.step(0, 'empty')).chunks).message).toContain('no final answer')
+  expect(f.report('empty')).toContain('- Status: failed')
+})
+
 check('a zero-percent Gemini window persists its reset and skips to subscription Copilot auto', async ($, f) => {
   const { statePath, until } = await startExhausted(f)
   f.geminiUsage = 'Claude and GPT models\tWeekly Limit Remaining\t0%\t2099-01-01T00:00:00Z\n' +

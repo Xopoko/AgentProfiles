@@ -114,7 +114,7 @@ export async function runAntigravity(ctx, opts) {
       '--mode', 'accept-edits',
       '--settings',
       JSON.stringify({
-        toolPermission: 'request-review',
+        toolPermission: 'proceed-in-sandbox',
         enableTerminalSandbox: true,
         permissions: { deny: ['unsandboxed(*)'] },
       }),
@@ -134,6 +134,9 @@ export async function runAntigravity(ctx, opts) {
 
   const input = JSON.stringify({ event: 'user', message: { content: text } }) + '\n';
 
+  let denied = false;
+  let toolAfterText = false;
+  let missingReply = false;
   const run = await runStreamingProcess(
     ctx,
     { bin: agyBin, args, cwd: opts.cwd, env: agyEnv(ctx), input },
@@ -156,8 +159,14 @@ export async function runAntigravity(ctx, opts) {
         }
         if (ev.event === 'result') {
           r.isComplete = ev.result?.status === 'SUCCESS';
-          if (typeof ev.result?.response === 'string' && (r.isComplete || ev.result.response)) {
-            r.answer = ev.result.response;
+          // In headless mode AGY can return SUCCESS and an empty response
+          // when a tool needed review. Do not lose deltas or replay an edit.
+          const response = ev.result?.response;
+          if (typeof response === 'string' && response.trim()) {
+            r.answer = response;
+          } else if (r.isComplete) {
+            denied ||= Array.isArray(ev.result.denied_actions) && ev.result.denied_actions.length > 0;
+            missingReply = denied || toolAfterText || !r.answer.trim();
           }
           if (!r.isComplete) {
             recordError(r, ev.result ?? {}, ev.result?.status || 'Missing Antigravity result');
@@ -166,12 +175,22 @@ export async function runAntigravity(ctx, opts) {
           recordError(r, ev, 'Antigravity error');
         } else if (ev.event === 'step_update') {
           const step = ev.step_update;
+          if (step?.step_type === 'tool') {
+            toolAfterText = true;
+            if (step.state === 'ERROR' && /permission check failed|user denied permission/i.test(step.tool_info?.error?.message)) {
+              denied = true;
+            }
+          }
           if (step?.step_type === 'tool' && step.tool_name === 'run_command') {
             if (step.state === 'DONE') r.commands++;
             const cmd = step.tool_info?.parameters?.CommandLine;
             return { activity: typeof cmd === 'string' ? commandActivity(cmd) : 'running a command' };
           }
           if (step?.step_type === 'agent_response' && typeof step.text_delta === 'string') {
+            if (toolAfterText && step.text_delta.trim()) {
+              r.answer = '';
+              toolAfterText = false;
+            }
             r.answer += step.text_delta;
             return { activity: 'writing its answer' };
           }
@@ -182,6 +201,18 @@ export async function runAntigravity(ctx, opts) {
   );
 
   const aborted = Boolean(opts.signal?.aborted);
+  if (missingReply) run.isComplete = false;
+  if (missingReply && !aborted && !run.quotaError && !isLimitError(run.stderrTail)) {
+    const blocked = denied || /headless mode cannot prompt|auto-denied/i.test(run.stderrTail);
+    const reason = blocked
+      ? 'AGY не получил разрешение на вызов инструмента в фоновом режиме. Проверьте уже внесённые изменения.'
+      : 'AGY завершился без итогового ответа. Проверьте изменения и запросите итог в той же сессии.';
+    return {
+      threadId: run.threadId ?? opts.threadId, files: run.files, commands: run.commands,
+      answer: blocked ? run.answer.trim() : '', isComplete: false, exhausted: false,
+      error: reason, ...(blocked && { blocked: reason }),
+    };
+  }
   const quotaText =
     run.quotaError || (!run.isComplete && isLimitError(run.stderrTail) ? run.stderrTail : undefined);
   const exhausted = !aborted && !run.isComplete && Boolean(quotaText);

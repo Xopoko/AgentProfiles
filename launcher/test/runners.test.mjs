@@ -389,6 +389,10 @@ describe('agent runners and exhaustion migration', () => {
         assert.ok(args.includes('--sandbox'));
         assert.ok(!args.includes('--dangerously-skip-permissions'));
         assert.equal(args[args.indexOf('--mode') + 1], mode);
+        const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
+        assert.equal(settings.toolPermission, mode === 'plan' ? 'request-review' : 'proceed-in-sandbox');
+        assert.ok(settings.permissions.deny.includes('unsandboxed(*)'));
+        if (mode === 'plan') assert.ok(settings.permissions.deny.includes('command(*)'));
       }
     } finally {
       await fs.rm(dir, { recursive: true, force: true });
@@ -767,6 +771,31 @@ describe('runner results and agent turns', () => {
       spawns.push(call);
       return makeFakeChild({ stdoutLines, onStdin: input => { call.input = input; } });
     },
+  });
+
+  it('distinguishes AGY streaming, refusals and silent success without replaying edits', async () => {
+    const delta = text_delta => ({ event: 'step_update', step_update: { step_type: 'agent_response', text_delta } });
+    const tool = { event: 'step_update', step_update: { step_type: 'tool', tool_name: 'run_command', state: 'ERROR' } };
+    async function run(steps, result, stderr = '') {
+      const ctx = fakeCtx(os.tmpdir(), 'darwin', {}, [], []);
+      ctx.runCommand = async () => ({ stdout: '/usr/bin/agy', exitCode: 0 });
+      ctx.spawn = () => makeFakeChild({ stderr, stdoutLines: [
+        { event: 'init', conversation_id: 'session' }, ...steps,
+        { event: 'result', result: { status: 'SUCCESS', response: '', ...result } },
+      ] });
+      return runAntigravity(ctx, { sandbox: 'workspace-write', cwd: os.tmpdir(), prompt: 'test' });
+    }
+    const blocked = await run([delta('Checking'), tool], { denied_actions: [{ action: 'command' }] });
+    assert.ok(blocked.blocked && !blocked.isComplete && !blocked.exhausted);
+    assert.equal(blocked.threadId, 'session');
+    const silent = await run([], {});
+    assert.equal(silent.isComplete, false);
+    assert.match(silent.error, /без итогового ответа/);
+    const streamed = await run([delta('Working'), tool, delta('All '), delta('done')], { response: '  ' });
+    assert.equal(streamed.answer, 'All done');
+    assert.ok(streamed.isComplete);
+    assert.equal((await run([delta('draft')], { response: 'final' })).answer, 'final');
+    assert.ok((await run([], {}, 'a tool required permission, auto-denied')).blocked);
   });
 
   it('checks error fields for limits without matching metadata, paths or stack traces', async (t) => {
