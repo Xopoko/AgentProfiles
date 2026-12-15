@@ -3,9 +3,21 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { catalog, humanModelName } from '../core/index.mjs';
+import { catalog, createContext, humanModelName, resolveAgentBinary } from '../core/index.mjs';
 
 describe('catalog and humanModelName', () => {
+  it('finds the native Claude install when a desktop client omits ~/.local/bin from PATH', async (t) => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-native-'));
+    t.after(() => fs.rm(home, { recursive: true, force: true }));
+    const cli = path.join(home, '.local', 'bin', 'claude');
+    await fs.mkdir(path.dirname(cli), { recursive: true });
+    await fs.writeFile(cli, '', { mode: 0o755 });
+    const ctx = createContext({ home, platform: 'darwin', runCommand: async () => ({ exitCode: 1 }) });
+    assert.equal(await resolveAgentBinary(ctx, 'claude-code'), cli);
+    ctx.runCommand = async () => ({ exitCode: 0, stdout: '/opt/bin/claude\n' });
+    assert.equal(await resolveAgentBinary(ctx, 'claude-code'), '/opt/bin/claude');
+  });
+
   it('formats human model names cleanly', () => {
     assert.equal(humanModelName('gpt-6.2-sol'), 'Sol 6.2');
     assert.equal(humanModelName('gpt-6.2-astra'), 'Astra 6.2');

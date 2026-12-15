@@ -1,3 +1,4 @@
+import { access, constants } from 'node:fs/promises';
 import path from 'node:path';
 import {
   HIDDEN_ENV,
@@ -191,6 +192,11 @@ export async function resolveAgentBinary(ctx, agentId) {
     if (cmd) return cmd;
   }
 
+  // Desktop MCP clients may start without the user's interactive shell PATH.
+  if (!found.length && !isWin && agentId === 'claude-code') {
+    const native = path.join(ctx.home, '.local', 'bin', 'claude');
+    if (await isFile(native) && await access(native, constants.X_OK).then(() => true, () => false)) return native;
+  }
   return found[0] ?? null;
 }
 
