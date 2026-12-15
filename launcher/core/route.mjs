@@ -1523,6 +1523,7 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
   const rules = scheme?.rules ?? {};
   const guide = typeof rules.guide === 'string' ? rules.guide.trim() : '';
   const selection = rules.selection;
+  const accessAdvice = 'For external reads pass exact read_dirs to agent_read. Use apple_build for Xcode checks. On blocked, address the reported cause before resuming the same id. Never count partial work as verified.';
   const effortAdvice = 'Choose effort afresh for each task and follow-up. Honor explicit requests. Use the lowest reliable level for the reasoning and risk involved. Raise it for unresolved uncertainty or failed attempts. Batch only similar effort.';
   const rawModelRules = Array.isArray(rules.models) ? rules.models : [];
 
@@ -1544,7 +1545,7 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
       instructions: [
         'Delegate heavy reading to agent_read, edits to agent_start. Send paths, goal & checks once. Batch independent parts. Reuse id for related tasks. Prefer wait_sec or one agent_wait over polling.',
         'Handle trivial work directly. Verify key changes and blockers with targeted checks. Skip repeated reads and log dumps.',
-        effortAdvice, routing, guide,
+        accessAdvice, effortAdvice, routing, guide,
       ].filter(Boolean).join('\n'),
       startToolDescription: 'Delegate edits.',
       offeredModelRules,
@@ -1570,7 +1571,7 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
     firstLine,
     '',
     '## Tools',
-    effortAdvice,
+    accessAdvice, effortAdvice,
     '- `agent_read`: use for all read-only tasks. Pass cwd and task, then wait with `agent_wait`. This is the only launch tool to use in a read-only sandbox.',
     '- `agent_start`: launch a write-capable subagent in the background (returns `{ id, executor, agent, source, model, effort, level }` immediately). Start several independent subagents in parallel before waiting.',
     '- `agent_models`: refresh available model choices before choosing a model. Settings may change during the session.',

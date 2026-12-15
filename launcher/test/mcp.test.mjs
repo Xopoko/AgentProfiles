@@ -7,6 +7,7 @@ import { PassThrough } from 'node:stream';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { ORCHESTRATION_DISABLED_MESSAGE } from '../core/route.mjs';
+import { history } from '../core/history.mjs';
 import { createMcpServer } from '../mcp.mjs';
 
 const LAUNCHER_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -442,6 +443,26 @@ if (args[0] === 'features' && args[1] === 'list') {
     assert.equal(turns.at(-1).threadId, 'Edit');
     assert.equal(turns.at(-1).extended, true);
     assert.equal((await call('agent_list')).agents.length, 3);
+    assert.ok(read.inputSchema.properties.read_dirs);
+    assert.ok(!read.inputSchema.properties.apple_build);
+    const lookup = { task: '**Blocked:** missing access\nFound one resource.', effort: 'low', wait_sec: 5 };
+    await assert.rejects(call('agent_read', { ...lookup, read_dirs: [path.parse(dir).root] }), /narrower/);
+    await assert.rejects(call('agent_read', { ...lookup, apple_build: true }), /writers/);
+    await assert.rejects(call('agent_start', { ...lookup, read_dirs: [dir] }), /agent_read/);
+    const denied = await call('agent_read', lookup);
+    assert.equal(denied.status, 'blocked');
+    assert.equal(denied.error, 'missing access');
+    assert.match(denied.answer, /Found one resource/);
+    const report = await history({}, { home: dir, env: { USERPROFILE: dir } });
+    assert.equal(report.byStatus.blocked, 1);
+    assert.equal(report.recentRuns.find(r => r.id === denied.id).error, denied.error);
+    const resumed = await call('agent_read', {
+      ...lookup, id: denied.id, task: 'Access restored', read_dirs: [dir],
+    });
+    assert.equal(resumed.status, 'completed');
+    assert.equal(resumed.error, undefined);
+    assert.deepEqual(turns.at(-1).readDirs, [await fs.realpath(dir)]);
+    assert.equal(turns.at(-1).threadId, lookup.task);
     scheme.subagents.economy = false;
     assert.equal((await call('agent_wait', { ids: [a.id] })).agents[0].answer, long);
   });

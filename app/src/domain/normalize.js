@@ -242,6 +242,8 @@ function routingEvents(runs) {
   return [...events, ...limits.values()];
 }
 
+const isCompleted = (run) => run.ok !== false && !['failed', 'error', 'blocked'].includes(run.status);
+
 export function normalizeHistory(raw, days = 7) {
   if (!raw || typeof raw !== 'object') {
     return {
@@ -329,7 +331,7 @@ export function normalizeHistory(raw, days = 7) {
       if (!map.has(model)) map.set(model, { model, count: 0, completed: 0, durations: [] });
       const row = map.get(model);
       row.count += 1;
-      if (r.ok !== false && r.status !== 'failed' && r.status !== 'error') row.completed += 1;
+      if (isCompleted(r)) row.completed += 1;
       const dur = toMs(r);
       if (dur !== null) row.durations.push(dur);
     }
@@ -388,8 +390,8 @@ export function normalizeHistory(raw, days = 7) {
       }
       const row = map.get(fullPath);
       row.total += 1;
-      if (r.ok !== false && r.status !== 'failed' && r.status !== 'error') row.completed += 1;
-      else row.failed += 1;
+      if (isCompleted(r)) row.completed += 1;
+      else if (r.status !== 'blocked') row.failed += 1;
     }
     byProject = [...map.values()];
   }
@@ -405,13 +407,14 @@ export function normalizeHistory(raw, days = 7) {
       byStatus.completed ??
       summary.ok ??
       summary.succeeded ??
-      (runs ? runs.filter((r) => r.ok !== false && r.status !== 'failed' && r.status !== 'error').length : 0)
+      (runs ? runs.filter((r) => isCompleted(r)).length : 0)
   );
+  const blocked = Number(byStatus.blocked ?? (runs ? runs.filter((r) => r.status === 'blocked').length : 0));
   const failed = Number(
     summary.failed ??
       byStatus.failed ??
       summary.errors ??
-      Math.max(0, total - completed)
+      Math.max(0, total - completed - blocked)
   );
   const medianDurationMs =
     toMs(summary) ??
@@ -538,6 +541,7 @@ export function normalizeHistory(raw, days = 7) {
     total,
     completed,
     failed,
+    blocked,
     medianDurationMs,
     fallbacks,
     resets,

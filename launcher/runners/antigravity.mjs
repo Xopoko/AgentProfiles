@@ -90,6 +90,7 @@ export async function runAntigravity(ctx, opts) {
   ];
 
   if (isReadOnly) {
+    for (const dir of opts.readDirs ?? []) args.push('--add-dir', dir);
     args.push(
       '--sandbox',
       '--mode', 'plan',

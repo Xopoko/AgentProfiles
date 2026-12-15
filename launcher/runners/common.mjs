@@ -1,3 +1,4 @@
+import { BLOCKED_INSTRUCTION } from '../core/task-access.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {
@@ -152,6 +153,7 @@ export function wrapPrompt({ role = 'general-purpose', readOnly = false, economy
   if (economy) {
     return [
       `Delegated ${role}. Work autonomously. Report the result, relevant paths, checks and blockers in <=60 words unless the task needs more. Skip recaps, logs and reading lists. Follow requested format.`,
+      BLOCKED_INSTRUCTION,
       readOnly && READ_ONLY_INSTRUCTION,
       'TASK:', task,
     ].filter(Boolean).join('\n');
@@ -160,6 +162,7 @@ export function wrapPrompt({ role = 'general-purpose', readOnly = false, economy
     `You are running as a delegated subagent (role: ${role}) for an orchestrating agent.`,
     'Work autonomously in the current working directory. Do not ask questions; if you are blocked, say why in your final message.',
   ];
+  lines.push(BLOCKED_INSTRUCTION);
   if (readOnly) lines.push(READ_ONLY_INSTRUCTION);
   lines.push(
     'Your final message is returned verbatim to the orchestrator as your result: make it a complete, self-contained report (what you found or did, files changed, checks run and their results, anything unresolved).',
@@ -616,7 +619,7 @@ export async function saveOrchestrationReport(ctx, rec) {
   if (rec.fallbackReason) {
     lines.push(`- Fallback: ${oneLine(rec.fallbackReason)}`);
   }
-  if (rec.status === 'failed' && rec.error) {
+  if (['failed', 'blocked'].includes(rec.status) && rec.error) {
     lines.push(`- Failure: ${oneLine(rec.error)}`);
   }
   if (Array.isArray(rec.files) && rec.files.length > 0) {

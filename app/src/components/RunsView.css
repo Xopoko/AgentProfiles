@@ -198,7 +198,7 @@
   color: var(--text-3);
 }
 .ap-run-status.is-failed { color: var(--danger); }
-.ap-run-status:is(.is-cutOff, .is-abandoned) { color: var(--warn); }
+.ap-run-status:is(.is-blocked, .is-cutOff, .is-abandoned) { color: var(--warn); }
 .ap-run-status[data-tone="warn"] .ap-dot { background: var(--warn); }
 .ap-run-status[data-tone="danger"] .ap-dot { background: var(--danger); }
 

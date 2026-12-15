@@ -1,3 +1,4 @@
+import { blockedReason, readDirectories } from '../core/task-access.mjs';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { localRoute, reserveLocalAgent, startsCyberfrost, ensureCyberfrost } from '../core/local-agents.mjs';
@@ -56,6 +57,8 @@ export async function runAgentTurn(ctx, route, opts) {
     profile: opts.profile,
     sandbox: opts.sandbox,
     readOnly: opts.readOnly,
+    readDirs: opts.readDirs,
+    appleBuild: opts.appleBuild,
     cwd: opts.cwd,
     prompt: opts.prompt,
     threadId: opts.threadId,
@@ -339,6 +342,8 @@ export class AgentManager {
     const scheme = await this._currentScheme();
     if (orchestrationDisabled(scheme)) throw new Error(ORCHESTRATION_DISABLED_MESSAGE);
     const readOnly = wantsReadOnly || scheme.subagents?.sandbox === 'read-only';
+    const readDirs = await readDirectories(params.read_dirs, readOnly);
+    if (readOnly && params.apple_build) throw new Error('apple_build requires a writer.');
     const taggedChoice = scheme.rules?.selection && tagged.model;
     const requestedModel = taggedChoice || paramModel || tagged.model;
     const routingTask = {
@@ -384,6 +389,8 @@ export class AgentManager {
       profileMissingFor: undefined,
       schemeSnapshot: scheme,
       extended: params.extended === true,
+      readDirs,
+      appleBuild: params.apple_build === true,
       sandbox: scheme.subagents?.sandbox || 'workspace-write',
       route,
       status: 'running',
@@ -505,7 +512,9 @@ export class AgentManager {
   }
 
   _nextMessage(agent) {
-    const { text, effort } = agent.queue.shift();
+    const { text, effort, readDirs, appleBuild } = agent.queue.shift();
+    if (readDirs !== undefined) agent.readDirs = readDirs;
+    agent.appleBuild = appleBuild;
     if (effort) {
       agent.routingTask.effort = effort;
       agent.route = withTaskEffort(agent.route, effort);
@@ -536,10 +545,10 @@ export class AgentManager {
       }
 
       if (!outcome.ok) {
-        agent.status = outcome.cutOff ? 'cut off' : 'failed';
+        agent.status = outcome.cutOff ? 'cut off' : outcome.blocked ? 'blocked' : 'failed';
         agent.error = outcome.error || null;
         agent.finishedAt = new Date(this.ctx.now()).toISOString();
-        if (!outcome.cutOff && agent.routingEvents.at(-1)?.kind !== 'failed') {
+        if (!outcome.cutOff && !outcome.blocked && agent.routingEvents.at(-1)?.kind !== 'failed') {
           agent.routingEvents.push(routeEvent('failed', agent.finishedAt, agent.route, 'execution-failed'));
         }
         await this._writeReport(agent);
@@ -633,6 +642,8 @@ export class AgentManager {
           isFollowUp: turnIsFollowUp,
           economy: agent.schemeSnapshot.subagents?.economy === true,
           extended: agent.extended,
+          readDirs: agent.readDirs,
+          appleBuild: agent.appleBuild,
           profile: agent.profile,
           sandbox: agent.sandbox,
           readOnly: agent.readOnly,
@@ -675,6 +686,10 @@ export class AgentManager {
           previousAnswer = result.answer;
         }
 
+        const blocked = blockedReason(result.answer) || result.blocked;
+        if (blocked && !result.exhausted) {
+          return { ok: false, blocked: true, error: blocked };
+        }
         // A finished turn is done even if a limit error was reported on the way.
         if (result.isComplete && !result.error) {
           return { ok: true };
@@ -828,7 +843,7 @@ export class AgentManager {
    * Send a follow-up message to a finished or running agent (queued if running).
    * Returns immediately.
    */
-  async message({ id, message, effort, requireReadOnly = false }, { signal } = {}) {
+  async message({ id, message, effort, read_dirs, apple_build, requireReadOnly = false }, { signal } = {}) {
     const agent = this.agents.get(id);
     if (!agent) {
       throw new Error(`Unknown agent id: ${id}`);
@@ -840,6 +855,8 @@ export class AgentManager {
       throw new Error('Parameter "message" is required and must be a non-empty string.');
     }
 
+    if (agent.readOnly && apple_build) throw new Error('apple_build requires a writer.');
+    const readDirs = await readDirectories(read_dirs, agent.readOnly);
     const text = message.trim();
     // Checked before settling the turn below, so no await sits between that and the status check.
     if (await this._disabledNow()) throw new Error(ORCHESTRATION_DISABLED_MESSAGE);
@@ -850,7 +867,7 @@ export class AgentManager {
     }
     signal?.throwIfAborted();
     if (agent.status === 'running') {
-      agent.queue.push({ text, effort });
+      agent.queue.push({ text, effort, readDirs, appleBuild: apple_build === true });
       this._notifyWaiters();
       return {
         id: agent.id,
@@ -870,7 +887,7 @@ export class AgentManager {
     agent.notice = null;
     agent.activity = 'resuming';
     // Messages queued before a failed turn still run first, in the order they were sent.
-    agent.queue.push({ text, effort });
+    agent.queue.push({ text, effort, readDirs, appleBuild: apple_build === true });
     await this._startTurn(agent, this._nextMessage(agent), true);
 
     return {
@@ -1048,6 +1065,7 @@ export class AgentManager {
           elapsed_sec: elapsedSec,
           ...(a.status === 'running' ? { progress: formatProgressNote(a, nowMs) } : {}),
           ...(a.queue.length > 0 ? { queued_messages: a.queue.length } : {}),
+          ...(a.status === 'blocked' && { error: a.error }),
           ...(a.notice ? { notice: a.notice } : {}),
           report: a.reportPath,
         };

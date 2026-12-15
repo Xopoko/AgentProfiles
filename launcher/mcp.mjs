@@ -185,6 +185,17 @@ function buildToolDefinitions(startToolDescription) {
     description: 'Start a read-only subagent for inspection, search or review. Use this in read-only sessions. Pass the project cwd and wait for the returned id with agent_wait. Cannot edit files.',
     inputSchema: { ...start.inputSchema, properties },
   });
+  properties.id = { type: 'string', description: 'Continue this read-only session.' };
+  properties.read_dirs = {
+    type: 'array', items: { type: 'string' }, maxItems: 8,
+    description: 'Exact extra absolute directories to inspect, e.g. /Applications/Example.app. Reader only.',
+  };
+  const appleBuild = {
+    type: 'boolean',
+    description: 'For sandboxed Mac Xcode/Swift checks only. Grants build commands and user temp writes for this turn.',
+  };
+  start.inputSchema.properties.apple_build = appleBuild;
+  tools.find(t => t.name === 'agent_message').inputSchema.properties.apple_build = appleBuild;
   return tools;
 }
 
@@ -197,6 +208,10 @@ async function delegate(manager, name, args, signal) {
   }
   const reader = name === 'agent_read';
   const { parts, wait_sec } = args;
+  if (!reader && args.read_dirs !== undefined) throw new Error('Use agent_read for read_dirs.');
+  if (args.apple_build !== undefined && (reader || typeof args.apple_build !== 'boolean')) {
+    throw new Error('apple_build is a boolean for writers only.');
+  }
   if (wait_sec !== undefined && (!Number.isFinite(wait_sec) || wait_sec < 0 || wait_sec > 3000)) {
     throw new Error('wait_sec must be between 0 and 3000.');
   }
@@ -204,7 +219,8 @@ async function delegate(manager, name, args, signal) {
   if (name === 'agent_message' || (reader && args.id !== undefined)) {
     if (parts !== undefined) throw new Error('Cannot batch a follow-up.');
     launches = [await manager.message({
-      id: args.id, effort: args.effort, message: reader ? args.task : args.message, requireReadOnly: reader,
+      id: args.id, effort: args.effort, read_dirs: args.read_dirs, apple_build: args.apple_build,
+      message: reader ? args.task : args.message, requireReadOnly: reader,
     }, { signal })];
   } else {
     const task = reader ? { ...args, read_only: true } : args;

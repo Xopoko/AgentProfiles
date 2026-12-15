@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity, ArrowLeft, ArrowRight, ArrowUpRight, Check, CircleAlert, CircleHelp,
+  Activity, ArrowLeft, ArrowRight, ArrowUpRight, Ban, Check, CircleAlert, CircleHelp,
   Eye, ListOrdered, Pause, PencilLine, Unplug, X,
 } from 'lucide-react';
 import { agentLabel, effortLabel, modelLabel, sameModel } from '../domain/catalog.js';
@@ -28,6 +28,7 @@ const STATUS_LABELS = {
   running: 'В работе',
   completed: 'Завершено',
   failed: 'Ошибка',
+  blocked: 'Заблокирован',
   cutOff: 'Прервано',
   abandoned: 'Прервался',
   stale: 'Статус не обновлён',
@@ -42,7 +43,7 @@ const SELECTION_LABELS = {
   explicit: 'Модель указана в поручении',
 };
 
-const ENDED_BADLY = new Set(['failed', 'cutOff', 'abandoned']);
+const ENDED_BADLY = new Set(['failed', 'blocked', 'cutOff', 'abandoned']);
 
 function parseTime(value) {
   return value == null ? NaN : new Date(value).getTime();
@@ -126,7 +127,7 @@ function chosenEffort(run) {
 function StatusMark({ run }) {
   const { status } = run;
   const title = statusTitle(run);
-  const Icon = status === 'completed' ? Check : status === 'failed' ? CircleAlert
+  const Icon = status === 'completed' ? Check : status === 'failed' ? CircleAlert : status === 'blocked' ? Ban
     : status === 'cutOff' ? Pause : status === 'abandoned' ? Unplug : status === 'native' ? ArrowUpRight : CircleHelp;
   return (
     <span className={`ap-run-status is-${status}`} data-tone={quietOf(run)?.tone} role="img" aria-label={title} title={title}>
@@ -258,12 +259,12 @@ function RunTimeline({ run, names, catalog, nowMs }) {
 }
 
 // The answer is the first thing people look for; a long one starts folded.
-function RunSummary({ text }) {
+function RunSummary({ text, title = 'Итог' }) {
   const [open, setOpen] = useState(false);
   const long = text.length > LONG_SUMMARY;
   return (
     <section className="ap-section ap-run-result">
-      <h3>Итог</h3>
+      <h3>{title}</h3>
       <p className={long && !open ? 'is-folded' : undefined}>{text}</p>
       {long && (
         <button type="button" className="ap-link ap-run-unfold" aria-expanded={open} onClick={() => setOpen(!open)}>
@@ -322,6 +323,7 @@ function RunEffort({ run, catalog }) {
 
 function RunDetails({ runs, run, onPick, onNavigate, onClose, names, catalog, nowMs, cardIds }) {
   const active = run.status === 'running';
+  const blocked = run.status === 'blocked';
   const quiet = quietOf(run);
   const index = runs.indexOf(run);
   const title = active && !run.agent ? 'Подбор карточки' : STATUS_LABELS[run.status] || STATUS_LABELS.other;
@@ -382,11 +384,11 @@ function RunDetails({ runs, run, onPick, onNavigate, onClose, names, catalog, no
         </section>
         {error && (
           <section className="ap-section ap-run-result">
-            <h3>{ENDED_BADLY.has(run.status) ? 'Почему не получилось' : 'Ошибка'}</h3>
-            <p className="ap-run-error">{error}</p>
+            <h3>{blocked ? 'Почему заблокирован' : ENDED_BADLY.has(run.status) ? 'Почему не получилось' : 'Ошибка'}</h3>
+            <p className={blocked ? undefined : 'ap-run-error'}>{error}</p>
           </section>
         )}
-        {summary && <RunSummary key={run.id} text={summary} />}
+        {summary && <RunSummary key={run.id} text={summary} title={blocked ? 'Частичный результат' : undefined} />}
         {(run.model || hasSelection) && (
           <section className="ap-section ap-run-model">
             <h3>{selection?.reason && !requested ? 'Почему эта модель' : hasSelection ? 'Выбор модели' : 'Модель'}</h3>

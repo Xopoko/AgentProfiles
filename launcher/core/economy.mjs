@@ -13,7 +13,7 @@ export function economyTools(tools, mode) {
     tool.description = descriptions[tool.name];
     const props = tool.inputSchema.properties;
     for (const [name, prop] of Object.entries(props)) {
-      if (name !== 'effort') delete prop.description;
+      if (!['effort', 'read_dirs', 'apple_build'].includes(name)) delete prop.description;
     }
     if (tool.name === 'agent_read' || tool.name === 'agent_start') {
       if (mode !== 'lead') {
@@ -26,7 +26,6 @@ export function economyTools(tools, mode) {
         description: 'Parallel tasks. Each suffix follows shared task. Results in order.',
       };
       props.extended = { type: 'boolean', description: 'Need Claude skills or MCP. Permissions still apply.' };
-      if (tool.name === 'agent_read') props.id = { type: 'string' };
     }
     if (['agent_read', 'agent_start', 'agent_message'].includes(tool.name)) {
       props.wait_sec = { type: 'number', minimum: 0, maximum: 3000, description: 'Wait inline for results.' };

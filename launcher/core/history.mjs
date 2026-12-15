@@ -1,3 +1,4 @@
+import { blockedReason } from './task-access.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createContext } from './paths.mjs';
@@ -10,7 +11,7 @@ const reportCache = new Map();
 const CACHE_LIMIT = 10_000;
 export const REPORT_HEADER_BYTES = 8192;
 
-const TERMINAL_STATUSES = new Set(['completed', 'failed', 'cutOff']);
+const TERMINAL_STATUSES = new Set(['completed', 'blocked', 'failed', 'cutOff']);
 const SELECTION_MODES = new Set(['lead', 'priority', 'local', 'explicit']);
 const ROUTING_EVENT_KINDS = new Set(['assigned', 'skipped', 'fallback', 'failed']);
 
@@ -127,8 +128,8 @@ export function parseReportHeader(headerText, meta) {
 
   const rawStatus = (fields.get('Status') || 'unknown').toLowerCase();
   const status =
-    rawStatus === 'completed'
-      ? 'completed'
+    rawStatus === 'completed' || rawStatus === 'blocked'
+      ? rawStatus
       : rawStatus === 'failed'
         ? 'failed'
         : rawStatus === 'cut off'
@@ -271,7 +272,7 @@ export function reportRun(rec) {
     ...(rec.threadId && rec.threadId !== 'not started yet' && { threadId: rec.threadId }),
     ...(rec.resume && { resume: rec.resume }),
     ...(rec.summary && { summary: rec.summary }),
-    ...(rec.failure || (rec.status === 'failed' && rec.summary)
+    ...(rec.failure || (['failed', 'blocked'].includes(rec.status) && rec.summary)
       ? { error: rec.failure || reportText(rec.summary, 400) } : {}),
     ...(rec.effort && { effort: rec.effort }),
     ...(rec.effortTurns?.length && { effortTurns: rec.effortTurns }),
@@ -303,6 +304,7 @@ function makeGroupBucket() {
     total: 0,
     completed: 0,
     failed: 0,
+    blocked: 0,
     cutOff: 0,
     running: 0,
     abandoned: 0,
@@ -316,6 +318,7 @@ function addToBucket(bucket, rec) {
   bucket.total++;
   if (rec.status === 'completed') bucket.completed++;
   else if (rec.status === 'failed') bucket.failed++;
+  else if (rec.status === 'blocked') bucket.blocked++;
   else if (rec.status === 'cutOff') bucket.cutOff++;
   else if (rec.status === 'running') bucket.running++;
   else if (rec.status === 'abandoned') bucket.abandoned++;
@@ -333,6 +336,7 @@ function finalizeBuckets(map) {
       total: b.total,
       completed: b.completed,
       failed: b.failed,
+      blocked: b.blocked,
       cutOff: b.cutOff,
       running: b.running,
       abandoned: b.abandoned,
@@ -353,13 +357,20 @@ function localDate(ms) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-function excerpt(text, rec) {
+function excerpt(text, rec, classifyLegacy = false) {
   // Tasks can contain answer templates before the actual response.
   let section;
   for (const match of text.matchAll(/^## (?:Answer|Report)[ \t]*\r?$/gm)) section = match;
   if (!section) return;
   const body = text.slice(section.index + section[0].length).trim();
-  rec.summary = reportText(body, 600);
+  const reason = blockedReason(body);
+  // Only short legacy reports have their whole answer available during aggregation.
+  if (classifyLegacy && reason && rec.status === 'completed') {
+    rec.status = 'blocked';
+    rec.failure = reason;
+  }
+  const partial = reason && rec.status === 'blocked' ? body.replace(/^[^\n]*\n?/, '') : body;
+  rec.summary = reportText(partial, 600);
 }
 
 /**
@@ -427,7 +438,7 @@ export async function history(options = {}, envOpts) {
             mtimeMs: st.mtimeMs,
           });
           const more = st.size > bytesRead;
-          if (!more) excerpt(headerText, rec);
+          if (!more) excerpt(headerText, rec, true);
           cached = { version, rec, more };
           if (reportCache.size >= CACHE_LIMIT) reportCache.delete(reportCache.keys().next().value);
           reportCache.set(item.filePath, cached);
@@ -450,7 +461,7 @@ export async function history(options = {}, envOpts) {
     Array.from({ length: Math.min(CONCURRENCY, files.length) }, () => worker()),
   );
 
-  const byStatus = { completed: 0, failed: 0, cutOff: 0, running: 0, abandoned: 0, native: 0 };
+  const byStatus = { completed: 0, failed: 0, blocked: 0, cutOff: 0, running: 0, abandoned: 0, native: 0 };
   const activeIds = [];
   const allDurations = [];
   const fallbackByReason = {};
@@ -469,10 +480,11 @@ export async function history(options = {}, envOpts) {
     if (rec.status === 'running') activeIds.push(rec.id);
     if (rec.cwd) {
       const { project, path: projectPath } = projectOf(rec.cwd);
-      const bucket = projectMap.get(projectPath) ?? { project, path: projectPath, total: 0, completed: 0, failed: 0 };
+      const bucket = projectMap.get(projectPath) ?? { project, path: projectPath, total: 0, completed: 0, failed: 0, blocked: 0 };
       bucket.total++;
       if (rec.status === 'completed') bucket.completed++;
       if (rec.status === 'failed') bucket.failed++;
+      if (rec.status === 'blocked') bucket.blocked++;
       projectMap.set(projectPath, bucket);
     }
     if (rec.status in byStatus) byStatus[rec.status]++;
@@ -510,6 +522,7 @@ export async function history(options = {}, envOpts) {
         total: 0,
         completed: 0,
         failed: 0,
+        blocked: 0,
         cutOff: 0,
         running: 0,
         abandoned: 0,
@@ -525,6 +538,7 @@ export async function history(options = {}, envOpts) {
     day.total++;
     if (rec.status === 'completed') day.completed++;
     else if (rec.status === 'failed') day.failed++;
+    else if (rec.status === 'blocked') day.blocked++;
     else if (rec.status === 'cutOff') day.cutOff++;
     else if (rec.status === 'running') day.running++;
     else if (rec.status === 'abandoned') day.abandoned++;

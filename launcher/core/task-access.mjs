@@ -1,0 +1,36 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+
+// Only explicit tool arguments grant access. Never extract paths from task text or model output.
+export async function readDirectories(dirs, readOnly) {
+  if (dirs === undefined) return undefined;
+  if (!readOnly || !Array.isArray(dirs) || dirs.length > 8) {
+    throw new Error('read_dirs requires a reader and at most eight directories.');
+  }
+  const roots = new Set([os.homedir(), path.dirname(os.homedir()), '/Applications', '/System', '/Library', '/private', '/private/tmp', '/private/var', '/usr', '/opt']);
+  const resolved = new Set();
+  for (const dir of dirs) {
+    if (typeof dir !== 'string' || !path.isAbsolute(dir) || /[\0\r\n]/.test(dir)) {
+      throw new Error('Use absolute directory paths in read_dirs.');
+    }
+    const real = await fs.realpath(dir);
+    if (real === path.parse(real).root || roots.has(real) || !(await fs.stat(real)).isDirectory()) {
+      throw new Error('Specify a narrower directory in read_dirs, e.g. /Applications/Example.app.');
+    }
+    resolved.add(real);
+  }
+  return [...resolved];
+}
+
+export const BLOCKED_INSTRUCTION =
+  'If a required step remains blocked by permissions, start the final answer with BLOCKED: and the exact missing access on one line. Include partial results below. Omit the marker if resolved.';
+
+// Only a leading status declaration is authoritative. Quoted errors and incidental
+// mentions of blocked requests in an otherwise successful answer are not statuses.
+export function blockedReason(answer) {
+  const first = answer?.trim().split(/\r?\n/, 1)[0]?.replace(/\*\*/g, '');
+  const match = /^(?:blocked|blocker|заблокирован[оа]?|блокировка|блокер)\s*[:—-]\s*(.*)$/i.exec(first || '');
+  if (!match || /^(?:none|no|resolved|нет|устранено?)[.!]?$/i.test(match[1])) return undefined;
+  return match[1].slice(0, 400) || 'Субагент сообщил о блокировке.';
+}

@@ -803,7 +803,7 @@ describe('runner results and agent turns', () => {
     ], spawns);
     ctx.runCommand = async () => ({ stdout: '/usr/bin/claude', exitCode: 0 });
     for (const sandbox of ['workspace-write', 'read-only', 'full-access']) {
-      await runClaudeCode(ctx, { sandbox, cwd: os.tmpdir(), prompt: 'test', model: 'opus' });
+      await runClaudeCode(ctx, { sandbox, cwd: os.tmpdir(), prompt: 'test', model: 'opus', readDirs: ['/Applications/Example.app'] });
     }
     const [writer, reader, full] = spawns.map(call => call.args);
     assert.deepEqual(JSON.parse(writer[writer.indexOf('--settings') + 1]).sandbox, {
@@ -811,6 +811,31 @@ describe('runner results and agent turns', () => {
     });
     assert.ok(!reader.includes('--settings') && !full.includes('--settings'));
     assert.ok(reader.includes('Read,Glob,Grep'));
+    assert.equal(reader[reader.indexOf('--add-dir') + 1], '/Applications/Example.app');
+    assert.ok(!writer.includes('--add-dir') && !full.includes('--add-dir'));
+    if (process.platform === 'darwin' && os.tmpdir().includes('/var/folders/')) {
+      await runClaudeCode(ctx, { sandbox: 'workspace-write', appleBuild: true, cwd: os.tmpdir(), prompt: 'test' });
+      const args = spawns.at(-1).args;
+      const settings = JSON.parse(args[args.indexOf('--settings') + 1]);
+      assert.deepEqual(settings.sandbox.filesystem.allowWrite, [await fs.realpath(os.tmpdir())]);
+      assert.equal(settings.sandbox.allowUnsandboxedCommands, false);
+      assert.ok(settings.permissions.allow.includes('Bash(xcodebuild test *)'));
+      assert.ok(!settings.permissions.allow.includes('Bash(*)'));
+    }
+  });
+
+  it('distinguishes unresolved permission denials from a successful recovery', async () => {
+    const run = async result => {
+      const ctx = fakeCtx(os.tmpdir(), 'darwin', {}, [
+        { type: 'user', message: { content: [{ type: 'tool_result', is_error: true,
+          content: 'App is outside repo; --restricted confines the file tools to the working directory.' }] } },
+        { type: 'result', subtype: 'success', result, permission_denials: [{ tool_name: 'Glob' }] },
+      ], []);
+      ctx.runCommand = async () => ({ stdout: '/usr/bin/claude', exitCode: 0 });
+      return runClaudeCode(ctx, { sandbox: 'read-only', cwd: os.tmpdir(), prompt: 'Find file' });
+    };
+    assert.match((await run('I could not open the file.')).blocked, /restricted/);
+    assert.ok(!(await run('Verified the requested result with another tool.')).blocked);
   });
 
   it('limits Claude tools in economy mode, including on resume, without relaxing read-only', async () => {

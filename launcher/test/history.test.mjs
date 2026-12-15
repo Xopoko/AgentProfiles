@@ -84,6 +84,23 @@ describe('history aggregation over sample reports', () => {
     assert.equal(run.effortTurns, undefined);
   });
 
+  it('separates explicit legacy blockers from resolved issues and partial answers', async t => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-blocked-'));
+    t.after(() => fs.rm(home, { recursive: true, force: true }));
+    const dir = path.join(home, '.orchestration', 'reports');
+    await fs.mkdir(dir, { recursive: true });
+    for (const [id, answer] of [['one', '**Blocker:** No access to app.\nChecked the repo.'],
+      ['two', 'Blocked: none'], ['three', 'Found a blocked request and verified the fix.']]) {
+      await fs.writeFile(path.join(dir, id + '.md'), '- Status: completed\n## Task\nInspect\n## Answer\n' + answer);
+    }
+    const result = await history({}, { home, env: { USERPROFILE: home } });
+    assert.equal(result.byStatus.blocked, 1);
+    assert.equal(result.byStatus.completed, 2);
+    const run = result.recentRuns.find(r => r.status === 'blocked');
+    assert.equal(run.error, 'No access to app.');
+    assert.equal(run.summary, 'Checked the repo.');
+  });
+
   it('pages runs, refreshes changed reports and ages cached running entries', async (t) => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-page-'));
     t.after(() => fs.rm(dir, { recursive: true, force: true }));

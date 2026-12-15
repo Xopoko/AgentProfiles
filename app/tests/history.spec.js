@@ -303,6 +303,24 @@ test('failed, abandoned and silent runs say what is wrong', async ({ page }) => 
   await expect(details).toContainText('codex.exe exited with code 66');
 });
 
+test('a blocked run shows its reason and partial result apart from errors', async ({ page }) => {
+  const blocked = run(0, { status: 'blocked', error: 'Нет доступа к репозиторию', summary: 'Проверена половина файлов' });
+  const history = { total: 3, byStatus: { completed: 2, blocked: 1 }, recentRuns: [blocked, run(1), run(2)] };
+  expect(normalizeHistory(history)).toMatchObject({ total: 3, completed: 2, failed: 0 });
+  await openHistory(page, { ...fixture.history, ...history });
+
+  const row = page.getByTestId('run-row-r0');
+  await expect(row.getByRole('img', { name: 'Заблокирован' })).toHaveClass(/is-blocked/);
+  await row.click();
+  const details = page.getByTestId('run-inspector');
+  await expect(details.getByRole('heading', { name: 'Заблокирован', exact: true })).toBeVisible();
+  await expect(details.getByRole('heading', { name: 'Почему заблокирован' })).toBeVisible();
+  await expect(details.getByText('Нет доступа к репозиторию')).toBeVisible();
+  await expect(details.getByRole('heading', { name: 'Частичный результат' })).toBeVisible();
+  await expect(details.getByText('Проверена половина файлов')).toBeVisible();
+  await expect(details.getByTestId('run-timeline').getByRole('listitem').last()).toHaveAttribute('data-tone', 'warn');
+});
+
 test('a period without runs is one message, not empty figures and panels', async ({ page }) => {
   const data = structuredClone(fixture);
   data.status.running = [];
