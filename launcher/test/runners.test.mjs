@@ -763,8 +763,9 @@ describe('runner results and agent turns', () => {
       ? { stdout: 'C:\\fake\\claude.exe\n', stderr: '', exitCode: 0 }
       : { stdout: '', stderr: '', exitCode: 1 },
     spawn: (cmd, args, opts) => {
-      spawns.push({ cmd, args, opts });
-      return makeFakeChild({ stdoutLines });
+      const call = { cmd, args, opts };
+      spawns.push(call);
+      return makeFakeChild({ stdoutLines, onStdin: input => { call.input = input; } });
     },
   });
 
@@ -813,6 +814,7 @@ describe('runner results and agent turns', () => {
     assert.ok(reader.includes('Read,Glob,Grep'));
     assert.equal(reader[reader.indexOf('--add-dir') + 1], '/Applications/Example.app');
     assert.ok(!writer.includes('--add-dir') && !full.includes('--add-dir'));
+    assert.ok(spawns.every(call => !call.opts.env.XCODE_XCCONFIG_FILE));
     if (process.platform === 'darwin' && os.tmpdir().includes('/var/folders/')) {
       await runClaudeCode(ctx, { sandbox: 'workspace-write', appleBuild: true, cwd: os.tmpdir(), prompt: 'test' });
       const args = spawns.at(-1).args;
@@ -820,6 +822,19 @@ describe('runner results and agent turns', () => {
       assert.deepEqual(settings.sandbox.filesystem.allowWrite, [await fs.realpath(os.tmpdir())]);
       assert.equal(settings.sandbox.allowUnsandboxedCommands, false);
       assert.ok(settings.permissions.allow.includes('Bash(xcodebuild test *)'));
+      assert.ok(settings.permissions.allow.includes('Bash(xcodebuild build-for-testing *)'));
+      assert.ok(settings.permissions.allow.includes('Bash(xcrun xctest *)'));
+      const { input, opts } = spawns.at(-1);
+      const config = await fs.readFile(opts.env.XCODE_XCCONFIG_FILE, 'utf8');
+      assert.match(config, /^OTHER_SWIFT_FLAGS = \$\(inherited\) -disable-sandbox$/m);
+      assert.match(input, /xcodebuild build-for-testing[^\n]*-derivedDataPath .*agentprofiles-dd-/);
+      assert.match(input, /xcrun xctest/);
+      const derived = input.match(/-derivedDataPath (.+?) -quiet/)[1];
+      await assert.rejects(fs.stat(derived), { code: 'ENOENT' });
+      assert.equal(ctx.env.XCODE_XCCONFIG_FILE, undefined);
+      ctx.env.XCODE_XCCONFIG_FILE = '/custom.xcconfig';
+      await runClaudeCode(ctx, { sandbox: 'workspace-write', appleBuild: true, cwd: os.tmpdir(), prompt: 'test' });
+      assert.equal(spawns.at(-1).opts.env.XCODE_XCCONFIG_FILE, '/custom.xcconfig');
       assert.ok(!settings.permissions.allow.includes('Bash(*)'));
     }
   });

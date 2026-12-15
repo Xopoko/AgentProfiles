@@ -1523,7 +1523,7 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
   const rules = scheme?.rules ?? {};
   const guide = typeof rules.guide === 'string' ? rules.guide.trim() : '';
   const selection = rules.selection;
-  const accessAdvice = 'For external reads pass exact read_dirs to agent_read. Use apple_build for Xcode checks. On blocked, address the reported cause before resuming the same id. Never count partial work as verified.';
+  const accessAdvice = 'For external reads pass exact read_dirs to agent_read. Set apple_build on each trusted Xcode test/build turn. Request test results, let the worker choose commands. On blocked, address the reported cause before resuming the same id. Never count partial work as verified.';
   const effortAdvice = 'Choose effort afresh for each task and follow-up. Honor explicit requests. Use the lowest reliable level for the reasoning and risk involved. Raise it for unresolved uncertainty or failed attempts. Batch only similar effort.';
   const rawModelRules = Array.isArray(rules.models) ? rules.models : [];
 

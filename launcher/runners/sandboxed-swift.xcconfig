@@ -1,0 +1,3 @@
+// The enclosing macOS command sandbox already applies to the compiler's
+// subprocesses. Swift cannot create a second sandbox for macro expansion.
+OTHER_SWIFT_FLAGS = $(inherited) -disable-sandbox

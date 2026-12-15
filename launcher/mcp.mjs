@@ -192,7 +192,7 @@ function buildToolDefinitions(startToolDescription) {
   };
   const appleBuild = {
     type: 'boolean',
-    description: 'For sandboxed Mac Xcode/Swift checks only. Grants build commands and user temp writes for this turn.',
+    description: 'Trusted Xcode/Swift builds and tests. Uses the outer sandbox for Swift macros and allows user temp writes for this turn.',
   };
   start.inputSchema.properties.apple_build = appleBuild;
   tools.find(t => t.name === 'agent_message').inputSchema.properties.apple_build = appleBuild;

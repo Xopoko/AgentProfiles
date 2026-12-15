@@ -1,5 +1,6 @@
 import os from 'node:os';
-import { realpath } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { BLOCKED_INSTRUCTION } from '../core/task-access.mjs';
 import { resolveAgentBinary } from '../core/catalog.mjs';
 import { GATEWAY_LOCAL_MODEL, gatewayUrl } from '../core/route.mjs';
@@ -25,10 +26,23 @@ async function appleBuildSettings(sandbox) {
   return {
     sandbox: { ...sandbox, filesystem: { allowWrite: [temp] } },
     permissions: { allow: [
-      'Bash(xcodebuild -version)', 'Bash(xcodebuild test *)', 'Bash(xcodebuild build *)',
+      'Bash(xcodebuild -version)', 'Bash(xcodebuild -list *)', 'Bash(xcodebuild test *)', 'Bash(xcodebuild build *)',
+      'Bash(xcodebuild build-for-testing *)', 'Bash(xcrun xctest *)',
       'Bash(xcrun actool *)', 'Bash(swiftc *)', 'Bash(swift build *)', 'Bash(swift test *)',
     ] },
   };
+}
+
+// xcodebuild test needs a PTY even for standalone bundles. In the sandbox,
+// run those bundles through Xcode's command-line runner instead.
+function appleBuildGuide(derivedData) {
+  return [
+    'For standalone macOS unit tests run two separate Bash steps (xcodebuild test needs a denied PTY).',
+    `1. xcodebuild build-for-testing -scheme <scheme> -destination platform=macOS -derivedDataPath ${derivedData} -quiet`,
+    '2. Only after a successful build, run xcrun xctest <absolute .xctest path> for each built bundle under that directory in Build/Products/Debug/.',
+    'Check XCTest and Swift Testing totals. Zero tests is not a pass. Never drop sources or assets. Do not substitute direct bundles for hosted, UI, simulator or test-plan-specific runs.',
+    'Use that temporary DerivedData path only for builds, never for -list. It is removed after this turn. For swiftc use -module-cache-path .build/modules.',
+  ].join('\n');
 }
 
 const DENIED = /outside .*--restricted|requested permissions? to|requires approval|operation not permitted|permission denied|sandbox_apply:|you don['’]t have permission|не разрешено|отказано в доступе/i;
@@ -44,6 +58,7 @@ export async function runClaudeCode(ctx, opts) {
   }
 
   const isReadOnly = Boolean(opts.readOnly) || opts.sandbox === 'read-only';
+  const appleBuild = opts.appleBuild === true && !isReadOnly && opts.sandbox === 'workspace-write' && ctx.platform === 'darwin';
   const isLocal =
     opts.model?.toLowerCase() === GATEWAY_LOCAL_MODEL ||
     opts.source?.vendor === 'strata' ||
@@ -74,7 +89,7 @@ export async function runClaudeCode(ctx, opts) {
         enabled: true, failIfUnavailable: true,
         autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false,
       };
-      args.push('--settings', JSON.stringify(opts.appleBuild ? await appleBuildSettings(sandbox) : { sandbox }));
+      args.push('--settings', JSON.stringify(appleBuild ? await appleBuildSettings(sandbox) : { sandbox }));
     }
   }
 
@@ -95,11 +110,16 @@ export async function runClaudeCode(ctx, opts) {
     ORCHESTRATION_DEPTH: nextOrchestrationDepth(ctx.env),
   };
 
+  if (appleBuild && !env.XCODE_XCCONFIG_FILE) {
+    env.XCODE_XCCONFIG_FILE = fileURLToPath(new URL('./sandboxed-swift.xcconfig', import.meta.url));
+  }
+
   if (isLocal) {
     // Route local model requests through the same gateway address the route checked.
     env.ANTHROPIC_BASE_URL = await gatewayUrl(ctx);
   }
 
+  let derivedData;
   let input =
     opts.threadId || opts.isFollowUp
       ? opts.prompt
@@ -107,8 +127,13 @@ export async function runClaudeCode(ctx, opts) {
 
   if (opts.threadId || opts.isFollowUp) input = `${BLOCKED_INSTRUCTION}\n${input}`;
   if (!isReadOnly && opts.sandbox === 'workspace-write' && ctx.platform === 'darwin') {
-    const build = opts.appleBuild ? ' Use -derivedDataPath .build/dd and -quiet for xcodebuild. Use -module-cache-path .build/modules for swiftc.' : '';
-    input = `Use separate simple sandboxed commands in cwd, no pipelines or shell variables. Keep scratch files under .build in cwd.${build}\n${input}`;
+    if (appleBuild) {
+      // A shared ibtoold can retain the sandbox of a previous workspace.
+      // Give each build fresh output under the Darwin temp root it can write.
+      derivedData = await mkdtemp(`${os.tmpdir()}/agentprofiles-dd-`);
+      input = `${appleBuildGuide(derivedData)}\n${input}`;
+    }
+    input = `Use separate simple sandboxed commands in cwd, no pipelines or shell variables. Keep scratch files under .build in cwd.\n${input}`;
   }
   let denial;
   let hadSuccess = false;
@@ -185,7 +210,9 @@ export async function runClaudeCode(ctx, opts) {
         }
       },
     },
-  );
+  ).finally(async () => {
+    if (derivedData) await rm(derivedData, { recursive: true, force: true, maxRetries: 2 }).catch(() => {});
+  });
 
   const aborted = Boolean(opts.signal?.aborted);
   const quotaText =

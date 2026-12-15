@@ -436,11 +436,13 @@ if (args[0] === 'features' && args[1] === 'list') {
     assert.equal(reply.effort, 'low');
     assert.equal(a.effort, 'medium');
     assert.equal(turns.at(-1).threadId, 'Inspect\nb');
-    const writer = await call('agent_start', { task: 'Edit', effort: 'high', extended: true, wait_sec: 5 });
+    const writer = await call('agent_start', { task: 'Edit', effort: 'high', extended: true, apple_build: true, wait_sec: 5 });
+    assert.equal(turns.at(-1).appleBuild, true);
     assert.equal(turns.at(-1).extended, true);
     await assert.rejects(call('agent_read', { id: writer.id, task: 'Edit again', effort: 'high' }), /read-only/);
     await call('agent_message', { id: writer.id, message: 'Check', effort: 'low', wait_sec: 5 });
     assert.equal(turns.at(-1).threadId, 'Edit');
+    assert.equal(turns.at(-1).appleBuild, false);
     assert.equal(turns.at(-1).extended, true);
     assert.equal((await call('agent_list')).agents.length, 3);
     assert.ok(read.inputSchema.properties.read_dirs);
