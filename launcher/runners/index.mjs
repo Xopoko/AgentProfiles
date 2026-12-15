@@ -1,4 +1,4 @@
-import { blockedReason, readDirectories } from '../core/task-access.mjs';
+import { blockedReason, checkWriterScope, readDirectories } from '../core/task-access.mjs';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { localRoute, reserveLocalAgent, startsCyberfrost, ensureCyberfrost } from '../core/local-agents.mjs';
@@ -315,7 +315,7 @@ export class AgentManager {
    *   cwd?: string,
    * }} params
    */
-  async start(params, { signal } = {}) {
+  async start(params, { signal, callerSandbox } = {}) {
     if (!params || typeof params.task !== 'string' || !params.task.trim()) {
       throw new Error('Parameter "task" is required and must be a non-empty string.');
     }
@@ -342,6 +342,9 @@ export class AgentManager {
     const scheme = await this._currentScheme();
     if (orchestrationDisabled(scheme)) throw new Error(ORCHESTRATION_DISABLED_MESSAGE);
     const readOnly = wantsReadOnly || scheme.subagents?.sandbox === 'read-only';
+    if (!readOnly && callerSandbox !== undefined) {
+      await checkWriterScope(callerSandbox, scheme, this.defaultCwd, cwd);
+    }
     const readDirs = await readDirectories(params.read_dirs, readOnly);
     if (readOnly && params.apple_build) throw new Error('apple_build requires a writer.');
     const taggedChoice = scheme.rules?.selection && tagged.model;
@@ -843,7 +846,7 @@ export class AgentManager {
    * Send a follow-up message to a finished or running agent (queued if running).
    * Returns immediately.
    */
-  async message({ id, message, effort, read_dirs, apple_build, requireReadOnly = false }, { signal } = {}) {
+  async message({ id, message, effort, read_dirs, apple_build, requireReadOnly = false }, { signal, callerSandbox } = {}) {
     const agent = this.agents.get(id);
     if (!agent) {
       throw new Error(`Unknown agent id: ${id}`);
@@ -855,6 +858,9 @@ export class AgentManager {
       throw new Error('Parameter "message" is required and must be a non-empty string.');
     }
 
+    if (!agent.readOnly && callerSandbox !== undefined) {
+      await checkWriterScope(callerSandbox, await this._currentScheme(), this.defaultCwd, agent.cwd);
+    }
     if (agent.readOnly && apple_build) throw new Error('apple_build requires a writer.');
     const readDirs = await readDirectories(read_dirs, agent.readOnly);
     const text = message.trim();

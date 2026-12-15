@@ -34,3 +34,26 @@ export function blockedReason(answer) {
   if (!match || /^(?:none|no|resolved|нет|устранено?)[.!]?$/i.test(match[1])) return undefined;
   return match[1].slice(0, 400) || 'Субагент сообщил о блокировке.';
 }
+
+export function workspaceWritersEnabled(scheme) {
+  const sub = scheme?.subagents;
+  return !scheme?.disabled && sub?.enabled !== false && sub?.workspaceWriters === true
+    && (sub.sandbox || 'workspace-write') === 'workspace-write';
+}
+
+// Codex applies tool approvals across sandboxes. Check the client-supplied
+// mode separately on every launch and resume, never trusting tool arguments.
+export async function checkWriterScope(mode, scheme, root, cwd) {
+  if (!workspaceWritersEnabled(scheme)) {
+    throw new Error('Automatic Codex writers are disabled. Reconnect orchestration after changing settings.');
+  }
+  if (mode === 'danger-full-access') return;
+  if (mode !== 'workspace-write') {
+    throw new Error('A Codex writer requires workspace-write. In read-only use agent_read.');
+  }
+  const [base, target] = await Promise.all([fs.realpath(root), fs.realpath(cwd)]);
+  const relative = path.relative(base, target);
+  if (base === path.parse(base).root || path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep)) {
+    throw new Error('Writer cwd must be inside the current Codex workspace.');
+  }
+}

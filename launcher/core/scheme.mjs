@@ -196,6 +196,9 @@ export function validateScheme(scheme) {
       problems.push('Раздел subagents должен быть объектом.');
     } else {
       const sub = scheme.subagents;
+      if (sub.workspaceWriters !== undefined && typeof sub.workspaceWriters !== 'boolean') {
+        problems.push('subagents.workspaceWriters должен быть true или false.');
+      }
       if (sub.economy !== undefined && typeof sub.economy !== 'boolean') {
         problems.push('subagents.economy должен быть true или false.');
       }

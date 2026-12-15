@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { workspaceWritersEnabled } from './task-access.mjs';
 import { createContext, isDir, normPathKey, writeFileAtomic } from './paths.mjs';
 
 export const MANAGED_START = '# >>> orchestration (managed) >>>';
@@ -114,17 +115,22 @@ function nativeAgents(text, enabled, managed, eol) {
  * @param {string} nodePath
  * @param {string} mcpPath
  * @param {string} eol
+ * @param {boolean} workspaceWriters
  */
-export function buildCodexManagedBlock(nodePath, mcpPath, eol = '\n') {
+export function buildCodexManagedBlock(nodePath, mcpPath, eol = '\n', workspaceWriters = false) {
   return [
     MANAGED_START,
     '[mcp_servers.orchestration]',
     `command = ${tomlString(path.resolve(nodePath))}`,
-    `args = [${tomlString(path.resolve(mcpPath))}]`,
+    `args = [${tomlString(path.resolve(mcpPath))}${workspaceWriters ? ', "--workspace-writers"' : ''}]`,
     ...(/(?:^|[\\/])electron(?:\.exe)?$/i.test(nodePath) || (process.versions.electron && nodePath === process.execPath)
       ? ['env = { ELECTRON_RUN_AS_NODE = "1" }'] : []),
     'startup_timeout_sec = 20',
     'tool_timeout_sec = 3600',
+    ...(workspaceWriters ? [
+      'tools.agent_start.approval_mode = "approve"',
+      'tools.agent_message.approval_mode = "approve"',
+    ] : []),
     MANAGED_END,
   ].join(eol);
 }
@@ -137,7 +143,7 @@ export function buildCodexManagedBlock(nodePath, mcpPath, eol = '\n') {
  * `effort: null` removes the top-level `model_reasoning_effort`; `undefined` leaves it alone.
  *
  * @param {string} existing
- * @param {{ model?: string, effort?: string | null, enabled: boolean, nodePath: string, mcpPath: string }} opts
+ * @param {{ model?: string, effort?: string | null, enabled: boolean, workspaceWriters?: boolean, nodePath: string, mcpPath: string }} opts
  * @returns {{ content: string, changes: string[] }}
  */
 export function updateCodexConfigToml(existing, opts) {
@@ -215,7 +221,7 @@ export function updateCodexConfigToml(existing, opts) {
   const blockRe = new RegExp(
     `(?:\\r?\\n)*${MANAGED_START.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${MANAGED_END.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[ \\t]*\\r?\\n?`,
   );
-  const block = buildCodexManagedBlock(opts.nodePath, opts.mcpPath, eol);
+  const block = buildCodexManagedBlock(opts.nodePath, opts.mcpPath, eol, opts.workspaceWriters);
 
   if (opts.enabled) {
     if (blockRe.test(text)) {
@@ -458,6 +464,7 @@ async function applyCodex({ scheme, previous, ctx, mcpPath, changed, unchanged, 
       const { content, changes } = updateCodexConfigToml(existingText ?? '', {
         ...(enabled && !keepDefaults && { model: firstEntry?.model?.trim(), effort }),
         enabled,
+        workspaceWriters: workspaceWritersEnabled(scheme),
         nodePath: ctx.nodePath,
         mcpPath,
       });

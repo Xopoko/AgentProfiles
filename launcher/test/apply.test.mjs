@@ -133,10 +133,24 @@ describe('applyOrchestrators edits only its keys and managed block', () => {
       assert.ok(afterOn.includes('mcp.mjs'));
       assert.ok(afterOn.includes(MANAGED_END));
 
+      assert.ok(!afterOn.includes('--workspace-writers'));
+      schemeOn.subagents = { workspaceWriters: true, sandbox: 'workspace-write' };
+      const auto = await saveScheme(schemeOn, saved.etag, ctx);
+      assert.equal(auto.status, 200);
+      const automatic = await fs.readFile(configPath, 'utf8');
+      assert.ok(automatic.includes('"--workspace-writers"'));
+      assert.ok(automatic.includes('tools.agent_start.approval_mode = "approve"'));
+      assert.ok(automatic.includes('tools.agent_message.approval_mode = "approve"'));
+      assert.equal(automatic.match(/approval_mode = "approve"/g).length, 2);
+      schemeOn.subagents.sandbox = 'full-access';
+      const full = await saveScheme(schemeOn, auto.etag, ctx);
+      assert.equal(full.status, 200);
+      assert.equal(await fs.readFile(configPath, 'utf8'), afterOn);
+
       // Turning Codex orchestrator off removes ONLY the managed block
       const schemeOff = structuredClone(schemeOn);
       schemeOff.orchestrators[0].off = true;
-      const savedOff = await saveScheme(schemeOff, saved.etag, ctx);
+      const savedOff = await saveScheme(schemeOff, full.etag, ctx);
       assert.equal(savedOff.status, 200);
 
       const afterOff = await fs.readFile(configPath, 'utf8');

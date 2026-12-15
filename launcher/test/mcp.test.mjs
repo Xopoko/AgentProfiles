@@ -375,6 +375,63 @@ if (args[0] === 'features' && args[1] === 'list') {
     }
   });
 
+  it('checks Codex mode and real workspace per writer launch, batch and follow-up', async t => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-writers-'));
+    const root = path.join(home, 'workspace');
+    await fs.mkdir(root);
+    await fs.symlink(home, path.join(root, 'outside'), 'junction');
+    const scheme = {
+      version: 2,
+      sources: [{ id: 'openai', kind: 'subscription', vendor: 'openai', name: 'Codex' }],
+      subagents: {
+        workspaceWriters: true, sandbox: 'workspace-write',
+        levels: [{ id: 'l1', executors: [{ id: 'c', agent: 'codex', source: 'openai', model: 'gpt-6.2-sol' }] }],
+      },
+    };
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const turns = [];
+    const server = createMcpServer({ input, output, workspaceWriters: true, managerOpts: {
+      home, defaultCwd: root, env: { USERPROFILE: home }, scheme,
+      customRunner: async (_, opts) => {
+        turns.push(opts);
+        return { answer: 'OK', threadId: 'session', isComplete: true };
+      },
+    } });
+    t.after(async () => {
+      await server.shutdown();
+      await fs.rm(home, { recursive: true, force: true });
+    });
+    server.start();
+    const { request } = createRpcClient({ stdin: input, stdout: output });
+    const call = async (mode, name, args) => {
+      const { result } = await request('tools/call', {
+        name, arguments: { effort: 'low', wait_sec: 5, ...args },
+        _meta: { 'x-codex-turn-metadata': mode && JSON.stringify({ sandbox_mode: mode }) },
+      });
+      if (result.isError) throw new Error(result.content[0].text);
+      return JSON.parse(result.content[0].text);
+    };
+    const write = 'workspace-write';
+    const task = { task: 'Edit', callerSandbox: write };
+    await assert.rejects(call('read-only', 'agent_start', task), /read-only/);
+    await assert.rejects(call(undefined, 'agent_start', task), /workspace-write/);
+    await assert.rejects(call(write, 'agent_start', { ...task, cwd: 'outside' }), /inside/);
+    const batch = await call('read-only', 'agent_start', { ...task, parts: ['a', 'b'] });
+    assert.ok(batch.agents.every(a => a.status === 'failed'));
+    assert.equal(turns.length, 0);
+    const { id } = await call(write, 'agent_start', task);
+    await assert.rejects(call('read-only', 'agent_message', { id, message: 'Continue' }), /read-only/);
+    await call(write, 'agent_message', { id, message: 'Continue' });
+    assert.equal(turns.at(-1).threadId, 'session');
+    assert.equal(turns.at(-1).sandbox, write);
+    await call('read-only', 'agent_read', { task: 'Inspect' });
+    assert.equal(turns.at(-1).readOnly, true);
+    scheme.subagents.workspaceWriters = false;
+    await assert.rejects(call(write, 'agent_message', { id, message: 'Again' }), /disabled/);
+    assert.equal(turns.length, 3);
+  });
+
   it('batches instructions, fetches long results once and reuses only safe reader sessions', async t => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-economy-'));
     const scheme = {

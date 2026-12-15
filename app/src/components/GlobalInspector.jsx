@@ -9,6 +9,7 @@ export function GlobalInspector({ scheme, problems, headingId, onMutate, onSelec
   const limit = scheme.subagents?.localLimit ?? 2;
   const autoStart = scheme.subagents?.autoStartCyberfrost === true;
   const economy = scheme.subagents?.economy === true;
+  const workspaceWriters = scheme.subagents?.workspaceWriters === true;
   const setLocal = (notice, patch) => onMutate(notice, (draft) => {
     draft.subagents = { ...draft.subagents, ...patch };
   });
@@ -112,6 +113,18 @@ export function GlobalInspector({ scheme, problems, headingId, onMutate, onSelec
               </span>
             </label>
           ))}
+          {sandbox === 'workspace-write' && (
+            <div className="settings-routing settings-writers">
+              <div className="switch-row">
+                <span id="workspace-writers-label">Запись без подтверждения Codex</span>
+                <button type="button" className="switch" role="switch" aria-checked={workspaceWriters}
+                  aria-labelledby="workspace-writers-label" aria-describedby="workspace-writers-hint" data-testid="workspace-writers"
+                  onClick={() => setLocal(workspaceWriters ? 'Запись без подтверждения Codex выключена' : 'Запись без подтверждения Codex включена',
+                    { workspaceWriters: !workspaceWriters })} />
+              </div>
+              <p id="workspace-writers-hint">В режиме Codex workspace-write можно запускать и продолжать работу пишущих субагентов в текущем проекте. Режим read-only сохраняется.</p>
+            </div>
+          )}
         </fieldset>
 
         <section className="settings-routing settings-local" aria-labelledby="local-heading" data-testid="local-settings">

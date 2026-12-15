@@ -129,6 +129,9 @@
   margin-bottom: 0;
 }
 
+.settings-writers { padding: 10px 0 0; border-bottom: 0; }
+.settings-writers .switch-row { font-size: 15px; font-weight: 550; }
+
 .settings-option input {
   position: absolute;
   inset: 0;

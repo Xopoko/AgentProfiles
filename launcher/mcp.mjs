@@ -199,9 +199,18 @@ function buildToolDefinitions(startToolDescription) {
   return tools;
 }
 
+function codexSandbox(meta) {
+  let turn = meta?.['x-codex-turn-metadata'];
+  if (typeof turn === 'string') {
+    try { turn = JSON.parse(turn); } catch { return 'unknown'; }
+  }
+  return turn?.sandbox_mode ?? 'unknown';
+}
+
 // Use normal manager operations even for batches so each launch checks routing,
 // permissions and the shared local slot limit before receiving an id.
-async function delegate(manager, name, args, signal) {
+async function delegate(manager, name, args, signal, callerSandbox) {
+  const context = { signal, callerSandbox };
   if (!EFFORT_LEVELS.includes(args.effort)) {
     if (await manager._disabledNow()) throw new Error(ORCHESTRATION_DISABLED_MESSAGE);
     throw new Error('Choose effort for this task. ' + effortField.description);
@@ -221,11 +230,11 @@ async function delegate(manager, name, args, signal) {
     launches = [await manager.message({
       id: args.id, effort: args.effort, read_dirs: args.read_dirs, apple_build: args.apple_build,
       message: reader ? args.task : args.message, requireReadOnly: reader,
-    }, { signal })];
+    }, context)];
   } else {
     const task = reader ? { ...args, read_only: true } : args;
     if (parts === undefined) {
-      launches = [await manager.start(task, { signal })];
+      launches = [await manager.start(task, context)];
     } else {
       if (!Array.isArray(parts) || !parts.length || parts.length > 32 ||
           parts.some(p => typeof p !== 'string' || !p.trim()) ||
@@ -234,7 +243,7 @@ async function delegate(manager, name, args, signal) {
       }
       launches = await Promise.all(parts.map(async part => {
         try {
-          return await manager.start({ ...task, task: task.task + '\n' + part }, { signal });
+          return await manager.start({ ...task, task: task.task + '\n' + part }, context);
         } catch (error) {
           return { status: 'failed', error: error.message };
         }
@@ -282,6 +291,7 @@ function errorToolResult(message) {
  *   input?: NodeJS.ReadableStream,
  *   output?: NodeJS.WritableStream,
  *   env?: Record<string, string | undefined>,
+ *   workspaceWriters?: boolean,
  *   managerOpts?: ConstructorParameters<typeof AgentManager>[0],
  * }} [opts]
  */
@@ -424,7 +434,8 @@ export function createMcpServer(opts = {}) {
             compact ? compactResult(payload, toolName === 'agent_list') : payload, compact,
           ));
           if (['agent_start', 'agent_read', 'agent_message'].includes(toolName)) {
-            reply(await delegate(manager, toolName, args, controller.signal));
+            const callerSandbox = opts.workspaceWriters ? codexSandbox(params._meta) : undefined;
+            reply(await delegate(manager, toolName, args, controller.signal, callerSandbox));
             return;
           }
           if (toolName === 'agent_wait') {
@@ -536,7 +547,7 @@ const isMain =
   path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 
 if (isMain) {
-  const server = createMcpServer();
+  const server = createMcpServer({ workspaceWriters: process.argv.includes('--workspace-writers') });
   server.start();
 
   const handleSignal = () => {
