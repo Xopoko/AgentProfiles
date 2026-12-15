@@ -330,6 +330,11 @@ export function offeredModelsForExecutor(exec, source, modelData = {}) {
   }
 
   if (explicit) {
+    if (exec.agent === 'claude-code' && source?.vendor === 'strata' && explicit.includes(GATEWAY_LOCAL_MODEL) &&
+        explicit.some(id => id.toLowerCase() === 'qwen4')) {
+      register('qwen4', GATEWAY_LOCAL_MODEL);
+      register('strata/qwen4', GATEWAY_LOCAL_MODEL);
+    }
     for (const raw of explicit) {
       const model = registerConfiguredModel(raw, lookup);
       if (model) ids.add(model);

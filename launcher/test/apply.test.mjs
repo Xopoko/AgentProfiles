@@ -187,8 +187,8 @@ describe('applyOrchestrators edits only its keys and managed block', () => {
         home: dir,
         env: { USERPROFILE: dir },
         userEnv: {},
-        nodePath: 'C:\\node\\node.exe',
-        launcherDir: 'D:\\launcher',
+        nodePath: path.join(dir, 'node', 'node.exe'),
+        launcherDir: path.join(dir, 'launcher'),
       };
 
       const res1 = await applyOrchestrators(scheme, ctx);
@@ -196,7 +196,7 @@ describe('applyOrchestrators edits only its keys and managed block', () => {
 
       const text = await fs.readFile(configPath, 'utf8');
       assert.ok(text.startsWith('model = "gpt-6.2-sol"\nmodel_reasoning_effort = "xhigh"\n[agents]'));
-      assert.ok(text.includes('command = "C:\\\\node\\\\node.exe"'));
+      assert.ok(text.includes(`command = ${JSON.stringify(ctx.nodePath)}`));
       assert.ok(text.includes('[tui]\ntheme = "dark"'));
 
       // Re-applying same scheme skips writing

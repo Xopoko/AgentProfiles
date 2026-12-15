@@ -30,6 +30,7 @@ DEFAULTS = {
     'upstream': 'https://api.anthropic.com',
     # Tried in order after the requested Claude model runs out; models already out are skipped.
     'claudeChain': ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5'],
+    'localFallback': True,
     'localAliases': ['local', 'qwen4'],
     'exhaustedMinutes': 30,
     'log': str(pathlib.Path.home() / '.claude' / 'limit-gateway' / 'gateway.log'),
@@ -177,6 +178,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if status is not None:
                 self.relay(status, headers, response)
             return
+        limited = None
         for name in candidates(model, EXHAUSTION):
             if name != model:
                 COUNTS['moved'] += 1
@@ -187,9 +189,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             if not is_usage_limit(status, response):
                 return self.relay(status, headers, response)
+            limited = status, headers, response
             until = EXHAUSTION.mark(name, headers)
             log(f'limit {name} until {time.strftime("%Y-%m-%dT%H:%M", time.localtime(until))}: {response[:300]!r}')
-        self.to_local(path, request, reason=f'Claude out for {model}')
+        if CONFIG['localFallback']:
+            return self.to_local(path, request, reason=f'Claude out for {model}')
+        # Let Claude Code handle agent limits separately from the main session.
+        if limited:
+            return self.relay(*limited)
+        self.reply(429, {'content-type': 'application/json'},
+                   json.dumps({'type': 'error', 'error': {'type': 'rate_limit_error',
+                              'message': 'All configured Claude models have reached their usage limits.'}}).encode())
 
     def upstream(self, method, path, body, stream_to_client):
         target = urllib.parse.urlsplit(CONFIG['upstream'])
@@ -248,7 +258,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             server = localmodel.ensure()
         except Exception as error:
             log(f'local model unavailable ({reason}): {error!r}')
-            message = f'Claude usage is exhausted and the local model could not start: {error}'
+            message = f'Local model unavailable: {error}'
             return self.reply(529, {'content-type': 'application/json'},
                               json.dumps({'type': 'error', 'error': {'type': 'overloaded_error', 'message': message}}).encode())
         COUNTS['local'] += 1

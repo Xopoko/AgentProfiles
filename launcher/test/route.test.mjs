@@ -604,6 +604,11 @@ describe('rules shared by both routers', () => {
 
   it('runs only the local model on a local Claude Code card and skips Codex on non-subscription sources', () => {
     const state = { ...makeModelData(), now: 1_000 };
+    const pinned = card('pinned', 'claude-code', 'strata', 'local', { models: ['local', 'qwen4'] });
+    for (const model of ['qwen4', 'strata/qwen4']) {
+      const route = planRoute(scheme([pinned]), { model, allowModelFallback: false }, state);
+      assert.equal(route.model, 'local');
+    }
     const stale = card('claude-local', 'claude-code', 'strata', 'local', { models: ['claude-opus-5-5'] });
     const named = planRoute(scheme([stale]), { model: 'opus', allowModelFallback: false }, state);
     assert.equal(named.ok, false);

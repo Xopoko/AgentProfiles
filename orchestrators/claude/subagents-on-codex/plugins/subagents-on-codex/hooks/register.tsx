@@ -540,7 +540,12 @@ const matchExecutorModel = (
       const candLower = candidate.toLowerCase()
       // A local source runs only its own models: other entries are ignored on this card.
       if (local && exec.agent === 'claude-code') {
+        // Only a card explicitly bound to Qwen may accept its old BYOK tags.
         if (candLower === GATEWAY_LOCAL_MODEL && (reqLower === GATEWAY_LOCAL_MODEL || (!settings.fromScheme && reqLower === 'qwen4'))) {
+          return GATEWAY_LOCAL_MODEL
+        }
+        if (src.vendor === 'strata' && candLower === 'qwen4' && exec.models.includes(GATEWAY_LOCAL_MODEL) &&
+            (reqLower === 'qwen4' || reqLower === LOCAL_MODEL)) {
           return GATEWAY_LOCAL_MODEL
         }
         continue
@@ -3700,12 +3705,13 @@ const composeGuide = (): string | undefined => {
   const active = enabledExecutors(routingSettings)
   const rules = routingSettings.rules
   if (rules) {
-    const hasClaude = active.some(e => e.agent === 'claude-code' && isAnthropicSource(routingSettings.sources.get(e.source)))
+    const claude = active.find(e => e.agent === 'claude-code' && isAnthropicSource(routingSettings.sources.get(e.source)))
+    const claudeExample = claude?.models ? claude.models[0] : 'sonnet'
     const hasGatewayLocal = !!gatewayUrl && active.some(e => isGatewayLocalExecutor(e, routingSettings.sources.get(e.source)))
     const hasStrataCopilot = active.some(e => e.agent === 'copilot' && isStrataSource(routingSettings.sources.get(e.source)))
     const syntax = [
       'Select a model, effort or profile at the start of a subagent prompt with `[model: <id>]`, `[effort: <level>]` or `[profile: <name>]`.',
-      ...(hasClaude ? ['`[model: sonnet]` (or another Claude model) runs a subagent in this Claude Code session.'] : []),
+      ...(claude && claudeExample ? ['`[model: ' + claudeExample + ']` runs a subagent in this Claude Code session.'] : []),
       ...(hasGatewayLocal ? ['`[model: local]` runs a subagent on the local model through the gateway.']
         : hasStrataCopilot ? ['`[model: qwen4]` runs a subagent on the local Strata model.'] : []),
     ].join(' ')

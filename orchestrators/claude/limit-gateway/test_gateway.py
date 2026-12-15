@@ -9,6 +9,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 
 class Fake(http.server.BaseHTTPRequestHandler):
@@ -67,6 +68,7 @@ os.environ['LIMIT_GATEWAY_CONFIG'] = str(CONFIG)
 import gateway  # noqa: E402
 import localmodel  # noqa: E402
 
+real_ensure = localmodel.ensure
 localmodel.ensure = lambda: {'port': LOCAL.server_address[1], 'alias': 'qwen4-test', 'maxTokens': 1000}
 GATEWAY = gateway.Server(('127.0.0.1', 0), gateway.Handler)
 threading.Thread(target=GATEWAY.serve_forever, daemon=True).start()
@@ -121,6 +123,25 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(sent['messages'][1]['content'], [{'type': 'text', 'text': 'done'}])
         self.assertEqual([t['name'] for t in sent['tools']], ['Bash'])
         self.assertEqual([b['model'] for b in Fake.seen], ['claude-opus-5-5', 'claude-sonnet-5-5'])
+
+    def test_explicit_local_only_returns_limits_even_when_already_exhausted(self):
+        chain = ['claude-fable-5-2', 'claude-opus-5-5']
+        Fake.limited.update(chain)
+        with patch.dict(gateway.CONFIG, claudeChain=chain, localFallback=False):
+            for _ in range(2):
+                status, body = post(chain[0])
+                self.assertEqual((status, json.loads(body)['error']['type']), (429, 'rate_limit_error'))
+            self.assertEqual([req['model'] for req in Fake.seen], chain)
+            self.assertEqual(LocalFake.seen, [])
+            self.assertEqual(post('local')[0], 200)
+
+    def test_external_server_must_keep_serving_the_pinned_model(self):
+        with patch.dict(localmodel.settings, requiredAlias='pinned'), patch.dict(localmodel.state), \
+                patch.object(localmodel, 'served_alias', side_effect=['pinned', 'other', None]):
+            self.assertEqual(real_ensure()['alias'], 'pinned')
+            for _ in range(2):
+                with self.assertRaisesRegex(RuntimeError, 'expected pinned'):
+                    real_ensure()
 
     def test_local_model_requests_skip_anthropic(self):
         status, _ = post('local')

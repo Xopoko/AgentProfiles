@@ -3374,6 +3374,26 @@ function levelsScheme(f: Fixture, levels: object[]) {
 const opusCard = { id: 'claude-opus', agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-5' }
 const astraCard = { id: 'codex-main', agent: 'codex', source: 'openai-main', model: 'gpt-6.3-astra' }
 
+check('native Opus falls back to the gateway and explicit Qwen tags bypass Opus', async (_, f) => {
+  f.gatewayUp = true
+  f.put(schemePath(f), JSON.stringify(levelsScheme(f, [
+    { id: 'first', executors: [{ ...opusCard, models: [opusCard.model] }] },
+    { id: 'second', executors: [{ id: 'local', agent: 'claude-code', source: 'strata', model: 'local', models: ['local', 'qwen4'] }] },
+  ])))
+  await f.start({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:8796' })
+  for (const tag of ['qwen4', 'strata/qwen4']) {
+    const id = tag.replace('/', '-')
+    await f.spawn({ prompt: `[model: ${tag}] inspect`, subagentType: 'Explore' }, id)
+    await f.step(0, id)
+  }
+  f.refusedModels.add(opusCard.model)
+  f.spentModels.add(opusCard.model)
+  await f.spawn({ prompt: 'write code' })
+  await f.step()
+  expect(f.engineSteps.map(step => step.model)).toEqual(['local', 'local', opusCard.model, 'local'])
+  expect(f.calls).toEqual([])
+})
+
 for (const withRouting of [false, true]) {
   check(`restored native runs finish or switch after a 429 (Routing: ${withRouting})`, async (_, f) => {
     const cards = withRouting ? [{ ...opusCard, id: 'wrong', source: 'openai-main' }, opusCard, astraCard] : [opusCard, astraCard]

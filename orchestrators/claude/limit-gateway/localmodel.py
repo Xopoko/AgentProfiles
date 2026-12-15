@@ -132,6 +132,15 @@ def ensure():
     cfg = config()
     port = cfg['port']
     with lock:
+        required = cfg.get('requiredAlias')
+        if required:
+            # This port belongs to an external server, possibly behind an SSH tunnel.
+            # Check every request: the server can change models without changing ports.
+            alias = served_alias(port)
+            if alias != required:
+                raise RuntimeError(f'expected {required} on port {port}, got {alias or "no model"}')
+            state['alias'] = alias
+            return {'port': port, 'alias': alias, 'maxTokens': cfg['maxTokens']}
         if health(port):
             alias = state['alias'] or served_alias(port) or 'local'
             state['alias'] = alias
