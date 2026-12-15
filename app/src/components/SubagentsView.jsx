@@ -366,6 +366,7 @@ export function SubagentsView({
     const source = sources.get(executor.source) || null;
     const state = executorStatus(executor, source, status.sources?.[executor.source], nowMs, {
       subagentsEnabled: enabled,
+      autoStartCyberfrost: scheme.subagents?.autoStartCyberfrost,
       appOff,
       gateway: status.services?.gateway,
       statuses: status.sources,

@@ -775,6 +775,23 @@ describe('runner results and agent turns', () => {
     assert.match(limit.error, /retry after/);
   });
 
+  it('auto-approves sandboxed Bash only for macOS Claude writers', async () => {
+    const spawns = [];
+    const ctx = fakeCtx(os.tmpdir(), 'darwin', {}, [
+      { type: 'result', subtype: 'success', result: 'done' },
+    ], spawns);
+    ctx.runCommand = async () => ({ stdout: '/usr/bin/claude', exitCode: 0 });
+    for (const sandbox of ['workspace-write', 'read-only', 'full-access']) {
+      await runClaudeCode(ctx, { sandbox, cwd: os.tmpdir(), prompt: 'test', model: 'opus' });
+    }
+    const [writer, reader, full] = spawns.map(call => call.args);
+    assert.deepEqual(JSON.parse(writer[writer.indexOf('--settings') + 1]).sandbox, {
+      enabled: true, autoAllowBashIfSandboxed: true, failIfUnavailable: true, allowUnsandboxedCommands: false,
+    });
+    assert.ok(!reader.includes('--settings') && !full.includes('--settings'));
+    assert.ok(reader.includes('Read,Glob,Grep'));
+  });
+
   it('keeps a finished Claude turn after a limit error and uses the checked gateway address', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-claude-limit-'));
     try {

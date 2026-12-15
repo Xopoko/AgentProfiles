@@ -69,6 +69,19 @@
   inset: -10px -2px;
 }
 
+.settings-local h3 { display: flex; align-items: center; gap: 9px; }
+.settings-local h3 svg { color: var(--text-2); }
+.settings-local .switch-row { margin-top: 16px; font-size: 15px; font-weight: 550; }
+.settings-local select {
+  min-width: 64px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--inset);
+  color: var(--text);
+}
+.settings-local code { font-size: .9em; }
+
 .settings-access {
   min-inline-size: 0;
   margin: 18px 0 0;

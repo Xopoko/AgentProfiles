@@ -223,6 +223,10 @@ function fixture($: Engine, on: On) {
       supportCalls.push([...e.argv])
       return result(JSON.stringify({ loaded: strataHealth(), ...(localModel ? { model: localModel } : {}) }))
     }
+    if (e.argv[0] === root + '/.local/bin/local-model') {
+      supportCalls.push([...e.argv])
+      return result('ready')
+    }
     if (e.argv[0] === 'pwsh') {
       supportCalls.push([...e.argv])
       return result(strataStartExitCode ? 'start failed' : '', strataStartExitCode)
@@ -3391,6 +3395,31 @@ function levelsScheme(f: Fixture, levels: object[]) {
 }
 const opusCard = { id: 'claude-opus', agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-5' }
 const astraCard = { id: 'codex-main', agent: 'codex', source: 'openai-main', model: 'gpt-6.3-astra' }
+
+check('native Qwen shares the launcher limit and starts the PC only after admission', async ($, f) => {
+  f.gatewayUp = true
+  const file = f.root + '/.orchestration/local-agents.json'
+  const scheme = levelsScheme(f, [
+    { id: 'l1', executors: [{ id: 'local', agent: 'claude-code', source: 'strata', model: 'local' }] },
+  ])
+  Object.assign(scheme.subagents, { localLimit: 1, autoStartCyberfrost: true })
+  f.put(schemePath(f), JSON.stringify(scheme))
+  f.put(file, JSON.stringify({ launcher: Date.now() + 120_000 }))
+  await f.start({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:8796' })
+  await f.spawn({}, 'busy')
+  const blocked = await f.step(0, 'busy')
+  expect(blocked.result.answer).toContain('AgentProfiles (1)')
+  await $.turn.complete({ agentId: 'busy', turnId: 'turn-1', reason: 'answer', answer: blocked.result.answer, durationMs: 1, isAborted: false })
+  expect(f.report('busy')).toContain('- Status: failed')
+  expect(f.engineSteps).toHaveLength(0)
+  expect(f.supportCalls).toHaveLength(0)
+  f.put(file, JSON.stringify({ abandoned: Date.now() - 1 }))
+  await f.spawn({}, 'available')
+  await f.step(0, 'available')
+  expect(f.engineSteps.map(s => s.model)).toEqual(['local'])
+  expect(f.supportCalls).toEqual([[f.root + '/.local/bin/local-model', 'start']])
+  expect(JSON.parse(f.files.get(file)!)).toEqual({})
+})
 
 check('native Opus falls back to the gateway and explicit Qwen tags bypass Opus', async (_, f) => {
   f.gatewayUp = true

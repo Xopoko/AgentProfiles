@@ -196,6 +196,12 @@ export function validateScheme(scheme) {
       problems.push('Раздел subagents должен быть объектом.');
     } else {
       const sub = scheme.subagents;
+      if (sub.localLimit !== undefined && (!Number.isInteger(sub.localLimit) || sub.localLimit < 1 || sub.localLimit > 32)) {
+        problems.push('Лимит локальных субагентов должен быть целым числом от 1 до 32.');
+      }
+      if (sub.autoStartCyberfrost !== undefined && typeof sub.autoStartCyberfrost !== 'boolean') {
+        problems.push('Флаг автозапуска Local-Model должен быть логическим значением.');
+      }
       if (sub.enabled !== undefined && typeof sub.enabled !== 'boolean') {
         problems.push('subagents.enabled должен быть true или false.');
       }
@@ -586,7 +592,7 @@ const LOCK_STALE_MS = 10_000;
  * @param {() => Promise<T>} fn
  * @returns {Promise<T>}
  */
-async function withLock(lockPath, ctx, fn) {
+export async function withLock(lockPath, ctx, fn) {
   await fs.mkdir(path.dirname(lockPath), { recursive: true });
 
   const token = `${process.pid}\n${ctx.now()}\n${crypto.randomUUID()}\n`;

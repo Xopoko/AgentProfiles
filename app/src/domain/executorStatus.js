@@ -40,7 +40,7 @@ export function executorStatus(
   source,
   sourceStatus,
   nowMs = Date.now(),
-  { subagentsEnabled = true, appOff = false, gateway, statuses, catalog } = {},
+  { subagentsEnabled = true, appOff = false, autoStartCyberfrost = false, gateway, statuses, catalog } = {},
 ) {
   if (!executor || typeof executor !== 'object') return state('unavailable', 'Некорректная запись исполнителя');
   if (executor.off) return state('disabled', 'Исполнитель выключен');
@@ -88,6 +88,11 @@ export function executorStatus(
   if (problem?.blocking) return state('blocked', error || problem.label, { problem: code, label: problem.label });
 
   if (source.kind === 'local') {
+    if (autoStartCyberfrost && source.vendor === 'strata' &&
+        (!source.url || /^http:\/\/(127\.0\.0\.1|localhost):8081(\/v1)?\/?$/i.test(source.url.trim())) &&
+        (sourceStatus?.ok === false || sourceStatus?.loaded === false)) {
+      return state('ready', 'Qwen 4 запустится при получении задачи');
+    }
     if (sourceStatus?.loaded === false) return state('unavailable', 'Локальная модель не загружена');
     if (sourceStatus?.ok === false && ['strata', 'ollama'].includes(source.vendor)) {
       return state('offline', 'Локальный сервер не отвечает', { reason: 'source-unavailable' });

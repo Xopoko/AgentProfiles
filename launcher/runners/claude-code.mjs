@@ -44,6 +44,14 @@ export async function runClaudeCode(ctx, opts) {
     args.push('--dangerously-skip-permissions');
   } else {
     args.push('--permission-mode', 'acceptEdits');
+    // Headless writers cannot answer permission prompts. Let Claude approve
+    // sandboxed shell commands only, with no unsandboxed retry.
+    if (ctx.platform === 'darwin') {
+      args.push('--settings', JSON.stringify({ sandbox: {
+        enabled: true, failIfUnavailable: true,
+        autoAllowBashIfSandboxed: true, allowUnsandboxedCommands: false,
+      } }));
+    }
   }
 
   if (opts.threadId) {

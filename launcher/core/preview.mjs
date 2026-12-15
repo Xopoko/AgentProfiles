@@ -3,6 +3,7 @@
 import { antigravityQuotaGroup, antigravityQuotaWindows, assembleReserveSnapshot, resolveReserveAccounts } from './reserve.mjs';
 import { createContext } from './paths.mjs';
 import { planRoute, planningState } from './route.mjs';
+import { startsCyberfrost } from './local-agents.mjs';
 import { readUsage } from './scheme.mjs';
 
 const KINDS = Object.freeze({ writers: { readOnly: false }, readOnly: { readOnly: true } });
@@ -56,7 +57,7 @@ function unavailableFrom(scheme, status) {
   const ids = new Set();
   const strataDown = status?.services?.strata?.up === false;
   for (const source of Array.isArray(scheme?.sources) ? scheme.sources : []) {
-    if (source?.kind !== 'local') continue;
+    if (source?.kind !== 'local' || startsCyberfrost(scheme, source)) continue;
     if (status?.sources?.[source.id]?.ok === false || (strataDown && source.vendor === 'strata')) ids.add(source.id);
   }
   return ids;

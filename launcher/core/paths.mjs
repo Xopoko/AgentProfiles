@@ -38,7 +38,7 @@ export const HIDDEN_ENV = Object.freeze(
  * Default command runner using child_process.execFile (with shell for .cmd/.bat on Windows).
  * @param {string} cmd
  * @param {string[]} [args]
- * @param {{ env?: Record<string, string | undefined>, cwd?: string, timeoutMs?: number }} [opts]
+ * @param {{ env?: Record<string, string | undefined>, cwd?: string, timeoutMs?: number, signal?: AbortSignal }} [opts]
  * @returns {Promise<{ stdout: string, stderr: string, exitCode: number | null }>}
  */
 export function defaultRunCommand(cmd, args = [], opts = {}) {
@@ -54,6 +54,7 @@ export function defaultRunCommand(cmd, args = [], opts = {}) {
         cwd: opts.cwd,
         env: opts.env,
         timeout: opts.timeoutMs ?? 15_000,
+        signal: opts.signal,
         maxBuffer: 8 * 1024 * 1024,
         windowsHide: true,
         encoding: 'utf8',

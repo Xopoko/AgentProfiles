@@ -186,6 +186,8 @@ let gatewayUrl: string | undefined
 let gatewayCheckedAt = 0
 let accountsCheckedAt = 0
 type NativeRoute = {
+  localSlot?: LocalSlot
+  localError?: string
   model: string
   effort?: string
   executorId?: string
@@ -229,6 +231,8 @@ const warnedUnsupportedAgents = new Set<string>()
 type CodexDefaults = { model: string; effort: string }
 type SandboxMode = 'full-access' | 'workspace-write' | 'read-only'
 type RoutingSettings = {
+  localLimit?: number
+  autoStartCyberfrost?: boolean
   fromScheme: boolean
   sources: Map<string, SchemeSource>
   executors: SchemeExecutor[]
@@ -1178,6 +1182,70 @@ async function* claudeStep($: EngineInterface, e: StepInput, next: StepNext): As
   }
 }
 
+// Same lease file and lock protocol as launcher/core/local-agents.mjs. A slot
+// covers a whole local turn, including model startup and intervening tool calls.
+type LocalSlot = { release(): Promise<void> }
+
+async function takeLocalSlot($: EngineInterface, src?: SchemeSource): Promise<LocalSlot> {
+  const path = `${orchestrationHome}/local-agents.json`
+  const token = crypto.randomUUID()
+  const { localLimit = 2, autoStartCyberfrost } = routingSettings
+  const update = (op: 'acquire' | 'renew' | 'release') => withUsageLock($, path, async () => {
+    let data: unknown
+    try { data = JSON.parse(await $.fs.read(path)) }
+    catch (error) {
+      if (!/ENOENT|not found/i.test(String(error))) throw error
+      data = {}
+    }
+    if (!isSettingsObject(data)) throw new Error('Invalid local-agents.json')
+    const now = Date.now()
+    const active = Object.fromEntries(Object.entries(data).filter(([, until]) => typeof until === 'number' && until > now))
+    const count = Object.keys(active).length
+    if (op === 'acquire' && count >= localLimit) {
+      throw new Error(`Достигнут лимит локальных субагентов в настройках AgentProfiles (${localLimit}). Сейчас занято ${count}. Дождитесь завершения одной задачи и повторите запрос.`)
+    }
+    if (op === 'release') delete active[token]
+    else if (op === 'acquire' || active[token]) active[token] = now + 120_000
+    await writeAtomic($, path, JSON.stringify(active))
+  })
+  await update('acquire')
+  let timer: { cancel(): void } | undefined
+  let done = false
+  const beat = () => {
+    if (done) return
+    timer = $.clock.after(25_000, async () => {
+      await update('renew').catch(() => {})
+      beat()
+    })
+  }
+  beat()
+  const release = async () => {
+    if (done) return
+    done = true
+    timer?.cancel()
+    await update('release').catch(() => {})
+  }
+  try {
+    if (autoStartCyberfrost && src?.vendor === 'strata' &&
+        serviceBase(src.url || STRATA_URL, true) === 'http://127.0.0.1:8081') {
+      const home = await $.env.get('HOME')
+      if (!home) throw new Error('Не найдена домашняя папка для запуска Local-Model.')
+      const start = await $.process.run([`${home}/.local/bin/local-model`, 'start'], { env: HIDDEN_ENV, timeoutMs: 540_000 })
+      if (start.exitCode !== 0) throw new Error('Не удалось запустить Qwen 4 на ПК. ' + start.stderr.trim().slice(-400))
+    }
+    return { release }
+  } catch (error) {
+    await release()
+    throw error
+  }
+}
+
+async function freeNativeSlot(route?: NativeRoute) {
+  const slot = route?.localSlot
+  if (route) route.localSlot = undefined
+  await slot?.release()
+}
+
 // An explicitly chosen native route must not inherit the main session's model chain.
 // Only a refusal before streaming is safe to hand to another card.
 async function* plannedNativeStep(
@@ -1216,11 +1284,30 @@ async function* plannedNativeStep(
   }
   let waitingForTool = false
   try {
+    if (route.model === GATEWAY_LOCAL_MODEL && !route.localSlot && !next.signal.aborted) {
+      try {
+        route.localError = undefined
+        route.localSlot = await takeLocalSlot($, route.sourceId ? routingSettings.sources.get(route.sourceId) : undefined)
+      } catch (error) {
+        const answer = error instanceof Error ? error.message : String(error)
+        route.localError = answer
+        if (agent) {
+          agent.lastAnswer = answer
+          await saveNativeReport($, id, route, agent.description, agent.agentType, agent.cwd, agent.prompt, agent.fallbackReason, 'failed', answer)
+        }
+        yield { kind: 'text', index: 0, text: answer }
+        yield { kind: 'stop', stopReason: 'end_turn', usage: null }
+        return { turnId: e.turnId, index: e.index, answer, toolUses: [], stopReason: 'end_turn', usage: null }
+      }
+    }
     const result = yield* runNativeStep($, id, route, e, next)
     waitingForTool = !!result?.toolUses.length && !next.signal.aborted
     return result
   } finally {
-    if (!waitingForTool) route.heartbeat?.stop()
+    if (!waitingForTool) {
+      route.heartbeat?.stop()
+      await freeNativeSlot(route)
+    }
   }
 }
 
@@ -1385,9 +1472,9 @@ async function closeNativeReport($: EngineInterface, id: string, e: TurnComplete
   // A hand-back's answer is the copy its spawner got; a structured result keeps the JSON
   // the step delivered, since the answer is then only the turn's last visible text.
   if (e.reason === 'answer' && e.answer && route.delivered !== 'StructuredOutput') agent.lastAnswer = e.answer
-  const status = e.reason === 'answer' ? 'completed' : e.reason === 'aborted' ? 'cut off' : 'failed'
+  const status = route.localError ? 'failed' : e.reason === 'answer' ? 'completed' : e.reason === 'aborted' ? 'cut off' : 'failed'
   await saveNativeReport($, id, route, agent.description, agent.agentType, agent.cwd, agent.prompt, agent.fallbackReason,
-    status, failureOf(e))
+    status, route.localError ?? failureOf(e))
 }
 
 // Why a native turn failed, for History: the refusal's explanation, the engine's API error text, or the reason alone.
@@ -3430,6 +3517,7 @@ async function* runCopilotTurn(
   if (!usesStrata) {
     return yield* runCopilot($, r, exec, src, task, signal, onThread)
   }
+  const localSlot = r.settings.fromScheme ? await takeLocalSlot($, src) : undefined
   const previous = localQueue
   let release!: () => void
   const slot = new Promise<void>(resolve => { release = resolve })
@@ -3472,6 +3560,7 @@ async function* runCopilotTurn(
     return run
   } finally {
     if (mutex) await $.process.close({ token: mutex }).catch(() => {})
+    await localSlot?.release()
     if (acquired || !previous) finish()
     else void previous.then(finish)
   }
@@ -3797,6 +3886,8 @@ let settingsText: string | undefined
 let settingsQueue = Promise.resolve()
 
 type ParsedScheme = {
+  localLimit?: number
+  autoStartCyberfrost?: boolean
   sources: Map<string, SchemeSource>
   executors: SchemeExecutor[]
   enabled: boolean
@@ -3901,6 +3992,8 @@ function parseSchemeFile($: EngineInterface, path: string, text: string | undefi
     }
   }
 
+  let localLimit = 2
+  let autoStartCyberfrost = false
   let enabled = true
   let writeMode: SandboxMode = 'workspace-write'
   const executors: SchemeExecutor[] = []
@@ -3908,6 +4001,10 @@ function parseSchemeFile($: EngineInterface, path: string, text: string | undefi
   if (raw.subagents !== undefined) {
     if (!isSettingsObject(raw.subagents)) return fail('Invalid subagents section.')
     const sub = raw.subagents
+    if (typeof sub.localLimit === 'number' && Number.isInteger(sub.localLimit) && sub.localLimit >= 1 && sub.localLimit <= 32) {
+      localLimit = sub.localLimit
+    }
+    autoStartCyberfrost = sub.autoStartCyberfrost === true
     if (!isOptionalBoolean(sub.enabled)) return fail('Invalid subagents.enabled.')
     if (sub.enabled !== undefined) enabled = sub.enabled
     if (sub.sandbox !== undefined) {
@@ -4023,7 +4120,7 @@ function parseSchemeFile($: EngineInterface, path: string, text: string | undefi
     rules = { guide: raw.rules.guide, models: ruleModels, selection }
   }
 
-  return { sources, executors, enabled, writeMode, claudeChain: schemeClaudeChain, claudeSource, claudeOff, rules }
+  return { sources, executors, enabled, localLimit, autoStartCyberfrost, writeMode, claudeChain: schemeClaudeChain, claudeSource, claudeOff, rules }
 }
 
 async function synthesiseEnvScheme($: EngineInterface) {
@@ -4221,6 +4318,8 @@ async function applySettings($: EngineInterface, path: string, text: string | un
     codexModelLevelsBySource: new Map(codexLevelsEntries),
     mainAccountIds,
     writeMode,
+    localLimit: parsed?.localLimit,
+    autoStartCyberfrost: parsed?.autoStartCyberfrost,
     claudeSource: parsed?.claudeSource,
     accountConfigError,
     rules,
@@ -5146,7 +5245,10 @@ export const register: Register = on => {
   })
 
   on('turn.complete', async ($, e, next) => {
-    if (e.agentId) native.get(e.agentId)?.heartbeat?.stop()
+    if (e.agentId) {
+      native.get(e.agentId)?.heartbeat?.stop()
+      await freeNativeSlot(native.get(e.agentId))
+    }
     if (e.agentId && routed.has(e.agentId)) {
       debug($, { ev: 'turn.complete', agentId: e.agentId, reason: e.reason, answer: clip(e.answer, 300) })
       turnText.delete(e.turnId)

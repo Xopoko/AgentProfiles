@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
+import { localRoute, reserveLocalAgent, startsCyberfrost, ensureCyberfrost } from '../core/local-agents.mjs';
 import { createContext } from '../core/paths.mjs';
 import {
   ORCHESTRATION_DISABLED_MESSAGE,
@@ -397,6 +398,8 @@ export class AgentManager {
       reportPath: path.join(this.ctx.orchestrationReportsDir, `${id}.md`),
     };
 
+    // Reserve before publishing an id. A full pool is an immediate MCP error.
+    if (localRoute(route)) agent.releaseLocal = await reserveLocalAgent(this.ctx, scheme.subagents);
     this.agents.set(id, agent);
     await this._startTurn(agent, taskText, false);
 
@@ -458,7 +461,12 @@ export class AgentManager {
       if (agent.status === 'running') void this._writeReport(agent, true).catch(() => {});
     }, 60_000);
     heartbeat.unref?.();
-    const ready = this._writeReport(agent);
+    const ready = (async () => {
+      if (localRoute(agent.route) && !agent.releaseLocal) {
+        agent.releaseLocal = await reserveLocalAgent(this.ctx, (await this._currentScheme()).subagents);
+      }
+      await this._writeReport(agent);
+    })();
     agent.turnPromise = ready
       .then(() => this._runLoop(agent, message, followUp))
       .catch((err) => {
@@ -467,12 +475,19 @@ export class AgentManager {
         agent.finishedAt = new Date(this.ctx.now()).toISOString();
         return this._writeReport(agent).catch(() => {});
       })
-      .finally(() => {
+      .finally(async () => {
         clearInterval(heartbeat);
+        await this._releaseLocal(agent);
         agent.turnPromise = null;
         this._notifyWaiters();
       });
     await ready;
+  }
+
+  async _releaseLocal(agent) {
+    const release = agent.releaseLocal;
+    agent.releaseLocal = null;
+    if (release) await release().catch(() => {});
   }
 
   async _runLoop(agent, firstMessage, firstIsFollowUp) {
@@ -578,6 +593,16 @@ export class AgentManager {
           continue;
         }
 
+        if (localRoute(agent.route)) {
+          const live = await this._currentScheme();
+          // Also covers migration to Qwen after a cloud provider runs out.
+          agent.releaseLocal ??= await reserveLocalAgent(this.ctx, live.subagents);
+          if (startsCyberfrost(live, agent.route.sourceConfig)) {
+            agent.activity = 'Запускаю Qwen 4 на ПК и проверяю SSH-туннель';
+            await ensureCyberfrost(this.ctx, controller.signal);
+          }
+          controller.signal.throwIfAborted();
+        }
         const result = await runAgentTurn(this.ctx, agent.route, {
           prompt: promptForTurn,
           threadId: agent.threadId,
@@ -750,6 +775,7 @@ export class AgentManager {
       ...assignmentEvents({ ...next, substituted: false }, new Date(this.ctx.now()).toISOString()),
     );
     agent.routingEvents = agent.routingEvents.slice(-8);
+    if (!localRoute(next) && agent.releaseLocal) await this._releaseLocal(agent);
     agent.route = next;
     agent.threadId = null;
     agent.fallbackReason = reason === 'source-exhausted' ? `${failedExecutor} exhausted` : `${failedExecutor}: ${reason}`;

@@ -1,11 +1,16 @@
 import React from 'react';
-import { AlertCircle, BookOpen, ChevronRight, PanelRightClose, Shield, Sliders } from 'lucide-react';
+import { AlertCircle, BookOpen, ChevronRight, Cpu, PanelRightClose, Shield, Sliders } from 'lucide-react';
 import { SANDBOX_MODES } from '../domain/catalog.js';
 import { queueExecutors } from '../domain/queue.js';
 
 export function GlobalInspector({ scheme, problems, headingId, onMutate, onSelect, onCollapse }) {
   const enabled = scheme.subagents?.enabled !== false;
   const sandbox = scheme.subagents?.sandbox || 'workspace-write';
+  const limit = scheme.subagents?.localLimit ?? 2;
+  const autoStart = scheme.subagents?.autoStartCyberfrost === true;
+  const setLocal = (notice, patch) => onMutate(notice, (draft) => {
+    draft.subagents = { ...draft.subagents, ...patch };
+  });
   // Under «Только чтение» every task reads, so cards for writing tasks get none.
   const writers = queueExecutors(scheme).filter((executor) => executor.tasks === 'writers' && executor.off !== true).length;
   const writersNote = writers
@@ -99,6 +104,26 @@ export function GlobalInspector({ scheme, problems, headingId, onMutate, onSelec
             </label>
           ))}
         </fieldset>
+
+        <section className="settings-routing settings-local" aria-labelledby="local-heading" data-testid="local-settings">
+          <h3 id="local-heading"><Cpu size={18} aria-hidden="true" /> Локальная модель</h3>
+          <div className="switch-row">
+            <label htmlFor="local-limit">Субагентов одновременно</label>
+            <select id="local-limit" data-testid="local-limit" value={limit} aria-describedby="local-limit-hint"
+              onChange={(event) => setLocal('Лимит локальных субагентов изменён', { localLimit: Number(event.target.value) })}>
+              {Array.from({ length: 32 }, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}
+            </select>
+          </div>
+          <p id="local-limit-hint">Лимит общий для всех чатов. Если все места заняты, ведущий получит отказ с указанием лимита.</p>
+          <div className="switch-row">
+            <span id="local-autostart-label">Автозапуск Qwen 4</span>
+            <button type="button" className="switch" role="switch" aria-checked={autoStart}
+              aria-labelledby="local-autostart-label" aria-describedby="local-autostart-hint" data-testid="local-autostart"
+              onClick={() => setLocal(autoStart ? 'Автозапуск Qwen 4 выключен' : 'Автозапуск Qwen 4 включён',
+                { autoStartCyberfrost: !autoStart })} />
+          </div>
+          <p id="local-autostart-hint">При получении задачи запускать модель на ПК и подключать SSH-туннель через <code>local-model start</code>.</p>
+        </section>
 
         <button
           type="button"

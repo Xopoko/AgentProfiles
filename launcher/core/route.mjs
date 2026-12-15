@@ -5,6 +5,7 @@ import { CLAUDE_MODELS, DEFAULT_STRATA_URL } from './seed.mjs';
 import {
   antigravityQuotaGroup, assembleReserveSnapshot, readReserveSnapshot, resolveReserveAccounts, sourceReserve,
 } from './reserve.mjs';
+import { startsCyberfrost } from './local-agents.mjs';
 import { selectLocally } from './local-selector.mjs';
 
 export const SUPPORTED_AGENTS = new Set([
@@ -1281,8 +1282,8 @@ async function findUnavailableLocalSources(scheme, ctx, opts, localStatus) {
       })());
     }
     const reading = await checks.get(endpoint);
-    if (!reading) unavailable.add(source.id);
-    else localStatus[source.id] = reading;
+    if (reading) localStatus[source.id] = reading;
+    else if (!startsCyberfrost(scheme, source)) unavailable.add(source.id);
   }));
   return unavailable;
 }
