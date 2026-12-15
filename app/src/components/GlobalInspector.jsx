@@ -8,6 +8,7 @@ export function GlobalInspector({ scheme, problems, headingId, onMutate, onSelec
   const sandbox = scheme.subagents?.sandbox || 'workspace-write';
   const limit = scheme.subagents?.localLimit ?? 2;
   const autoStart = scheme.subagents?.autoStartCyberfrost === true;
+  const economy = scheme.subagents?.economy === true;
   const setLocal = (notice, patch) => onMutate(notice, (draft) => {
     draft.subagents = { ...draft.subagents, ...patch };
   });
@@ -73,6 +74,14 @@ export function GlobalInspector({ scheme, problems, headingId, onMutate, onSelec
               ? 'Поручения ведущего агента берут карточки из очереди «Субагенты».'
               : 'Поручения выполняет сам ведущий агент.'}
           </p>
+          <div className="switch-row settings-economy">
+            <span id="economy-label">Экономия токенов</span>
+            <button type="button" className="switch" role="switch" aria-checked={economy}
+              aria-labelledby="economy-label" aria-describedby="economy-hint" data-testid="economy"
+              onClick={() => setLocal(economy ? 'Экономия токенов выключена' : 'Экономия токенов включена',
+                { economy: !economy })} />
+          </div>
+          <p id="economy-hint">Короткие ответы, полный отчёт — по запросу. Ведущий агент может продолжить диалог. Claude по умолчанию использует базовые инструменты.</p>
         </section>
 
         <fieldset className="settings-access">

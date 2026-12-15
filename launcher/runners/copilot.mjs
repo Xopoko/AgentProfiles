@@ -135,7 +135,7 @@ export async function runCopilot(ctx, opts) {
         ? isReadOnly
           ? `${READ_ONLY_INSTRUCTION}\n\n${opts.prompt}`
           : opts.prompt
-        : wrapPrompt({ role: opts.role, readOnly: isReadOnly, task: opts.prompt });
+        : wrapPrompt({ economy: opts.economy, role: opts.role, readOnly: isReadOnly, task: opts.prompt });
 
     if (input.length > COPILOT_PROMPT_LIMIT) {
       const { filePath, dir } = await writeTaskFile(ctx, opts.agentId || sessionId, input);

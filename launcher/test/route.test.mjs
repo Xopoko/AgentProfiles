@@ -756,6 +756,18 @@ describe('rules shared by both routers', () => {
     assert.equal((await run('qwen4')).executor, 'local');
   });
 
+  it('skips a cooling Claude model only until the configured gateway reset', () => {
+    const config = scheme([
+      card('opus', 'claude-code', 'anthropic', 'opus'),
+      card('agy', 'antigravity', 'google', 'gemini-4-neon-high'),
+    ], { selection: { mode: 'priority', models: [{ model: 'opus' }, { model: 'gemini-4-neon-high' }] } });
+    const state = { ...makeModelData(), now: 10_000, gatewayExhausted: { 'claude-opus-5-5': 15 } };
+    const route = planRoute(config, {}, state);
+    assert.equal(route.executor, 'agy');
+    assert.equal(route.routingSkipped[0].resetsAt, 15_000);
+    assert.equal(planRoute(config, {}, { ...state, now: 15_000 }).executor, 'opus');
+  });
+
   it('treats an alias profile as its canonical model and checks the canonical limit', async () => {
     const now = 5_000;
     const executors = [

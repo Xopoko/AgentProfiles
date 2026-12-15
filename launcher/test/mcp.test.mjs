@@ -373,6 +373,70 @@ if (args[0] === 'features' && args[1] === 'list') {
     }
   });
 
+  it('batches instructions, fetches long results once and reuses only safe reader sessions', async t => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-economy-'));
+    const scheme = {
+      version: 2,
+      sources: [{ id: 'openai', kind: 'subscription', vendor: 'openai', name: 'Codex' }],
+      subagents: {
+        economy: true, sandbox: 'workspace-write',
+        levels: [{ id: 'l1', executors: [{ id: 'c', agent: 'codex', source: 'openai', model: 'gpt-6.2-sol' }] }],
+      },
+      rules: { guide: 'Follow our project rules.' },
+    };
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const turns = [];
+    const long = 'Result ' + '🟢'.repeat(2000) + ' blocked';
+    const server = createMcpServer({ input, output, managerOpts: {
+      home: dir, defaultCwd: dir, env: { USERPROFILE: dir }, scheme,
+      customRunner: async (_, opts) => {
+        turns.push(opts);
+        return { answer: opts.prompt.endsWith('a') ? long : opts.prompt, threadId: opts.prompt, isComplete: true };
+      },
+    } });
+    t.after(async () => {
+      await server.shutdown();
+      await fs.rm(dir, { recursive: true, force: true });
+    });
+    server.start();
+    const { request } = createRpcClient({ stdin: input, stdout: output });
+    const call = async (name, args = {}) => {
+      const { result } = await request('tools/call', { name, arguments: args });
+      const text = result.content[0].text;
+      if (result.isError) throw new Error(text);
+      return JSON.parse(text);
+    };
+    assert.match((await request('initialize', {})).result.instructions, /Follow our project rules/);
+    const tools = (await request('tools/list', {})).result.tools;
+    const read = tools.find(t => t.name === 'agent_read');
+    assert.equal(read.annotations.readOnlyHint, true);
+    assert.equal(read.inputSchema.properties.parts.maxItems, 32);
+    assert.ok(!read.inputSchema.properties.read_only);
+    await assert.rejects(call('agent_read', { task: 'Inspect', parts: Array(33).fill('x') }), /1–32/);
+    const { agents: [a, b] } = await call('agent_read', {
+      task: 'Inspect', parts: ['a', 'b'], wait_sec: 5, read_only: false,
+    });
+    assert.ok(a.truncated && a.answer.length < long.length && a.answer.endsWith('blocked'));
+    assert.equal(b.answer, 'Inspect\nb');
+    assert.equal(turns.length, 2);
+    assert.ok(turns.every(o => o.economy && o.readOnly));
+    assert.deepEqual((await call('agent_wait')).agents, []);
+    assert.equal((await call('agent_wait', { ids: [a.id], full: true })).agents[0].answer, long);
+    const reply = await call('agent_read', { id: b.id, task: 'More', wait_sec: 5 });
+    assert.equal(reply.answer, 'More');
+    assert.equal(turns.at(-1).threadId, 'Inspect\nb');
+    const writer = await call('agent_start', { task: 'Edit', extended: true, wait_sec: 5 });
+    assert.equal(turns.at(-1).extended, true);
+    await assert.rejects(call('agent_read', { id: writer.id, task: 'Edit again' }), /read-only/);
+    await call('agent_message', { id: writer.id, message: 'Check', wait_sec: 5 });
+    assert.equal(turns.at(-1).threadId, 'Edit');
+    assert.equal(turns.at(-1).extended, true);
+    assert.equal((await call('agent_list')).agents.length, 3);
+    scheme.subagents.economy = false;
+    assert.equal((await call('agent_wait', { ids: [a.id] })).agents[0].answer, long);
+  });
+
   it('keeps only running subagents and points to built-in tools once orchestration is off', async (t) => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-mcp-disabled-'));
     const gate = Promise.withResolvers();

@@ -129,7 +129,7 @@ export async function runAntigravity(ctx, opts) {
       ? isReadOnly
         ? `${READ_ONLY_INSTRUCTION}\n\n${opts.prompt}`
         : opts.prompt
-      : wrapPrompt({ role: opts.role, readOnly: isReadOnly, task: opts.prompt });
+      : wrapPrompt({ economy: opts.economy, role: opts.role, readOnly: isReadOnly, task: opts.prompt });
 
   const input = JSON.stringify({ event: 'user', message: { content: text } }) + '\n';
 

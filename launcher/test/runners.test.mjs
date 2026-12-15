@@ -773,6 +773,9 @@ describe('runner results and agent turns', () => {
     assert.equal(limit.exhausted, true);
     assert.equal(limit.resetAt, ctx.now() + 20_000);
     assert.match(limit.error, /retry after/);
+    ctx.spawn = () => makeFakeChild({ stdoutLines: [{ type: 'result', is_error: true,
+      result: 'API Error: Server is temporarily limiting requests (not your usage limit) · All configured Claude models have reached their usage limits.' }] });
+    assert.equal((await runClaudeCode(ctx, opts)).exhausted, true);
   });
 
   it('auto-approves sandboxed Bash only for macOS Claude writers', async () => {
@@ -790,6 +793,27 @@ describe('runner results and agent turns', () => {
     });
     assert.ok(!reader.includes('--settings') && !full.includes('--settings'));
     assert.ok(reader.includes('Read,Glob,Grep'));
+  });
+
+  it('limits Claude tools in economy mode, including on resume, without relaxing read-only', async () => {
+    const spawns = [];
+    const ctx = fakeCtx(os.tmpdir(), 'darwin', {}, [
+      { type: 'result', subtype: 'success', result: 'done' },
+    ], spawns);
+    ctx.runCommand = async () => ({ stdout: '/usr/bin/claude', exitCode: 0 });
+    for (const extra of [{}, { threadId: 'resume' }, { extended: true }, { extended: true, readOnly: true }]) {
+      await runClaudeCode(ctx, {
+        sandbox: 'workspace-write', cwd: os.tmpdir(), prompt: 'test', model: 'opus', economy: true, ...extra,
+      });
+    }
+    const [writer, resumed, extended, reader] = spawns.map(call => call.args);
+    for (const args of [writer, resumed]) {
+      assert.ok(args.includes('--disable-slash-commands') && args.includes('--strict-mcp-config'));
+      assert.ok(args.includes('Read,Edit,Write,Glob,Grep,Bash') && args.includes('acceptEdits'));
+    }
+    assert.ok(resumed.includes('--resume'));
+    assert.ok(!extended.includes('--tools') && !extended.includes('--disable-slash-commands'));
+    assert.ok(reader.includes('--restricted') && reader.includes('Read,Glob,Grep'));
   });
 
   it('keeps a finished Claude turn after a limit error and uses the checked gateway address', async () => {

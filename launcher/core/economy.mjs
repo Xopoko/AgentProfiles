@@ -1,0 +1,62 @@
+// Keep the ordinary schemas as the source of constraints and read-only hints.
+export function economyTools(tools, mode) {
+  const descriptions = {
+    agent_models: 'Current choices for manual or lead selection.',
+    agent_read: 'Inspect only. Pass id to continue a reader.',
+    agent_start: 'Delegate edits.',
+    agent_message: 'Send only changes to an existing session. Queues if busy.',
+    agent_wait: 'Wait for pending results or specified ids. Use full with ids for unabridged reports.',
+    agent_list: 'Session status.',
+    agent_stop: 'Cancel and discard queued messages.',
+  };
+  for (const tool of tools) {
+    tool.description = descriptions[tool.name];
+    const props = tool.inputSchema.properties;
+    for (const prop of Object.values(props)) delete prop.description;
+    if (tool.name === 'agent_read' || tool.name === 'agent_start') {
+      if (mode !== 'lead') {
+        delete props.matched_tags;
+        delete props.selection_reason;
+        delete props.alternative_models;
+      }
+      props.parts = {
+        type: 'array', items: { type: 'string', minLength: 1 }, minItems: 1, maxItems: 32,
+        description: 'Parallel tasks. Each suffix follows shared task. Results in order.',
+      };
+      props.extended = { type: 'boolean', description: 'Need Claude skills or MCP. Permissions still apply.' };
+      if (tool.name === 'agent_read') props.id = { type: 'string' };
+    }
+    if (['agent_read', 'agent_start', 'agent_message'].includes(tool.name)) {
+      props.wait_sec = { type: 'number', minimum: 0, maximum: 3000, description: 'Wait inline for results.' };
+    }
+    if (tool.name === 'agent_wait' || tool.name === 'agent_list') props.full = { type: 'boolean' };
+  }
+}
+
+function preview(text, limit) {
+  const chars = Array.from(text);
+  if (chars.length <= limit) return text;
+  const tail = Math.floor(limit / 3);
+  return chars.slice(0, limit - tail).join('') + ' … ' + chars.slice(-tail).join('');
+}
+
+export function compactResult(result, list = false) {
+  const count = result.agents?.filter(a => a.answer).length || 1;
+  const limit = Math.max(160, Math.min(1000, Math.floor(5000 / count)));
+  function compact(item) {
+    const { id, status, model, substituted, queued, queued_messages, resumed, fallback, notice, error } = item;
+    const out = { id, status, model, substituted, queued, queued_messages, resumed, fallback, notice, error };
+    if (list) out.name = preview(item.name, 64);
+    if (item.progress) out.progress = preview(item.progress, 120);
+    if (id && error) {
+      out.error = preview(error, 420);
+      if (out.error !== error) out.truncated = true;
+    }
+    if (item.answer && item.answer !== error) {
+      out.answer = preview(item.answer, limit);
+      if (out.answer !== item.answer) out.truncated = true;
+    }
+    return out;
+  }
+  return result.agents ? { ...result, agents: result.agents.map(compact) } : compact(result);
+}

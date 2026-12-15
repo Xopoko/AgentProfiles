@@ -218,7 +218,7 @@ export async function gatewayUrl(ctx) {
     : DEFAULT_GATEWAY_URL;
 }
 
-/** @type {{ at: number, url: string, up: boolean } | null} */
+/** @type {{ at: number, url: string, up: boolean, exhausted?: Record<string, number> } | null} */
 let gatewayProbeCache = null;
 const GATEWAY_CACHE_MS = 15_000;
 
@@ -227,14 +227,14 @@ const GATEWAY_CACHE_MS = 15_000;
  * Cached briefly (15s) on real machines so parallel `agent_start` calls return immediately.
  *
  * @param {ReturnType<typeof createContext>} ctx
- * @returns {Promise<{ up: boolean, url: string }>}
+ * @returns {Promise<{ up: boolean, url: string, exhausted?: Record<string, number> }>}
  */
 export async function probeGateway(ctx) {
   const url = await gatewayUrl(ctx);
   const useCache = !ctx.isCustom && !ctx.bypassCache;
   const now = ctx.now();
   if (useCache && gatewayProbeCache && gatewayProbeCache.url === url && now - gatewayProbeCache.at < GATEWAY_CACHE_MS) {
-    return { up: gatewayProbeCache.up, url };
+    return { up: gatewayProbeCache.up, url, exhausted: gatewayProbeCache.exhausted };
   }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 4000);
@@ -246,8 +246,9 @@ export async function probeGateway(ctx) {
     }
     const data = await res.json();
     const up = data?.ok === true;
-    if (useCache) gatewayProbeCache = { at: now, url, up };
-    return { up, url };
+    const exhausted = up ? data.exhausted : undefined;
+    if (useCache) gatewayProbeCache = { at: now, url, up, exhausted };
+    return { up, url, exhausted };
   } catch {
     if (useCache) gatewayProbeCache = { at: now, url, up: false };
     return { up: false, url };
@@ -705,6 +706,12 @@ function candidateBlock(candidate, model, state) {
   const reserve = sourceReserve(source, reserveSnapshot, now, model);
   const limit = candidateLimit(usage, source, executor.agent, model, now, reserve.accountSources);
   if (limit) return limit;
+  // The configured gateway already knows its cooldowns, before the CLI starts retrying.
+  if (executor.agent === 'claude-code' && source.vendor === 'anthropic' && model) {
+    const until = state.gatewayExhausted?.[claudeLimitKey(model)];
+    const mark = activeMark(typeof until === 'number' ? until * 1000 : null, now);
+    if (mark) return { reason: 'model-exhausted', ...mark };
+  }
   if (executor.agent === 'copilot' && isLocalSource(source)) {
     const served = candidate.offered.match(model) || candidate.offered.matchDefault(model);
     if (!served || !localModelAvailable(source, model, state.localStatus?.[source.id])) {
@@ -1229,6 +1236,9 @@ export async function loadRoutingModelData(scheme, ctx, overrides = {}) {
     agyModels: overrides.agyModels,
     gatewayUp: gateway.up,
     gatewayUrl: gateway.url,
+    gatewayExhausted: gateway.exhausted &&
+      (await ctx.setting('ANTHROPIC_BASE_URL'))?.trim().replace(/\/+$/, '') === gateway.url
+      ? gateway.exhausted : undefined,
   };
 }
 
@@ -1517,6 +1527,21 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
     const when = typeof r.when === 'string' && r.when.trim() ? ` — ${r.when.trim()}` : '';
     return `- \`${r.model}\`${eff}${when}`;
   });
+
+  if (scheme.subagents?.economy === true) {
+    const routing = !selection ? modelLines.join('\n') : selection.mode === 'lead'
+      ? 'Consult agent_models first. Recommend by tags/notes with allow_model_fallback=true, matched_tags and selection_reason. Respect explicit choices.'
+      : 'Omit model unless requested. Priority and limits are automatic.';
+    return {
+      instructions: [
+        'Delegate heavy reading to agent_read, edits to agent_start. Send paths, goal & checks once. Batch independent parts. Reuse id for related tasks. Prefer wait_sec or one agent_wait over polling.',
+        'Handle trivial work directly. Verify key changes and blockers with targeted checks. Skip repeated reads and log dumps.',
+        routing, guide,
+      ].filter(Boolean).join('\n'),
+      startToolDescription: 'Delegate edits.',
+      offeredModelRules,
+    };
+  }
 
   // First line stays <= 245 chars because Codex truncates deferred MCP namespace
   // summaries under <tools> at ~250 characters.

@@ -50,6 +50,8 @@ export async function runAgentTurn(ctx, route, opts) {
     model: route.model,
     cliModel: route.cliModel,
     effort: route.effort,
+    economy: opts.economy,
+    extended: opts.extended,
     profile: opts.profile,
     sandbox: opts.sandbox,
     readOnly: opts.readOnly,
@@ -240,6 +242,10 @@ export class AgentManager {
     };
   }
 
+  async economyEnabled() {
+    return (await this._currentScheme()).subagents?.economy === true;
+  }
+
   async _currentScheme() {
     return this.opts.scheme ?? (await loadScheme(this.ctx)).scheme;
   }
@@ -372,6 +378,7 @@ export class AgentManager {
       profile,
       profileMissingFor: undefined,
       schemeSnapshot: scheme,
+      extended: params.extended === true,
       sandbox: scheme.subagents?.sandbox || 'workspace-write',
       route,
       status: 'running',
@@ -607,6 +614,8 @@ export class AgentManager {
           prompt: promptForTurn,
           threadId: agent.threadId,
           isFollowUp: turnIsFollowUp,
+          economy: agent.schemeSnapshot.subagents?.economy === true,
+          extended: agent.extended,
           profile: agent.profile,
           sandbox: agent.sandbox,
           readOnly: agent.readOnly,
@@ -799,10 +808,13 @@ export class AgentManager {
    * Send a follow-up message to a finished or running agent (queued if running).
    * Returns immediately.
    */
-  async message({ id, message }, { signal } = {}) {
+  async message({ id, message, requireReadOnly = false }, { signal } = {}) {
     const agent = this.agents.get(id);
     if (!agent) {
       throw new Error(`Unknown agent id: ${id}`);
+    }
+    if (requireReadOnly && !agent.readOnly) {
+      throw new Error('agent_read can only continue a read-only agent.');
     }
     if (typeof message !== 'string' || !message.trim()) {
       throw new Error('Parameter "message" is required and must be a non-empty string.');
@@ -856,7 +868,7 @@ export class AgentManager {
   /**
    * Wait for target agents to finish (`mode: 'all' | 'any'`, `timeout_sec` default 600, max 3000).
    */
-  async wait({ ids, mode = 'all', timeout_sec = 600, signal } = {}) {
+  async wait({ ids, freshOnly = false, mode = 'all', timeout_sec = 600, signal } = {}) {
     const waitMode = mode === 'any' ? 'any' : 'all';
     const rawTimeout = typeof timeout_sec === 'number' && Number.isFinite(timeout_sec) ? timeout_sec : 600;
     const clampedSec = Math.max(0, Math.min(3000, rawTimeout));
@@ -877,7 +889,7 @@ export class AgentManager {
     } else {
       const all = [...this.agents.values()];
       const activeOrUndelivered = all.filter((a) => a.status === 'running' || !a.delivered);
-      targets = activeOrUndelivered.length > 0 ? activeOrUndelivered : all;
+      targets = freshOnly || activeOrUndelivered.length > 0 ? activeOrUndelivered : all;
     }
 
     const isSatisfied = () => {

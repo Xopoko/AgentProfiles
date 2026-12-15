@@ -2,6 +2,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { orchestrationDisabled } from './core/route.mjs';
+import { compactResult, economyTools } from './core/economy.mjs';
 import { AgentManager } from './runners/index.mjs';
 
 const SERVER_INFO = {
@@ -184,12 +185,56 @@ function buildToolDefinitions(startToolDescription) {
   return tools;
 }
 
-function okToolResult(payload) {
+// Use normal manager operations even for batches so each launch checks routing,
+// permissions and the shared local slot limit before receiving an id.
+async function delegate(manager, name, args, signal) {
+  const reader = name === 'agent_read';
+  const { parts, wait_sec } = args;
+  if (wait_sec !== undefined && (!Number.isFinite(wait_sec) || wait_sec < 0 || wait_sec > 3000)) {
+    throw new Error('wait_sec must be between 0 and 3000.');
+  }
+  let launches;
+  if (name === 'agent_message' || (reader && args.id !== undefined)) {
+    if (parts !== undefined) throw new Error('Cannot batch a follow-up.');
+    launches = [await manager.message({
+      id: args.id, message: reader ? args.task : args.message, requireReadOnly: reader,
+    }, { signal })];
+  } else {
+    const task = reader ? { ...args, read_only: true } : args;
+    if (parts === undefined) {
+      launches = [await manager.start(task, { signal })];
+    } else {
+      if (!Array.isArray(parts) || !parts.length || parts.length > 32 ||
+          parts.some(p => typeof p !== 'string' || !p.trim()) ||
+          typeof task.task !== 'string' || !task.task.trim()) {
+        throw new Error('Supply a shared task and 1–32 nonempty parts.');
+      }
+      launches = await Promise.all(parts.map(async part => {
+        try {
+          return await manager.start({ ...task, task: task.task + '\n' + part }, { signal });
+        } catch (error) {
+          return { status: 'failed', error: error.message };
+        }
+      }));
+    }
+  }
+
+  const ids = launches.map(a => a.id).filter(Boolean);
+  if (wait_sec && ids.length) {
+    const waited = await manager.wait({ ids, timeout_sec: wait_sec, signal });
+    if (!parts) return waited.agents[0];
+    const byId = new Map(waited.agents.map(a => [a.id, a]));
+    return { ...waited, agents: launches.map(a => byId.get(a.id) ?? a) };
+  }
+  return parts ? { agents: launches } : launches[0];
+}
+
+function okToolResult(payload, compact = false) {
   return {
     content: [
       {
         type: 'text',
-        text: JSON.stringify(payload, null, 2),
+        text: JSON.stringify(payload, null, compact ? 0 : 2),
       },
     ],
   };
@@ -315,6 +360,7 @@ export function createMcpServer(opts = {}) {
         }
         const guidance = await manager.loadGuidance();
         const tools = buildToolDefinitions(guidance.startToolDescription);
+        if (guidance.scheme.subagents?.economy === true) economyTools(tools, guidance.scheme.rules?.selection?.mode);
         // While orchestration is off only the tools for subagents already running stay listed.
         sendResult(id, {
           tools: orchestrationDisabled(guidance.scheme)
@@ -349,32 +395,27 @@ export function createMcpServer(opts = {}) {
             sendResult(id, okToolResult(choices));
             return;
           }
-          if (toolName === 'agent_start' || toolName === 'agent_read') {
-            const task = toolName === 'agent_read' ? { ...args, read_only: true } : args;
-            const started = await manager.start(task, { signal: controller.signal });
-            sendResult(id, okToolResult(started));
+          const full = args.full === true && (toolName === 'agent_wait' || toolName === 'agent_list');
+          const compact = !full && toolName !== 'agent_stop' && await manager.economyEnabled();
+          const reply = payload => sendResult(id, okToolResult(
+            compact ? compactResult(payload, toolName === 'agent_list') : payload, compact,
+          ));
+          if (['agent_start', 'agent_read', 'agent_message'].includes(toolName)) {
+            reply(await delegate(manager, toolName, args, controller.signal));
             return;
           }
           if (toolName === 'agent_wait') {
-            const waited = await manager.wait({
+            reply(await manager.wait({
               ids: args.ids,
               mode: args.mode,
               timeout_sec: args.timeout_sec,
+              freshOnly: compact,
               signal: controller.signal,
-            });
-            sendResult(id, okToolResult(waited));
-            return;
-          }
-          if (toolName === 'agent_message') {
-            const res = await manager.message({
-              id: args.id,
-              message: args.message,
-            }, { signal: controller.signal });
-            sendResult(id, okToolResult(res));
+            }));
             return;
           }
           if (toolName === 'agent_list') {
-            sendResult(id, okToolResult(manager.list()));
+            reply(manager.list());
             return;
           }
           if (toolName === 'agent_stop') {

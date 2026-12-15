@@ -196,6 +196,9 @@ export function validateScheme(scheme) {
       problems.push('Раздел subagents должен быть объектом.');
     } else {
       const sub = scheme.subagents;
+      if (sub.economy !== undefined && typeof sub.economy !== 'boolean') {
+        problems.push('subagents.economy должен быть true или false.');
+      }
       if (sub.localLimit !== undefined && (!Number.isInteger(sub.localLimit) || sub.localLimit < 1 || sub.localLimit > 32)) {
         problems.push('Лимит локальных субагентов должен быть целым числом от 1 до 32.');
       }

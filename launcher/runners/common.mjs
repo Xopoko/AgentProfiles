@@ -56,6 +56,7 @@ export const CLAUDE_CHILD_HIDDEN_ENV = Object.freeze({
 });
 
 const limitPatterns = [
+  /All configured Claude models have reached their usage limits/i,
   /\b(?:resource_exhausted|rate_limit_error|usage_limit_reached|usageLimitReached|too many requests)\b/i,
   /\b(?:http(?:\/[\d.]+)?|status(?: code)?|api error)[:\s]+429\b/i,
   /\b(?:hit your (?:usage )?limit|out of extra usage|out of premium requests)\b/i,
@@ -145,9 +146,16 @@ export function sandboxLabel(readOnly, sandbox) {
 /**
  * Wrap a delegated subagent task prompt (matches register.tsx's wrapPrompt).
  *
- * @param {{ role?: string, readOnly?: boolean, task: string }} opts
+ * @param {{ role?: string, readOnly?: boolean, economy?: boolean, task: string }} opts
  */
-export function wrapPrompt({ role = 'general-purpose', readOnly = false, task }) {
+export function wrapPrompt({ role = 'general-purpose', readOnly = false, economy = false, task }) {
+  if (economy) {
+    return [
+      `Delegated ${role}. Work autonomously. Report the result, relevant paths, checks and blockers in <=60 words unless the task needs more. Skip recaps, logs and reading lists. Follow requested format.`,
+      readOnly && READ_ONLY_INSTRUCTION,
+      'TASK:', task,
+    ].filter(Boolean).join('\n');
+  }
   const lines = [
     `You are running as a delegated subagent (role: ${role}) for an orchestrating agent.`,
     'Work autonomously in the current working directory. Do not ask questions; if you are blocked, say why in your final message.',
@@ -169,7 +177,7 @@ export function continuationPrompt({ originalTask, previousAnswer, message, prev
     `This continues earlier work from another ${agentDisplayName(previousAgent)} session.`,
     `Original task:\n${originalTask}`,
     `Last answer so far:\n${previousAnswer || '(No answer yet.)'}`,
-    `New message:\n${message}`,
+    ...(message === originalTask ? [] : [`New message:\n${message}`]),
   ].join('\n\n');
 }
 

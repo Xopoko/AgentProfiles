@@ -369,7 +369,7 @@ export async function runCodex(ctx, opts) {
   const input =
     opts.threadId || opts.isFollowUp
       ? opts.prompt
-      : wrapPrompt({ role: opts.role, readOnly: isReadOnly, task: opts.prompt });
+      : wrapPrompt({ economy: opts.economy, role: opts.role, readOnly: isReadOnly, task: opts.prompt });
 
   await syncAgentsFile(ctx, opts.source);
 
