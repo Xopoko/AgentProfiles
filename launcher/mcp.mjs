@@ -17,10 +17,11 @@ const SUPPORTED_PROTOCOL_VERSIONS = new Set([
 const DEFAULT_PROTOCOL_VERSION = '2025-06-18';
 
 function buildToolDefinitions(startToolDescription) {
-  return [
+  const tools = [
     {
       name: 'agent_models',
-      description: 'Read current subagent model choices and their ordered tags and notes. Call immediately before choosing an automatic model. Use the same read_only as for agent_start.',
+      annotations: { readOnlyHint: true },
+      description: 'Read current subagent model choices and their ordered tags and notes. Call immediately before choosing an automatic model. Use read_only: true for agent_read.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -96,8 +97,9 @@ function buildToolDefinitions(startToolDescription) {
     },
     {
       name: 'agent_wait',
+      annotations: { readOnlyHint: true },
       description:
-        'Wait for background subagents to finish. Call after starting one or more subagents with agent_start. Use mode="all" (default) to wait for every target agent or mode="any" to return as soon as any target finishes. Returns final answers for completed/failed agents and progress notes for still-running agents.',
+        'Wait for background subagents to finish. Call after starting one or more subagents with agent_read or agent_start. Use mode="all" (default) to wait for every target agent or mode="any" to return as soon as any target finishes. Returns final answers for completed/failed agents and progress notes for still-running agents.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -144,6 +146,7 @@ function buildToolDefinitions(startToolDescription) {
     },
     {
       name: 'agent_list',
+      annotations: { readOnlyHint: true },
       description:
         'List all subagents started in this session with their current status, executor, agent, model, elapsed time, and progress.',
       inputSchema: {
@@ -167,6 +170,16 @@ function buildToolDefinitions(startToolDescription) {
       },
     },
   ];
+  const start = tools.find(tool => tool.name === 'agent_start');
+  const properties = { ...start.inputSchema.properties };
+  delete properties.read_only;
+  tools.push({
+    name: 'agent_read',
+    annotations: { readOnlyHint: true },
+    description: 'Start a read-only subagent for inspection, search or review. Use this in read-only sessions. Pass the project cwd and wait for the returned id with agent_wait. Cannot edit files.',
+    inputSchema: { ...start.inputSchema, properties },
+  });
+  return tools;
 }
 
 function okToolResult(payload) {
@@ -330,8 +343,9 @@ export function createMcpServer(opts = {}) {
             sendResult(id, okToolResult(choices));
             return;
           }
-          if (toolName === 'agent_start') {
-            const started = await manager.start(args, { signal: controller.signal });
+          if (toolName === 'agent_start' || toolName === 'agent_read') {
+            const task = toolName === 'agent_read' ? { ...args, read_only: true } : args;
+            const started = await manager.start(task, { signal: controller.signal });
             sendResult(id, okToolResult(started));
             return;
           }

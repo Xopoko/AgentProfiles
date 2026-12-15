@@ -249,7 +249,10 @@ if (args[0] === 'features' && args[1] === 'list') {
         'agent_message',
         'agent_list',
         'agent_stop',
+        'agent_read',
       ]);
+      assert.deepEqual(listRes.result.tools.filter(t => t.annotations?.readOnlyHint).map(t => t.name),
+        ['agent_models', 'agent_wait', 'agent_list', 'agent_read']);
       const startTool = listRes.result.tools.find((tool) => tool.name === 'agent_start');
       assert.ok(startTool.description.includes('gpt-6.1-terra'));
       assert.ok(startTool.description.includes('Launch parallel subagents before waiting.'));
@@ -274,6 +277,14 @@ if (args[0] === 'features' && args[1] === 'list') {
         models: [{ model: 'gpt-6.2-sol', tags: ['код'], strong: 'Поиск по проекту', avoid: 'Длинные сводки' }],
         fallback: 'gpt-6.2-sol',
       });
+
+      const read = await rpc.request('tools/call', {
+        name: 'agent_read', arguments: { task: 'Inspect', read_only: false, readOnly: false, cwd: dir },
+      });
+      const readId = JSON.parse(read.result.content[0].text).id;
+      await rpc.request('tools/call', { name: 'agent_wait', arguments: { ids: [readId] } });
+      const readReport = await fs.readFile(path.join(orchHome, 'reports', `${readId}.md`), 'utf8');
+      assert.match(readReport, /^- Read only: true$/m);
 
       // 3. agent_start (returns immediately)
       const startRes = await rpc.request('tools/call', {

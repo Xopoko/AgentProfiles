@@ -39,7 +39,7 @@ export async function runClaudeCode(ctx, opts) {
   // workspace-write writers -> --permission-mode acceptEdits
   // full-access writers -> --dangerously-skip-permissions
   if (isReadOnly) {
-    args.push('--permission-mode', 'plan');
+    args.push('--permission-mode', 'plan', '--restricted', '--strict-mcp-config', '--tools', 'Read,Glob,Grep');
   } else if (opts.sandbox === 'full-access') {
     args.push('--dangerously-skip-permissions');
   } else {

@@ -314,6 +314,8 @@ describe('agent runners and exhaustion migration', () => {
       assert.equal(spawns[0].opts.env.ORCHESTRATION_DEPTH, '1');
       assert.ok(spawns[0].args.includes('--permission-mode') && spawns[0].args.includes('plan'));
       assert.ok(spawns[0].args.includes('--model') && spawns[0].args.includes('local'));
+      assert.ok(spawns[0].args.includes('--restricted') && spawns[0].args.includes('--strict-mcp-config'));
+      assert.equal(spawns[0].args[spawns[0].args.indexOf('--tools') + 1], 'Read,Glob,Grep');
 
       // 2. Claude Code workspace-write writer -> --permission-mode acceptEdits + --resume
       await runClaudeCode(baseCtx, {

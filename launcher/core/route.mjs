@@ -1497,7 +1497,7 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
   // summaries under <tools> at ~250 characters.
   const modelNames = selection ? '' : offeredModelRules.map((r) => r.model).join(', ');
   const baseFirst =
-    'Subagent orchestration: agent_models (current choices), agent_start (parallel, non-blocking), agent_wait (all/any), agent_message (follow-up), agent_list, agent_stop.';
+    'Subagent orchestration: agent_models (current choices), agent_read (read-only), agent_start (editing), agent_wait (all/any), agent_message (follow-up), agent_list, agent_stop.';
   const withModels = modelNames ? `${baseFirst} Models: ${modelNames}.` : baseFirst;
   const firstLine = withModels.length <= 245 ? withModels : baseFirst;
 
@@ -1512,15 +1512,16 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
     firstLine,
     '',
     '## Tools',
-    '- `agent_start`: launch a subagent in the background (returns `{ id, executor, agent, source, model, effort, level }` immediately). Start several independent subagents in parallel before waiting.',
+    '- `agent_read`: use for all read-only tasks. Pass cwd and task, then wait with `agent_wait`. This is the only launch tool to use in a read-only sandbox.',
+    '- `agent_start`: launch a write-capable subagent in the background (returns `{ id, executor, agent, source, model, effort, level }` immediately). Start several independent subagents in parallel before waiting.',
     '- `agent_models`: refresh available model choices before choosing a model. Settings may change during the session.',
     '- `agent_wait`: wait for finished subagents (`mode: "all"` or `"any"`, optional `ids`, `timeout_sec`). Returns final answers for completed agents and progress notes for still-running ones.',
     '- `agent_message`: send a follow-up message on an agent\'s existing thread/session (queued automatically if the agent is still running).',
     '- `agent_list`: list tracked agents and their current status/progress.',
     '- `agent_stop`: cancel a running subagent.',
     selection
-      ? 'Pass `read_only: true` for read-only exploration/review tasks. Reports are written to `~/.orchestration/reports/<id>.md`.'
-      : 'Pass `read_only: true` for read-only exploration/review tasks. Pass `model` and `effort` according to the rules below, or omit them for the default level-1 executor. Reports are written to `~/.orchestration/reports/<id>.md`.',
+      ? 'For exploration or review use `agent_read`. Reports are written to `~/.orchestration/reports/<id>.md`.'
+      : 'For exploration or review use `agent_read`. Pass `model` and `effort` according to the rules below, or omit them for the default level-1 executor. Reports are written to `~/.orchestration/reports/<id>.md`.',
   ].join('\n');
 
   const sections = [toolUsage];
@@ -1536,7 +1537,7 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
   const instructions = sections.join('\n\n');
 
   const startParts = [
-    'Start a delegated subagent in the background along the orchestration scheme levels. Returns `{ id, executor, agent, source, model, effort, level }` immediately so you can launch multiple independent subagents in parallel and then call `agent_wait`. Set `read_only: true` for read-only investigation/review tasks.',
+    'Start a delegated subagent in the background along the orchestration scheme levels. Returns `{ id, executor, agent, source, model, effort, level }` immediately so you can launch multiple independent subagents in parallel and then call `agent_wait`. For read-only tasks use `agent_read` instead.',
   ];
   if (selectionAdvice) {
     startParts.push(selectionAdvice);
