@@ -90,12 +90,13 @@ describe('history aggregation over sample reports', () => {
     const dir = path.join(home, '.orchestration', 'reports');
     await fs.mkdir(dir, { recursive: true });
     for (const [id, answer] of [['one', '**Blocker:** No access to app.\nChecked the repo.'],
-      ['two', 'Blocked: none'], ['three', 'Found a blocked request and verified the fix.']]) {
+      ['two', 'Blocked: none'], ['three', 'Found a blocked request and verified the fix.'],
+      ['four', '**BLOCKED:** Нет блокера.\n13 проверок прошли.'], ['five', 'Blocker: no blockers']]) {
       await fs.writeFile(path.join(dir, id + '.md'), '- Status: completed\n## Task\nInspect\n## Answer\n' + answer);
     }
     const result = await history({}, { home, env: { USERPROFILE: home } });
     assert.equal(result.byStatus.blocked, 1);
-    assert.equal(result.byStatus.completed, 2);
+    assert.equal(result.byStatus.completed, 4);
     const run = result.recentRuns.find(r => r.status === 'blocked');
     assert.equal(run.error, 'No access to app.');
     assert.equal(run.summary, 'Checked the repo.');

@@ -31,7 +31,7 @@ export const BLOCKED_INSTRUCTION =
 export function blockedReason(answer) {
   const first = answer?.trim().split(/\r?\n/, 1)[0]?.replace(/\*\*/g, '');
   const match = /^(?:blocked|blocker|заблокирован[оа]?|блокировка|блокер)\s*[:—-]\s*(.*)$/i.exec(first || '');
-  if (!match || /^(?:none|no|resolved|нет|устранено?)[.!]?$/i.test(match[1])) return undefined;
+  if (!match || /^(?:none|no(?: blockers?)?|resolved|нет(?: блокер(?:а|ов))?|блокер(?:а|ов) нет|устранено?)[.!]?$/i.test(match[1].trim())) return undefined;
   return match[1].slice(0, 400) || 'Субагент сообщил о блокировке.';
 }
 
