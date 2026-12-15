@@ -10,6 +10,7 @@ import {
   applyQueueOrder, moveCardTo, queueOrder, routeMode, setCardOff, setRouteMode, stepCard,
 } from '../domain/queue.js';
 import { cardRoles, routeSummary } from '../domain/routeView.js';
+import { appEnabled } from '../domain/appSwitch.js';
 import { retargetExecutor } from '../domain/selection.js';
 import { radioKey } from './ExecutorInspector.jsx';
 import { InspectorPanel } from './InspectorPanel.jsx';
@@ -343,7 +344,9 @@ export function SubagentsView({
   const [picker, setPicker] = useState(null);
   const [announce, setAnnounce] = useState('');
   const mode = routeMode(scheme);
-  const enabled = scheme.subagents?.enabled !== false;
+  // A switched-off app keeps the queue on screen but names no taker and no next card.
+  const appOff = !appEnabled(scheme);
+  const enabled = scheme.subagents?.enabled !== false && !appOff;
   const readOnlyAccess = scheme.subagents?.sandbox === 'read-only';
   const sources = useMemo(() => new Map((scheme.sources || []).map((source) => [source.id, source])), [scheme.sources]);
   const order = useMemo(() => queueOrder(scheme), [scheme]);
@@ -363,6 +366,7 @@ export function SubagentsView({
     const source = sources.get(executor.source) || null;
     const state = executorStatus(executor, source, status.sources?.[executor.source], nowMs, {
       subagentsEnabled: enabled,
+      appOff,
       gateway: status.services?.gateway,
       statuses: status.sources,
       catalog,
@@ -388,7 +392,7 @@ export function SubagentsView({
 
   const leads = leadSummary(scheme, catalog);
   const summary = routeSummary(cards, roles, {
-    preview: routePreview, previousPreview, enabled, leads, mode, catalog, statusPending, statusError, statusStale,
+    preview: routePreview, previousPreview, enabled, appOff, leads, mode, catalog, statusPending, statusError, statusStale,
     services: status.services, resetOf, readOnlyAccess,
   });
   const running = (runs || []).filter((run) => run.status === 'running');

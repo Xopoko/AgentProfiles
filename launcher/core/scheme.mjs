@@ -11,7 +11,7 @@ export const SANDBOX_MODES = new Set(['workspace-write', 'full-access', 'read-on
 export const TASK_SCOPES = new Set(['all', 'writers', 'read-only']);
 export const EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'config']);
 
-const KNOWN_TOP_KEYS = new Set(['version', 'sources', 'orchestrators', 'subagents', 'rules']);
+const KNOWN_TOP_KEYS = new Set(['version', 'disabled', 'sources', 'orchestrators', 'subagents', 'rules']);
 
 function isPlainObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -82,6 +82,9 @@ export function validateScheme(scheme) {
 
   /** @type {string[]} */
   const problems = [];
+  if (scheme.disabled !== undefined && typeof scheme.disabled !== 'boolean') {
+    problems.push('Поле disabled должно быть логическим значением.');
+  }
   const sourceIds = new Set();
 
   // sources

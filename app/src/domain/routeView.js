@@ -4,6 +4,7 @@ import { agentLabel, modelLabel } from './catalog.js';
 import { formatTimeHM } from './format.js';
 import { resetAt } from './limits.js';
 import { REASONS } from './reasons.js';
+import { APP_OFF_ROUTE } from './appSwitch.js';
 
 // Reasons a card can be passed over, worded by the shared dictionary.
 const PROBLEMS = Object.fromEntries([
@@ -258,7 +259,7 @@ const NOTES = {
  * tag mode changes. leads: the switched-on lead agents, [{ agent }].
  */
 export function routeSummary(cards, roles, {
-  preview, previousPreview, enabled = true, leads = [], mode = 'priority', catalog, statusPending = false, statusError = '',
+  preview, previousPreview, enabled = true, appOff = false, leads = [], mode = 'priority', catalog, statusPending = false, statusError = '',
   statusStale = null, services, readOnlyAccess = false, resetOf = () => '',
 } = {}) {
   const stale = statusStale && Number.isFinite(Number(statusStale.at))
@@ -267,6 +268,8 @@ export function routeSummary(cards, roles, {
   const say = (tone, text, extra = {}) => ({
     tone: stale && tone === 'default' ? 'warn' : tone, lines: [], next: [], skipped: [], warnings: stale ? [stale] : [], text, ...extra,
   });
+  // A switched-off app routes nothing: no taker, no next card, no skipped ones.
+  if (appOff) return { ...say('warn', APP_OFF_ROUTE), warnings: [] };
   if (!enabled) return say('warn', 'Субагенты выключены: поручения выполняет сам ведущий агент.');
   if (!cards.length) return say('default', 'Добавьте первую карточку: агент, модель и аккаунт.');
   if (!leads.length) return say('warn', 'Поручения раздавать некому: ведущий агент выключен.');

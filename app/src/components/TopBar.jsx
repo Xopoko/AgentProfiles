@@ -44,6 +44,28 @@ function SaveState({ saveState, saveError, savedTo, onRetrySave }) {
   );
 }
 
+function AppSwitch({ on, onToggle, blocked }) {
+  const hint = blocked || (on
+    ? 'Выключить AgentProfiles и вернуть штатные средства Claude и Codex'
+    : 'Включить AgentProfiles и восстановить очередь');
+  return (
+    <span className="topbar-app" data-on={on ? 'true' : 'false'}>
+      <button
+        type="button"
+        role="switch"
+        className="switch"
+        aria-checked={on}
+        aria-label="AgentProfiles"
+        title={hint}
+        disabled={!onToggle}
+        onClick={onToggle}
+        data-testid="app-switch"
+      />
+      {!on && <span className="topbar-app-off" aria-hidden="true">Выключен</span>}
+    </span>
+  );
+}
+
 export function TopBar({
   view,
   onChangeView,
@@ -61,6 +83,9 @@ export function TopBar({
   canRedo,
   onUndo,
   onRedo,
+  appOn = true,
+  onToggleApp,
+  appBlocked = '',
 }) {
   const active = view;
   const tabsRef = useRef(null);
@@ -89,6 +114,7 @@ export function TopBar({
           <rect x="24" y="19" width="10" height="10" rx="2.7" fill="currentColor" />
         </svg>
         <span>AgentProfiles</span>
+        <AppSwitch on={appOn} onToggle={onToggleApp} blocked={appBlocked} />
       </div>
 
       <nav ref={tabsRef} className="topbar-tabs" role="tablist" aria-label="Разделы">

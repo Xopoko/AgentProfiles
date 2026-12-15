@@ -49,6 +49,17 @@ export const GEMINI_EFFORT_LEVELS = Object.freeze([
 export const GATEWAY_LOCAL_MODEL = 'local';
 export const DEFAULT_GATEWAY_URL = 'http://127.0.0.1:8796';
 
+// Shown to the orchestrating model when the user turns orchestration off in AgentProfiles.
+// Kept under ~245 characters, since Codex cuts MCP server summaries at about 250.
+export const ORCHESTRATION_DISABLED_MESSAGE =
+  'Subagent orchestration is off in AgentProfiles: no new subagents, follow-ups or continuations start. ' +
+  'Use Codex built-in tools and subagents instead. agent_wait, agent_list and agent_stop still work for running subagents.';
+
+/** True when the user turned the whole orchestration off (top-level `disabled: true`). */
+export function orchestrationDisabled(scheme) {
+  return scheme?.disabled === true;
+}
+
 const CLAUDE_FAMILY_ALIASES = new Set(['sonnet', 'opus', 'fable', 'haiku']);
 const CLAUDE_MODEL_ID_RE = /^claude-[a-z0-9.-]+$/i;
 const ROUTING_TAG_RE =
@@ -876,7 +887,7 @@ function describeRouteSkips(skipped) {
 }
 
 function availableSelectionModels(scheme, task, state) {
-  if (scheme.subagents?.enabled === false) return [];
+  if (scheme.subagents?.enabled === false || orchestrationDisabled(scheme)) return [];
   const selection = scheme.rules?.selection;
   const { eligible } = collectRouteCandidates(scheme, task, state);
   const rules = selectionRules(selection);
@@ -1007,6 +1018,9 @@ function collectRouteCandidates(scheme, task, envState) {
  */
 export function planRoute(scheme, task = {}, envState = {}) {
   const subagents = scheme?.subagents;
+  if (orchestrationDisabled(scheme)) {
+    return { ok: false, reason: 'disabled', error: ORCHESTRATION_DISABLED_MESSAGE, eligible: [], skipped: [] };
+  }
   if (subagents?.enabled === false) {
     return {
       ok: false,
@@ -1352,6 +1366,9 @@ export async function readSelectionCatalog(task = {}, opts = {}) {
   const ctx = createContext(opts);
   const scheme = opts.scheme ?? (await loadScheme(ctx)).scheme;
   const selection = scheme.rules?.selection;
+  if (orchestrationDisabled(scheme)) {
+    return { enabled: false, disabled: true, mode: selection?.mode ?? 'legacy', models: [], message: ORCHESTRATION_DISABLED_MESSAGE };
+  }
   if (!selection || scheme.subagents?.enabled === false) {
     return { enabled: scheme.subagents?.enabled !== false, mode: selection?.mode ?? 'legacy', models: [] };
   }
@@ -1380,7 +1397,7 @@ export async function readSelectionCatalog(task = {}, opts = {}) {
 export async function routeTask(task = {}, opts = {}) {
   const ctx = createContext(opts);
   const scheme = opts.scheme ?? (await loadScheme(ctx)).scheme;
-  if (scheme.subagents?.enabled === false) return planRoute(scheme, task);
+  if (scheme.subagents?.enabled === false || orchestrationDisabled(scheme)) return planRoute(scheme, task);
   const state = await planningState(scheme, ctx, opts);
   opts.signal?.throwIfAborted();
   const selection = scheme.rules?.selection;
@@ -1447,7 +1464,7 @@ export async function routeNext(task, state, opts = {}) {
  */
 export function isModelOfferedByEnabledExecutors(scheme, modelSlug, modelData = {}) {
   if (!scheme || typeof modelSlug !== 'string' || !modelSlug.trim()) return false;
-  if (scheme.subagents?.enabled === false) return false;
+  if (scheme.subagents?.enabled === false || orchestrationDisabled(scheme)) return false;
   const lead = scheme.orchestrators?.find((o) => o?.agent === 'claude-code' && !o.off);
   const sourcesById = new Map(
     (Array.isArray(scheme.sources) ? scheme.sources : [])
@@ -1478,6 +1495,13 @@ export function isModelOfferedByEnabledExecutors(scheme, modelSlug, modelData = 
  * @returns {{ instructions: string, startToolDescription: string, offeredModelRules: Array<{ model: string, effort?: string, when?: string }> }}
  */
 export function buildOrchestratorGuidance(scheme, modelData = {}) {
+  if (orchestrationDisabled(scheme)) {
+    return {
+      instructions: ORCHESTRATION_DISABLED_MESSAGE,
+      startToolDescription: ORCHESTRATION_DISABLED_MESSAGE,
+      offeredModelRules: [],
+    };
+  }
   const rules = scheme?.rules ?? {};
   const guide = typeof rules.guide === 'string' ? rules.guide.trim() : '';
   const selection = rules.selection;

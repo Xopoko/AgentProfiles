@@ -40,11 +40,12 @@ export function executorStatus(
   source,
   sourceStatus,
   nowMs = Date.now(),
-  { subagentsEnabled = true, gateway, statuses, catalog } = {},
+  { subagentsEnabled = true, appOff = false, gateway, statuses, catalog } = {},
 ) {
   if (!executor || typeof executor !== 'object') return state('unavailable', 'Некорректная запись исполнителя');
   if (executor.off) return state('disabled', 'Исполнитель выключен');
   if (source?.off) return state('disabled', 'Аккаунт выключен');
+  if (appOff) return state('disabled', 'AgentProfiles выключен');
   if (!subagentsEnabled) return state('disabled', 'Маршрутизация выключена');
   if (!RUNNERS.has(executor.agent)) {
     return state('unavailable', 'Очередь не запускает этого агента', { reason: 'unsupported-agent' });

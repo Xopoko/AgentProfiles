@@ -48,6 +48,19 @@ def load_config():
     return config
 
 
+def orchestration_disabled():
+    # Existing Claude processes retain their startup base URL after the user
+    # disconnects the gateway. Forward their Claude calls without model routing.
+    home = os.environ.get('ORCHESTRATION_HOME') or pathlib.Path.home() / '.orchestration'
+    try:
+        scheme = json.loads((pathlib.Path(home) / 'scheme.json').read_text(encoding='utf-8-sig'))
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        return True
+    return not isinstance(scheme, dict) or scheme.get('disabled') is True
+
+
 CONFIG = load_config()
 log_lock = threading.Lock()
 
@@ -173,7 +186,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if is_local(model):
             return self.to_local(path, request, reason='requested')
         COUNTS['anthropic'] += 1
-        if request is None or not model:
+        if request is None or not model or orchestration_disabled():
             status, headers, response = self.upstream(method, path, body, stream_to_client=True)
             if status is not None:
                 self.relay(status, headers, response)

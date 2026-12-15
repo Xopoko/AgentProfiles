@@ -2,8 +2,10 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { createContext } from '../core/paths.mjs';
 import {
+  ORCHESTRATION_DISABLED_MESSAGE,
   buildOrchestratorGuidance,
   loadRoutingModelData,
+  orchestrationDisabled,
   readRoutingTags,
   readSelectionCatalog,
   resolveModelAlias,
@@ -237,11 +239,28 @@ export class AgentManager {
     };
   }
 
+  async _currentScheme() {
+    return this.opts.scheme ?? (await loadScheme(this.ctx)).scheme;
+  }
+
+  // Whether the user has turned orchestration off since this server started. Checked before
+  // anything new is launched; a scheme that cannot be read keeps the earlier behaviour.
+  async _disabledNow() {
+    try {
+      return orchestrationDisabled(await this._currentScheme());
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * Load the latest scheme + model data and build orchestrator guidance.
    */
   async loadGuidance() {
-    const scheme = this.opts.scheme ?? (await loadScheme(this.ctx)).scheme;
+    const scheme = await this._currentScheme();
+    if (orchestrationDisabled(scheme)) {
+      return { scheme, modelData: {}, ...buildOrchestratorGuidance(scheme) };
+    }
     const modelData = await loadRoutingModelData(scheme, this.ctx, {
       ...this.opts,
       skipGatewayProbe: this.opts.gatewayUp === undefined,
@@ -254,9 +273,9 @@ export class AgentManager {
   }
 
   async selectionCatalog(params = {}, { signal } = {}) {
-    const scheme = this.opts.scheme ?? (await loadScheme(this.ctx)).scheme;
+    const scheme = await this._currentScheme();
     const opts = { ...this._routeOpts(scheme), signal };
-    if (scheme.rules?.selection && !opts.skipPreRunProbe && !opts.customRunner) {
+    if (scheme.rules?.selection && !orchestrationDisabled(scheme) && !opts.skipPreRunProbe && !opts.customRunner) {
       await liftStaleCodexMarks(opts).catch(() => {});
     }
     signal?.throwIfAborted();
@@ -305,7 +324,8 @@ export class AgentManager {
 
     // Re-read scheme before each agent_start so scheme changes apply to new agents
     // while already-running agents keep their snapshot.
-    const scheme = this.opts.scheme ?? (await loadScheme(this.ctx)).scheme;
+    const scheme = await this._currentScheme();
+    if (orchestrationDisabled(scheme)) throw new Error(ORCHESTRATION_DISABLED_MESSAGE);
     const readOnly = wantsReadOnly || scheme.subagents?.sandbox === 'read-only';
     const taggedChoice = scheme.rules?.selection && tagged.model;
     const requestedModel = taggedChoice || paramModel || tagged.model;
@@ -332,6 +352,8 @@ export class AgentManager {
       throw new Error(route.error || 'Could not route task to any executor.');
     }
 
+    // The user may have switched off the bridge while quota probes were running.
+    if (await this._disabledNow()) throw new Error(ORCHESTRATION_DISABLED_MESSAGE);
     const id = crypto.randomBytes(4).toString('hex');
     const startedAt = new Date(this.ctx.now()).toISOString();
     const name =
@@ -371,6 +393,7 @@ export class AgentManager {
       turnPromise: null,
       stoppedByUser: false,
       delivered: false,
+      notice: null,
       reportPath: path.join(this.ctx.orchestrationReportsDir, `${id}.md`),
     };
 
@@ -484,14 +507,21 @@ export class AgentManager {
         return;
       }
 
-      // Check for queued follow-up messages before completing
+      // Check for queued follow-up messages before completing. While orchestration is off they
+      // are dropped: the current turn finishes, but no continuation starts.
       if (agent.queue.length > 0) {
-        currentMessage = agent.queue.shift();
-        isFollowUp = true;
-        agent.activity = 'continuing with queued message';
-        await this._writeReport(agent);
-        this._notifyWaiters();
-        continue;
+        const disabled = await this._disabledNow();
+        if (agent.stoppedByUser) continue;
+        if (!disabled) {
+          currentMessage = agent.queue.shift();
+          isFollowUp = true;
+          agent.activity = 'continuing with queued message';
+          await this._writeReport(agent);
+          this._notifyWaiters();
+          continue;
+        }
+        agent.notice = `${agent.queue.length} queued message(s) were not sent. ${ORCHESTRATION_DISABLED_MESSAGE}`;
+        agent.queue.length = 0;
       }
 
       agent.status = 'completed';
@@ -692,9 +722,11 @@ export class AgentManager {
       },
       { ...this._routeOpts(agent.schemeSnapshot), signal: agent.abortController?.signal },
     );
-    let next = await findNext(failedExecutor);
+    // Moving the work to another card launches a new run, which is not allowed while orchestration is off.
+    const disabled = await this._disabledNow();
+    let next = disabled ? { ok: false, reason: 'disabled' } : await findNext(failedExecutor);
     // A follow-up may start on a later card after a previous migration.
-    if (!next.ok && agent.onFollowUp && !agent.stoppedByUser) next = await findNext();
+    if (!next.ok && !disabled && agent.onFollowUp && !agent.stoppedByUser) next = await findNext();
 
     if (!next.ok) {
       agent.routingEvents.push(
@@ -705,7 +737,9 @@ export class AgentManager {
       return {
         ok: false,
         cutOff: false,
-        error: error || next.error || `Source ${failedSource} exhausted and no fallback executors remain.`,
+        error: disabled
+          ? [error, ORCHESTRATION_DISABLED_MESSAGE].filter(Boolean).join(' ')
+          : error || next.error || `Source ${failedSource} exhausted and no fallback executors remain.`,
       };
     }
 
@@ -749,6 +783,8 @@ export class AgentManager {
     }
 
     const text = message.trim();
+    // Checked before settling the turn below, so no await sits between that and the status check.
+    if (await this._disabledNow()) throw new Error(ORCHESTRATION_DISABLED_MESSAGE);
     // A cut-off turn is visible immediately, but it still owns the runner until
     // cancellation and the final report have settled.
     if (agent.status !== 'running' && agent.turnPromise) {
@@ -773,6 +809,7 @@ export class AgentManager {
     agent.finishedAt = null;
     agent.stoppedByUser = false;
     agent.delivered = false;
+    agent.notice = null;
     agent.activity = 'resuming';
     // Messages queued before a failed turn still run first, in the order they were sent.
     agent.queue.push(text);
@@ -921,6 +958,7 @@ export class AgentManager {
       ...(agent.files.length > 0 ? { files: [...agent.files] } : {}),
       commands: agent.commands,
       ...(agent.fallbackReason ? { fallback: agent.fallbackReason } : {}),
+      ...(agent.notice ? { notice: agent.notice } : {}),
     };
   }
 
@@ -951,6 +989,7 @@ export class AgentManager {
           elapsed_sec: elapsedSec,
           ...(a.status === 'running' ? { progress: formatProgressNote(a, nowMs) } : {}),
           ...(a.queue.length > 0 ? { queued_messages: a.queue.length } : {}),
+          ...(a.notice ? { notice: a.notice } : {}),
           report: a.reportPath,
         };
       }),

@@ -13,6 +13,7 @@ import {
   routeNext,
   routeTask,
 } from '../core/index.mjs';
+import { ORCHESTRATION_DISABLED_MESSAGE, isModelOfferedByEnabledExecutors } from '../core/route.mjs';
 
 function makeScheme() {
   return {
@@ -272,6 +273,28 @@ describe('routing algorithm (core/route.mjs)', () => {
     const rOff = planRoute(disabled, {}, { ...makeModelData(), now });
     assert.equal(rOff.ok, false);
     assert.equal(rOff.reason, 'disabled');
+  });
+
+  it('offers nothing and points to built-in tools when the whole orchestration is off', async () => {
+    const scheme = { ...makeScheme(), disabled: true, rules: { guide: 'Delegate everything.', selection: { mode: 'priority', models: [{ model: 'gpt-6.2-sol' }] } } };
+    assert.ok(ORCHESTRATION_DISABLED_MESSAGE.length <= 245);
+    assert.match(ORCHESTRATION_DISABLED_MESSAGE, /built-in tools/);
+
+    const planned = planRoute(scheme, {}, { ...makeModelData(), now: 1_000 });
+    assert.deepEqual([planned.ok, planned.reason, planned.error], [false, 'disabled', ORCHESTRATION_DISABLED_MESSAGE]);
+    const routed = await routeTask({ model: 'gpt-6.2-sol' }, { scheme });
+    assert.deepEqual([routed.ok, routed.reason], [false, 'disabled']);
+
+    assert.deepEqual(buildOrchestratorGuidance(scheme, makeModelData()), {
+      instructions: ORCHESTRATION_DISABLED_MESSAGE,
+      startToolDescription: ORCHESTRATION_DISABLED_MESSAGE,
+      offeredModelRules: [],
+    });
+    const catalog = await readSelectionCatalog({}, { scheme });
+    assert.deepEqual([catalog.enabled, catalog.disabled, catalog.models, catalog.message],
+      [false, true, [], ORCHESTRATION_DISABLED_MESSAGE]);
+    assert.equal(isModelOfferedByEnabledExecutors(scheme, 'gpt-6.2-sol', makeModelData()), false);
+    assert.equal(isModelOfferedByEnabledExecutors({ ...scheme, disabled: false }, 'gpt-6.2-sol', makeModelData()), true);
   });
 
   it('respects explicit executor models list and advances cleanly via routeNext after mid-run exhaustion', async () => {

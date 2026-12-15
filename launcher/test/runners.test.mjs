@@ -6,6 +6,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, it } from 'node:test';
 import { history, readUsage } from '../core/index.mjs';
+import { ORCHESTRATION_DISABLED_MESSAGE } from '../core/route.mjs';
 import {
   AgentManager,
   COPILOT_PROMPT_LIMIT,
@@ -433,6 +434,95 @@ describe('agent runners and exhaustion migration', () => {
       cancelled.resolve();
       await fs.rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it('lets running subagents finish but starts nothing new while orchestration is off', async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-disabled-'));
+    const gate = Promise.withResolvers();
+    t.after(() => {
+      gate.resolve();
+      return fs.rm(dir, { recursive: true, force: true });
+    });
+    const scheme = {
+      version: 2,
+      sources: [{ id: 'openai', kind: 'subscription', vendor: 'openai', name: 'Codex' }],
+      subagents: {
+        enabled: true, sandbox: 'read-only',
+        levels: [{ id: 'l1', executors: [{ id: 'codex', agent: 'codex', source: 'openai', model: 'gpt-6.2-sol' }] }],
+      },
+    };
+    const prompts = [];
+    const manager = new AgentManager({
+      home: dir, env: { USERPROFILE: dir }, defaultCwd: dir, scheme, skipPreRunProbe: true,
+      customRunner: async (_route, { prompt }) => {
+        prompts.push(prompt);
+        if (prompt === 'First') await gate.promise;
+        return { answer: `Done: ${prompt}`, threadId: 'thread', isComplete: true };
+      },
+    });
+
+    const { id } = await manager.start({ task: 'First' });
+    assert.equal((await manager.message({ id, message: 'Queued' })).status, 'queued');
+    scheme.disabled = true;
+    const refused = { message: ORCHESTRATION_DISABLED_MESSAGE };
+    await assert.rejects(manager.start({ task: 'Second' }), refused);
+    await assert.rejects(manager.message({ id, message: 'Another' }), refused);
+
+    gate.resolve();
+    const { agents: [run] } = await manager.wait({ ids: [id], timeout_sec: 5 });
+    assert.equal(run.status, 'completed');
+    assert.equal(run.answer, 'Done: First');
+    assert.equal(run.notice, `1 queued message(s) were not sent. ${ORCHESTRATION_DISABLED_MESSAGE}`);
+    assert.deepEqual(prompts, ['First']);
+    const [listed] = manager.list().agents;
+    assert.equal(listed.queued_messages, undefined);
+    assert.equal(listed.notice, run.notice);
+    await assert.rejects(manager.message({ id, message: 'Later' }), refused);
+
+    // Turned back on, the same subagent continues on a new message.
+    scheme.disabled = false;
+    assert.equal((await manager.message({ id, message: 'Back on' })).status, 'running');
+    const { agents: [resumed] } = await manager.wait({ ids: [id], timeout_sec: 5 });
+    assert.equal(resumed.answer, 'Done: Back on');
+    assert.equal(resumed.notice, undefined);
+    assert.deepEqual(prompts, ['First', 'Back on']);
+  });
+
+  it('does not move work to another card once orchestration is off', async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-disabled-migrate-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const now = Date.parse('2026-12-11T12:00:00.000Z');
+    const scheme = {
+      version: 2,
+      sources: [
+        { id: 'openai', kind: 'subscription', vendor: 'openai', name: 'Codex' },
+        { id: 'google', kind: 'subscription', vendor: 'google', name: 'Google AI' },
+      ],
+      subagents: {
+        enabled: true, sandbox: 'read-only',
+        levels: [
+          { id: 'l1', executors: [{ id: 'codex', agent: 'codex', source: 'openai', model: 'gpt-6.2-sol' }] },
+          { id: 'l2', executors: [{ id: 'agy', agent: 'antigravity', source: 'google', model: 'gemini-4-neon-high' }] },
+        ],
+      },
+    };
+    const calls = [];
+    const manager = new AgentManager({
+      home: dir, env: { USERPROFILE: dir }, userEnv: {}, defaultCwd: dir, now: () => now, scheme, skipPreRunProbe: true,
+      customRunner: async ({ executor }) => {
+        calls.push(executor);
+        if (executor !== 'codex') return { answer: 'Moved', isComplete: true };
+        scheme.disabled = true;
+        return { exhausted: true, resetAt: now + 60_000, error: 'Limit reached.' };
+      },
+    });
+
+    const { id } = await manager.start({ task: 'Long task' });
+    const { agents: [run] } = await manager.wait({ ids: [id], timeout_sec: 5 });
+    assert.equal(run.status, 'failed');
+    assert.equal(run.error, `Limit reached. ${ORCHESTRATION_DISABLED_MESSAGE}`);
+    assert.equal(run.executor, 'codex');
+    assert.deepEqual(calls, ['codex']);
   });
 
   it('probes and records exhaustion for the specific Antigravity quota pool', async () => {

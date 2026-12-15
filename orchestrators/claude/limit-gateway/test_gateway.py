@@ -88,6 +88,9 @@ def post(model, **extra):
 
 class GatewayTest(unittest.TestCase):
     def setUp(self):
+        env = patch.dict(os.environ, ORCHESTRATION_HOME=str(CONFIG.parent))
+        env.start()
+        self.addCleanup(env.stop)
         Fake.limited.clear()
         Fake.seen.clear()
         LocalFake.seen.clear()
@@ -107,6 +110,19 @@ class GatewayTest(unittest.TestCase):
         self.assertIn('claude-opus-5-5', text)
         post('claude-fable-5-2')
         self.assertEqual([b['model'] for b in Fake.seen], ['claude-fable-5-2', 'claude-opus-5-5', 'claude-opus-5-5'])
+
+    def test_existing_session_bypasses_routing_while_disabled(self):
+        scheme = CONFIG.parent / 'scheme.json'
+        self.addCleanup(scheme.unlink, missing_ok=True)
+        model = 'claude-fable-5-2'
+        Fake.limited.add(model)
+        scheme.write_text('{"disabled":true}', encoding='utf-8')
+        self.assertEqual(post(model)[0], 429)
+        self.assertEqual([req['model'] for req in Fake.seen], [model])
+        self.assertEqual(LocalFake.seen, [])
+        self.assertEqual(gateway.EXHAUSTION.until, {})
+        scheme.write_text('{}', encoding='utf-8')
+        self.assertIn('claude-opus-5-5', post(model)[1])
 
     def test_goes_local_when_every_claude_model_is_out(self):
         Fake.limited.update({'claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5'})

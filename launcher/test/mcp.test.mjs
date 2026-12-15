@@ -6,6 +6,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { ORCHESTRATION_DISABLED_MESSAGE } from '../core/route.mjs';
 import { createMcpServer } from '../mcp.mjs';
 
 const LAUNCHER_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -370,6 +371,68 @@ if (args[0] === 'features' && args[1] === 'list') {
       await stopChild(child);
       await fs.rm(dir, { recursive: true, force: true });
     }
+  });
+
+  it('keeps only running subagents and points to built-in tools once orchestration is off', async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-mcp-disabled-'));
+    const gate = Promise.withResolvers();
+    const scheme = {
+      version: 2,
+      sources: [{ id: 'openai', kind: 'subscription', vendor: 'openai', name: 'Codex' }],
+      subagents: {
+        enabled: true, sandbox: 'read-only',
+        levels: [{ id: 'l1', executors: [{ id: 'codex', agent: 'codex', source: 'openai', model: 'gpt-6.2-sol' }] }],
+      },
+    };
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const server = createMcpServer({
+      input, output, env: {},
+      managerOpts: {
+        home: dir, env: { USERPROFILE: dir }, defaultCwd: dir, scheme, skipPreRunProbe: true,
+        customRunner: async () => {
+          await gate.promise;
+          return { answer: 'Finished', threadId: 'thread', isComplete: true };
+        },
+      },
+    });
+    t.after(async () => {
+      gate.resolve();
+      await server.shutdown();
+      await fs.rm(dir, { recursive: true, force: true });
+    });
+    server.start();
+    const { request } = createRpcClient({ stdin: input, stdout: output });
+    const call = async (name, args = {}) => (await request('tools/call', { name, arguments: args })).result;
+
+    const started = await call('agent_start', { task: 'Running before the switch' });
+    assert.ok(!started.isError, started.content[0].text);
+    const { id } = JSON.parse(started.content[0].text);
+    scheme.disabled = true;
+
+    const init = await request('initialize', { protocolVersion: '2025-06-18', capabilities: {} });
+    assert.equal(init.result.instructions, ORCHESTRATION_DISABLED_MESSAGE);
+    const listed = await request('tools/list', {});
+    assert.deepEqual(listed.result.tools.map((tool) => tool.name), ['agent_wait', 'agent_list', 'agent_stop']);
+
+    for (const [name, args] of [
+      ['agent_start', { task: 'New work' }],
+      ['agent_read', { task: 'New inspection' }],
+      ['agent_message', { id, message: 'Continue' }],
+    ]) {
+      const refused = await call(name, args);
+      assert.equal(refused.isError, true, name);
+      assert.equal(refused.content[0].text, ORCHESTRATION_DISABLED_MESSAGE);
+    }
+    const models = JSON.parse((await call('agent_models')).content[0].text);
+    assert.deepEqual([models.disabled, models.models], [true, []]);
+
+    gate.resolve();
+    const waited = JSON.parse((await call('agent_wait', { ids: [id], timeout_sec: 5 })).content[0].text);
+    assert.equal(waited.agents[0].status, 'completed');
+    assert.equal(waited.agents[0].answer, 'Finished');
+    const agents = JSON.parse((await call('agent_list')).content[0].text).agents;
+    assert.deepEqual(agents.map((agent) => agent.id), [id]);
   });
 
   it('exposes no tools and blocks calls when ORCHESTRATION_DEPTH >= 1 (recursion guard)', async () => {

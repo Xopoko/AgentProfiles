@@ -80,6 +80,35 @@ function codeLineFlags(lines) {
   });
 }
 
+// The original desktop setup disabled native Codex agents alongside the bridge.
+// Suspend that one key only in a managed installation. The marker remembers
+// ownership across restarts, without copying any other user settings.
+function nativeAgents(text, enabled, managed, eol) {
+  const lines = text.split(/\r?\n/);
+  const code = codeLineFlags(lines);
+  const marker = '# AgentProfiles: ';
+  const table = lines.findIndex((line, i) => code[i] && /^\s*\[\s*agents\s*\]\s*(?:#.*)?$/.test(line));
+  if (table < 0) return text;
+
+  let paused = -1;
+  let current = -1;
+  for (let i = table + 1; i < lines.length; i++) {
+    if (!code[i]) continue;
+    if (/^\s*\[/.test(lines[i])) break;
+    if (/^\s*enabled\s*=/.test(lines[i])) current = i;
+    if (lines[i].startsWith(marker) && /^\s*enabled\s*=\s*false\s*(?:#.*)?$/.test(lines[i].slice(marker.length))) paused = i;
+  }
+  if (!enabled && managed && current >= 0 && /^\s*enabled\s*=\s*false\s*(?:#.*)?$/.test(lines[current])) {
+    lines[current] = marker + lines[current];
+  }
+  if (enabled && paused >= 0) {
+    // Never duplicate a setting added by the user while paused.
+    if (current < 0) lines[paused] = lines[paused].slice(marker.length);
+    else lines.splice(paused, 1);
+  }
+  return lines.join(eol);
+}
+
 /**
  * Build the managed TOML block for the Codex orchestration MCP server.
  * @param {string} nodePath
@@ -219,7 +248,9 @@ export function updateCodexConfigToml(existing, opts) {
     changes.push('mcp_servers.orchestration=removed');
   }
 
-  return { content: text, changes };
+  const withAgents = nativeAgents(text, opts.enabled, existing.includes(MANAGED_START), eol);
+  if (withAgents !== text) changes.push(opts.enabled ? 'agents.enabled=false' : 'agents.enabled=default');
+  return { content: withAgents, changes };
 }
 
 // The entry whose settings reach an agent's CLI config: found by agent only, the first one not off.
@@ -296,9 +327,25 @@ export async function applyOrchestrators(scheme, envOpts, previous) {
   for (const [agent, apply] of [['claude-code', applyClaude], ['codex', applyCodex]]) {
     const base = previous?.byAgent && typeof previous.byAgent === 'object' ? previous.byAgent[agent] : previous;
     const prev = base && typeof base === 'object' ? base : undefined;
-    const unchanged = !!prev && orchestratorKey(pickOrchestrator(prev, agent), prev) === orchestratorKey(pickOrchestrator(scheme, agent), scheme);
+    const switching = !!scheme.disabled !== !!prev?.disabled;
+    if (scheme.disabled && !switching) continue;
+    const key = orchestratorKey(pickOrchestrator(scheme, agent), scheme);
+    const previousKey = prev && orchestratorKey(pickOrchestrator(prev, agent), prev);
+    const unchanged = !switching && key === previousKey;
     try {
-      if (!unchanged || agent === 'codex') await apply({ scheme, previous: prev, ctx, mcpPath, changed, unchanged });
+      // A pause must not replace a model or effort selected directly in a CLI.
+      // Reapply those defaults only if the lead configuration changed while off.
+      const suspended = path.join(ctx.orchestrationHome, 'paused-' + agent + '-defaults');
+      let keepDefaults = unchanged;
+      if (switching && scheme.disabled) {
+        await writeFileAtomic(suspended, previousKey ?? key);
+      } else if (switching) {
+        keepDefaults = ((await readConfigText(suspended)) ?? previousKey) === key;
+      }
+      if (!unchanged || agent === 'codex') {
+        await apply({ scheme, previous: prev, ctx, mcpPath, changed, unchanged, keepDefaults });
+      }
+      if (switching && !scheme.disabled) await fs.rm(suspended, { force: true });
       appliedAgents.push(agent);
     } catch (err) {
       failures.push(err);
@@ -313,46 +360,75 @@ export async function applyOrchestrators(scheme, envOpts, previous) {
   return { changed };
 }
 
-// Claude Code orchestrator -> settings.json `model`
-async function applyClaude({ scheme, ctx, changed }) {
-  const claudeOrch = pickOrchestrator(scheme, 'claude-code');
-  if (claudeOrch && !claudeOrch.off) {
-    const firstModel = firstRunnableModel(claudeOrch)?.model?.trim();
-    if (firstModel) {
-      const existingText = await readConfigText(ctx.claudeSettingsPath);
-      let settings = {};
-      if (existingText !== null) {
-        try {
-          settings = JSON.parse(existingText.replace(/^\uFEFF/, ''));
-        } catch (err) {
-          throw new Error(`Не читается ${ctx.claudeSettingsPath}: ${err.message}`);
-        }
-      }
-      if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
-        throw new Error(`В ${ctx.claudeSettingsPath} должен быть объект JSON.`);
-      }
-      if (settings.model !== firstModel) {
-        const eol = detectEol(existingText);
-        settings.model = firstModel;
-        const serialized = JSON.stringify(settings, null, 2).replace(/\n/g, eol) + eol;
-        await writeFileAtomic(ctx.claudeSettingsPath, serialized);
-        changed.push({
-          orchestrator: claudeOrch.id || 'claude',
-          path: ctx.claudeSettingsPath,
-          changes: [`model=${firstModel}`],
-        });
+const CLAUDE_MOD = /^subagents-on-codex@(?:agentprofiles|subagents-on-codex)$/;
+const LOCAL_GATEWAY = /^http:\/\/(?:127\.0\.0\.1|localhost):8796\/?$/i;
+
+async function applyClaude({ scheme, ctx, changed, keepDefaults }) {
+  const lead = pickOrchestrator(scheme, 'claude-code');
+  const first = !scheme.disabled && !keepDefaults && lead && !lead.off && firstRunnableModel(lead)?.model?.trim();
+  const stateFile = path.join(ctx.orchestrationHome, 'paused-claude.json');
+  const stateText = await readConfigText(stateFile);
+  if (!scheme.disabled && !first && !stateText) return;
+  const existing = await readConfigText(ctx.claudeSettingsPath);
+  let settings;
+  try {
+    settings = existing === null ? {} : JSON.parse(existing.replace(/^\uFEFF/, ''));
+  } catch (error) {
+    throw new Error(`Не читается ${ctx.claudeSettingsPath}: ${error.message}`);
+  }
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
+    throw new Error(`В ${ctx.claudeSettingsPath} должен быть объект JSON.`);
+  }
+  const changes = [];
+  const saved = stateText ? JSON.parse(stateText) : { plugins: [] };
+  if (scheme.disabled) {
+    for (const [name, value] of Object.entries(settings.enabledPlugins ?? {})) {
+      if (value === true && CLAUDE_MOD.test(name)) {
+        if (!saved.plugins.includes(name)) saved.plugins.push(name);
+        settings.enabledPlugins[name] = false;
+        changes.push(`${name}=false`);
       }
     }
+    if (LOCAL_GATEWAY.test(settings.env?.ANTHROPIC_BASE_URL)) {
+      saved.gateway = settings.env.ANTHROPIC_BASE_URL;
+      delete settings.env.ANTHROPIC_BASE_URL;
+      changes.push('gateway=off');
+    }
+    // Write the restore information first so a failed settings write can be retried.
+    if (changes.length) await writeFileAtomic(stateFile, JSON.stringify(saved) + '\n');
+  } else {
+    for (const name of saved.plugins) {
+      if (CLAUDE_MOD.test(name) && settings.enabledPlugins?.[name] === false) {
+        settings.enabledPlugins[name] = true;
+        changes.push(`${name}=true`);
+      }
+    }
+    if (LOCAL_GATEWAY.test(saved.gateway) && settings.env?.ANTHROPIC_BASE_URL === undefined && existing !== null) {
+      settings.env ??= {};
+      settings.env.ANTHROPIC_BASE_URL = saved.gateway;
+      changes.push('gateway=on');
+    }
+    if (first && settings.model !== first) {
+      settings.model = first;
+      changes.push(`model=${first}`);
+    }
   }
+  if (changes.length) {
+    const eol = detectEol(existing);
+    const content = JSON.stringify(settings, null, 2).replace(/\n/g, eol) + eol;
+    await writeFileAtomic(ctx.claudeSettingsPath, content);
+    changed.push({ orchestrator: lead?.id || 'claude', path: ctx.claudeSettingsPath, changes });
+  }
+  if (!scheme.disabled && stateText) await fs.rm(stateFile, { force: true });
 }
 
 // Codex orchestrator -> config.toml top-level model/effort + managed MCP block
-async function applyCodex({ scheme, previous, ctx, mcpPath, changed, unchanged }) {
+async function applyCodex({ scheme, previous, ctx, mcpPath, changed, unchanged, keepDefaults }) {
   const codexOrch = pickOrchestrator(scheme, 'codex');
   const prevCodex = previous ? pickOrchestrator(previous, 'codex') : null;
   const home = codexOrch && codexHomeOf(codexOrch, scheme, ctx);
   if (unchanged && (!codexOrch || codexOrch.off)) return;
-  if (codexOrch && !codexOrch.off && !unchanged && !(await isDir(home))) {
+  if (!scheme.disabled && codexOrch && !codexOrch.off && !unchanged && !(await isDir(home))) {
     throw new Error(`Нет папки аккаунта Codex: ${home}`);
   }
   if (prevCodex) {
@@ -370,7 +446,7 @@ async function applyCodex({ scheme, previous, ctx, mcpPath, changed, unchanged }
   }
   if (codexOrch) {
     const configPath = path.join(home, 'config.toml');
-    const enabled = !codexOrch.off;
+    const enabled = !scheme.disabled && !codexOrch.off;
     const existingText = await readConfigText(configPath);
 
     // Repair an existing bridge after a runtime change without adopting unrelated CLI settings.
@@ -380,7 +456,7 @@ async function applyCodex({ scheme, previous, ctx, mcpPath, changed, unchanged }
       const firstEntry = firstRunnableModel(codexOrch);
       const effort = effortOf(firstEntry) ?? (effortOf(firstRunnableModel(prevCodex)) ? null : undefined);
       const { content, changes } = updateCodexConfigToml(existingText ?? '', {
-        ...(enabled && !unchanged && { model: firstEntry?.model?.trim(), effort }),
+        ...(enabled && !keepDefaults && { model: firstEntry?.model?.trim(), effort }),
         enabled,
         nodePath: ctx.nodePath,
         mcpPath,

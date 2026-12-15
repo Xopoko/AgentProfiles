@@ -19,6 +19,7 @@ import {
 import { RUNNERS, fitExecutor, isRoutablePair, retargetExecutor } from '../domain/selection.js';
 import { quotaView } from '../domain/limits.js';
 import { queueOrder } from '../domain/queue.js';
+import { appEnabled } from '../domain/appSwitch.js';
 import { LimitBars } from './LimitBars.jsx';
 import { ModelPicker } from './ModelPicker.jsx';
 import { ModelGlyph } from './nodes/AgentGlyph.jsx';
@@ -47,9 +48,10 @@ const TASK_HINTS = {
 };
 
 // What the top of the panel says when the queue gave the card no role.
-function cardState(role, { off, routing, position }) {
+function cardState(role, { off, routing, appOff, position }) {
   if (role) return role;
   if (off) return { tone: 'muted', label: 'Выключена', title: 'Карточка пропускается, место в очереди сохраняется' };
+  if (appOff) return { tone: 'muted', label: 'AgentProfiles выключен', title: 'Агенты работают со своими встроенными средствами' };
   if (!routing) return { tone: 'muted', label: 'Субагенты выключены', title: 'Поручения выполняет сам ведущий агент' };
   return { tone: 'muted', label: `${position}-я в очереди · в запасе` };
 }
@@ -110,6 +112,7 @@ export function ExecutorInspector({
   const state = cardState(role, {
     off: isOff,
     routing: scheme.subagents?.enabled !== false,
+    appOff: !appEnabled(scheme),
     position: queueOrder(scheme).findIndex((e) => e.id === executor.id) + 1,
   });
 

@@ -323,3 +323,69 @@ describe('updateCodexConfigToml respects TOML structure', () => {
     assert.equal(updateCodexConfigToml(existing, { ...opts, enabled: false }).content.match(/\[mcp_servers\.orchestration\]/g).length, 1);
   });
 });
+
+describe('global switch', () => {
+  it('detaches both clients, leaves the queue editable and restores only managed settings', async (t) => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-switch-'));
+    t.after(() => fs.rm(home, { recursive: true, force: true }));
+    const ctx = { home, env: { HOME: home }, userEnv: {} };
+    const codex = path.join(home, '.codex', 'config.toml');
+    const claude = path.join(home, '.claude', 'settings.json');
+    const plugin = 'subagents-on-codex@agentprofiles';
+    const gateway = 'http://127.0.0.1:8796';
+    const settings = { env: { ANTHROPIC_BASE_URL: gateway, KEEP: 'yes' }, enabledPlugins: { [plugin]: true, other: true } };
+    for (const file of [codex, claude]) await fs.mkdir(path.dirname(file));
+    await fs.writeFile(claude, JSON.stringify(settings));
+    await fs.writeFile(codex, '[agents]\nenabled = false # bridge\nmax_threads = 5\n[other]\nenabled = false\n');
+    const scheme = {
+      version: 2,
+      sources: [{ id: 'own', vendor: 'openai', kind: 'subscription' }],
+      orchestrators: [{ id: 'lead', agent: 'codex', source: 'own', models: [{ model: 'gpt-6.3-astra' }] }],
+      subagents: { enabled: true, levels: [{ id: 'work', executors: [{ id: 'codex', agent: 'codex', source: 'own', model: 'gpt-6.2-sol' }] }] },
+    };
+    async function save(next) {
+      const loaded = await loadScheme(ctx);
+      const result = await saveScheme(next, loaded.etag, ctx);
+      assert.equal(result.status, 200, result.error);
+      assert.equal(result.applyError, undefined);
+      return result;
+    }
+    await save(scheme);
+    const active = (await fs.readFile(codex, 'utf8')).replace('gpt-6.3-astra', 'gpt-6.2-sol');
+    await fs.writeFile(codex, active);
+    assert.ok(active.includes(MANAGED_START));
+    await save({ ...scheme, disabled: true });
+    const paused = await fs.readFile(codex, 'utf8');
+    assert.ok(!paused.includes(MANAGED_START));
+    assert.doesNotMatch(paused, /^enabled = false # bridge/m);
+    assert.match(paused, /max_threads = 5\n\[other\]\nenabled = false/);
+    const native = JSON.parse(await fs.readFile(claude, 'utf8'));
+    assert.deepEqual(native, { env: { KEEP: 'yes' }, enabledPlugins: { [plugin]: false, other: true } });
+    assert.deepEqual((await loadScheme(ctx)).scheme.subagents, scheme.subagents);
+    native.theme = 'light';
+    await fs.writeFile(claude, JSON.stringify(native));
+    const edited = { ...scheme, rules: { guide: 'new guide' } };
+    await save({ ...edited, disabled: true });
+    assert.equal(await fs.readFile(codex, 'utf8'), paused);
+    await save(edited);
+    assert.deepEqual((await loadScheme(ctx)).scheme, edited);
+    assert.equal(await fs.readFile(codex, 'utf8'), active);
+    assert.deepEqual(JSON.parse(await fs.readFile(claude, 'utf8')), { ...settings, theme: 'light' });
+  });
+
+  it('leaves unrelated bridges and manual plugin choices untouched', async (t) => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-manual-'));
+    t.after(() => fs.rm(home, { recursive: true, force: true }));
+    const ctx = { home, env: { HOME: home }, userEnv: {} };
+    const claude = path.join(home, '.claude', 'settings.json');
+    await fs.mkdir(path.dirname(claude));
+    const settings = { env: { ANTHROPIC_BASE_URL: 'http://localhost:9001' }, enabledPlugins: { 'subagents-on-codex@agentprofiles': false } };
+    await fs.writeFile(claude, JSON.stringify(settings));
+    const scheme = { version: 2, orchestrators: [] };
+    await applyOrchestrators({ ...scheme, disabled: true }, ctx, scheme);
+    await applyOrchestrators(scheme, ctx, { ...scheme, disabled: true });
+    assert.equal(await fs.readFile(claude, 'utf8'), JSON.stringify(settings));
+    const config = '[agents]\nenabled = false\n';
+    assert.equal(updateCodexConfigToml(config, { enabled: false, nodePath: 'node', mcpPath: 'server' }).content, config);
+  });
+});

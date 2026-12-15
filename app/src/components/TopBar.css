@@ -23,13 +23,35 @@
   display: flex;
   align-items: center;
   gap: 13px;
-  flex: 0 0 clamp(196px, 14vw, 285px);
+  /* The switch widens the brand: the column grows past its usual width instead of running into the tabs. */
+  flex: none;
+  min-width: clamp(196px, 14vw, 285px);
+  padding-inline-end: 12px;
   font-size: 21px;
   font-weight: 660;
   letter-spacing: -.5px;
   user-select: none;
 }
-.topbar-brand svg { color: var(--accent); }
+.topbar-brand svg { color: var(--accent); flex: none; }
+.topbar-brand > span:not(.topbar-app) { white-space: nowrap; }
+
+.topbar-app {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  -webkit-app-region: no-drag;
+}
+/* Off, the brand fades and says so in words: color alone is not the only sign. */
+.topbar-app-off {
+  color: var(--warn);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+.topbar-brand:has(.topbar-app[data-on="false"]) > svg,
+.topbar-brand:has(.topbar-app[data-on="false"]) > span:not(.topbar-app) { opacity: .55; }
+.topbar-app .switch:disabled { cursor: not-allowed; opacity: .5; }
 
 .topbar-tabs {
   display: flex;
@@ -133,18 +155,20 @@ button.topbar-save:hover:is(.is-unapplied) { background: var(--warn-soft); }
 }
 
 @media (max-width: 1140px) {
-  .topbar-brand { flex-basis: auto; margin-inline-end: 16px; font-size: 17px; gap: 8px; }
+  .topbar-brand { min-width: 0; padding-inline-end: 0; margin-inline-end: 16px; font-size: 17px; gap: 8px; }
 }
 
 @media (max-width: 800px) {
-  .topbar-brand > span, .topbar-tabs button > svg { display: none; }
+  .topbar-brand > span:not(.topbar-app), .topbar-tabs button > svg { display: none; }
   .topbar-brand { margin-inline-end: 8px; }
   .topbar-tabs button { font-size: 14px; }
+  /* No room for the word: the switch position, the faded logo and the page banner still say it. */
+  .topbar-app-off { display: none; }
 }
 
 .topbar-refresh { min-width: 120px; font-size: 14px; }
 .topbar-refresh[aria-busy="true"] { cursor: progress; color: var(--accent); }
 @media (max-width: 1280px) {
-  .topbar-brand { flex-basis: auto; margin-inline-end: 14px; }
-  .topbar-brand > span { display: none; }
+  .topbar-brand { min-width: 0; padding-inline-end: 0; margin-inline-end: 14px; }
+  .topbar-brand > span:not(.topbar-app) { display: none; }
 }

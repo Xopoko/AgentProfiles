@@ -3163,6 +3163,24 @@ check('read-only scheme mode permits native Claude only when the engine already 
   expect(f.engineSteps.at(-1)).toMatchObject({ model: 'claude-opus-5-5', effort: 'low' })
 })
 
+check('the global switch releases the leader and new Agent calls until re-enabled', async ($, f) => {
+  const scheme = preferenceScheme(f, 'priority')
+  f.put(schemePath(f), JSON.stringify(scheme))
+  await f.start()
+  f.put(schemePath(f), JSON.stringify({ ...scheme, disabled: true }))
+  f.refusedModels.add('claude-fable-5-2')
+  f.spentModels.add('claude-fable-5-2')
+  await f.modelStep('claude-fable-5-2')
+  await f.spawn({ prompt: '[model: gpt-6.3-astra] search' }, 'plain')
+  await f.step(0, 'plain')
+  expect(f.calls).toEqual([])
+  expect(f.engineSteps.map(step => step.model)).toEqual(['claude-fable-5-2', 'claude'])
+  f.put(schemePath(f), JSON.stringify(scheme))
+  await f.spawn({ prompt: '[model: gpt-6.3-astra] search' }, 'managed')
+  await f.step(0, 'managed')
+  expect(f.calls[0]?.argv).toContain('gpt-6.3-astra')
+})
+
 check('disabling Claude as a leader hides routing guidance and keeps its native Agent tool', async ($, f) => {
   const scheme = preferenceScheme(f)
   scheme.orchestrators[0]!.off = true

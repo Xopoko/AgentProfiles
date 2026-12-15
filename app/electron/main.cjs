@@ -276,11 +276,17 @@ async function fetchStatus({ bypassAppCache = false, clearCoreCache = false } = 
   return statusInFlight;
 }
 
+async function pollStatus() {
+  const mod = await ensureCore();
+  const loaded = await mod.loadScheme();
+  if (!loaded.scheme?.disabled) await fetchStatus({ bypassAppCache: true });
+}
+
 function startStatusPolling() {
   stopStatusPolling();
   statusTimer = setInterval(() => {
     if (!win || win.isDestroyed() || win.isMinimized() || !win.isVisible()) return;
-    fetchStatus({ bypassAppCache: true, clearCoreCache: false }).catch(() => {});
+    pollStatus().catch(() => {});
   }, STATUS_POLL_MS);
 }
 
@@ -288,7 +294,7 @@ function startStatusPolling() {
 function resumeStatusPolling() {
   if (statusTimer || !win || win.isDestroyed()) return;
   startStatusPolling();
-  fetchStatus({ bypassAppCache: true }).catch(() => {});
+  pollStatus().catch(() => {});
 }
 
 function stopStatusPolling() {

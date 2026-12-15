@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { orchestrationDisabled } from './core/route.mjs';
 import { AgentManager } from './runners/index.mjs';
 
 const SERVER_INFO = {
@@ -15,6 +16,7 @@ const SUPPORTED_PROTOCOL_VERSIONS = new Set([
   '2024-11-05',
 ]);
 const DEFAULT_PROTOCOL_VERSION = '2025-06-18';
+const RUNNING_AGENT_TOOLS = new Set(['agent_wait', 'agent_list', 'agent_stop']);
 
 function buildToolDefinitions(startToolDescription) {
   const tools = [
@@ -312,8 +314,12 @@ export function createMcpServer(opts = {}) {
           return;
         }
         const guidance = await manager.loadGuidance();
+        const tools = buildToolDefinitions(guidance.startToolDescription);
+        // While orchestration is off only the tools for subagents already running stay listed.
         sendResult(id, {
-          tools: buildToolDefinitions(guidance.startToolDescription),
+          tools: orchestrationDisabled(guidance.scheme)
+            ? tools.filter((tool) => RUNNING_AGENT_TOOLS.has(tool.name))
+            : tools,
         });
         return;
       }

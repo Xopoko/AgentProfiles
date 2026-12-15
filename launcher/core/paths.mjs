@@ -201,7 +201,7 @@ export async function writeFileAtomic(filePath, content, opts = {}) {
     `.${path.basename(filePath)}.${process.pid}.${Date.now()}.${Math.random().toString(16).slice(2)}.tmp`,
   );
   try {
-    await fs.writeFile(tmp, content, 'utf8');
+    await fs.writeFile(tmp, content, { encoding: 'utf8', mode: 0o600 });
     await retryBusy(async () => {
       await opts.beforeRename?.();
       await fs.rename(tmp, filePath);

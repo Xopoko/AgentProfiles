@@ -3821,6 +3821,11 @@ function parseSchemeFile($: EngineInterface, path: string, text: string | undefi
   catch { return fail('Invalid JSON.') }
   if (!isSettingsObject(raw)) return fail('Expected a JSON object.')
   if (raw.version !== 2) return fail('Expected orchestration scheme version 2.')
+  // Existing agents keep their snapshots. For all new work, release both the
+  // Agent tool and the leader's model chain to the native Claude Code loop.
+  if (raw.disabled === true) {
+    return { sources: new Map(), executors: [], enabled: false, writeMode: 'read-only', claudeChain: [] }
+  }
 
   const sources = new Map<string, SchemeSource>()
   if (raw.sources !== undefined) {
@@ -4710,7 +4715,10 @@ export const register: Register = on => {
     try {
       const id = e.agentId
       if (!id && e.effort !== undefined) sessionEffort = String(e.effort)
-      if (!id) return yield* claudeStep($, e, next)
+      if (!id) {
+        await refreshSettings($)
+        return yield* claudeStep($, e, next)
+      }
       if (!routed.has(id) && inFlight.size) await Promise.all([...inFlight])
       if (!isEnabled && !routed.has(id) && !native.has(id)) return yield* claudeStep($, e, next)
       const nativeRoute = native.get(id) ?? (!routed.has(id) && !notCodex.has(id) && await restoreNative($, id) ? native.get(id) : undefined)

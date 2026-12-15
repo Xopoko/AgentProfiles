@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, FolderOpen, Info, RefreshCw, TriangleAlert } from 'lucide-react';
+import { AlertCircle, FolderOpen, Info, PowerOff, RefreshCw, TriangleAlert } from 'lucide-react';
 import './components/Profiles.css';
 import './components/Dialog.css';
 import { SubagentsView } from './components/SubagentsView.jsx';
@@ -18,6 +18,7 @@ import { TopBar } from './components/TopBar.jsx';
 import { Toast } from './components/Toast.jsx';
 import { normalizeCatalog, normalizeHistory, normalizeStatus } from './domain/normalize.js';
 import { usePageVisible } from './hooks/usePageVisible.js';
+import { APP_OFF_TOAST, APP_ON_TOAST, appEnabled, setAppEnabled } from './domain/appSwitch.js';
 import { joinHistory, useHistoryPages } from './hooks/useHistoryPages.js';
 
 const SAVE_DEBOUNCE_MS = 400;
@@ -242,7 +243,7 @@ export default function App() {
   // a refresh button that turns disabled under the keyboard drops its focus.
   const refreshStatus = useCallback(
     async (force = false, { background = false } = {}) => {
-      if (!api?.status || (background && refreshingRef.current)) return false;
+      if (!api?.status || (background && (refreshingRef.current || !appEnabled(schemeRef.current)))) return false;
       const request = ++statusRequest.current;
       if (!background) setStatusLoading(true);
       try {
@@ -300,7 +301,7 @@ export default function App() {
   // Agents and models change when a CLI updates or a provider ships a model: re-read them.
   const refreshCatalog = useCallback(
     async (force = false) => {
-      if (!api?.catalog || (!force && refreshingRef.current)) return false;
+      if (!api?.catalog || (!force && (refreshingRef.current || !appEnabled(schemeRef.current)))) return false;
       const request = ++catalogRequest.current;
       const [cat, upd] = await Promise.allSettled([api.catalog({ force }), api.updates?.({ force })]);
       if (request !== catalogRequest.current) return false;
@@ -630,6 +631,24 @@ export default function App() {
     [scheduleSave, setConflict, setStacks, showToast]
   );
 
+  // The global switch writes at once: the agents read it from the file, not from the window.
+  // It changes the `disabled` key and nothing else, so it bypasses mutateScheme: no
+  // updateSelection, no applyQueueOrder, the queue is written exactly as it is on screen.
+  const toggleApp = useCallback(() => {
+    const prev = schemeRef.current;
+    if (!prev) return;
+    const on = !appEnabled(prev);
+    const next = setAppEnabled({ ...prev }, on);
+    setStacks([...undoRef.current.slice(-(UNDO_LIMIT - 1)), prev], []);
+    schemeRef.current = next;
+    setScheme(next);
+    setConflict(null);
+    showToast(on ? APP_ON_TOAST : APP_OFF_TOAST, { canUndo: true });
+    dirtyRef.current = true;
+    setSaveState('saving');
+    flushSave();
+  }, [flushSave, setConflict, setStacks, showToast]);
+
   const handleUndo = useCallback((message = 'Отменено') => {
     const stack = undoRef.current;
     if (!stack.length) return;
@@ -669,7 +688,8 @@ export default function App() {
   }, [previous]);
 
   useEffect(() => {
-    if (!scheme || !api?.routePreview || statusUpdatedAt === null) return undefined;
+    // A switched-off app routes nothing: the core is not asked who would take a task.
+    if (!scheme || !appEnabled(scheme) || !api?.routePreview || statusUpdatedAt === null) return undefined;
     let current = true;
     const accept = (preview) => {
       if (current) setRouteResult({ scheme, preview });
@@ -796,6 +816,18 @@ export default function App() {
     ? { at: statusUpdatedAt, error: statusError }
     : null;
   const shownProblem = readOnly && READ_ONLY[readOnly.reason]?.showProblem ? problemText(problems[0]) : '';
+  const appOn = appEnabled(scheme);
+  const wasOn = useRef(appOn);
+  useEffect(() => {
+    if (appOn && !wasOn.current) {
+      refreshStatus(true, { background: true });
+      refreshCatalog(false);
+    }
+    wasOn.current = appOn;
+  }, [appOn, refreshCatalog, refreshStatus]);
+
+  const appBlocked = !scheme ? 'Настройки ещё не загружены'
+    : readOnly ? 'Файл настроек нельзя перезаписать' : '';
 
   const viewError = ({ error, reset }) => (
     <div className="state-center">
@@ -843,6 +875,9 @@ export default function App() {
         canRedo={redoRef.current.length > 0}
         onUndo={() => handleUndo()}
         onRedo={handleRedo}
+        appOn={appOn}
+        onToggleApp={appBlocked ? undefined : toggleApp}
+        appBlocked={appBlocked}
       />
 
       {/* Open settings cover part of the section: nothing under them stays reachable. */}
@@ -869,6 +904,21 @@ export default function App() {
           </div>
         ) : (
           <div className="app-page">
+            {!appOn && (
+              <div className="app-banner" data-testid="app-off-banner">
+                <PowerOff size={17} aria-hidden="true" />
+                <div className="app-banner-text">
+                  {saveState === 'error' || saveState === 'unapplied' ? (
+                    <span role="alert">Не удалось полностью выключить AgentProfiles. Повторите сохранение.</span>
+                  ) : (
+                    <>
+                      <span>Claude и Codex используют встроенные средства.</span>
+                      <small>Очередь и настройки сохранены. Открытым сессиям может понадобиться перезапуск.</small>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
             {readOnly && (
               <div className="app-banner" role="alert" data-testid="read-only-banner">
                 <TriangleAlert size={17} aria-hidden="true" />
@@ -909,7 +959,7 @@ export default function App() {
                   scheme={scheme}
                   catalog={catalog}
                   status={status}
-                  statusPending={statusUpdatedAt === null && !statusError}
+                  statusPending={appOn && statusUpdatedAt === null && !statusError}
                   statusError={statusUpdatedAt === null ? statusError || '' : ''}
                   statusStale={statusStale}
                   routePreview={api?.routePreview ? (previous ? null : routeResult?.preview ?? null) : undefined}

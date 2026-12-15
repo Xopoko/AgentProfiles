@@ -137,7 +137,7 @@ test('rule text is written once when the field is left, not on every key', async
   await page.getByTestId('rules-card').click();
   const guide = page.getByTestId('settings-drawer').getByRole('textbox', { name: 'Общие указания (Markdown)' });
   await guide.focus();
-  await page.keyboard.press('Control+End');
+  await guide.evaluate((field) => field.setSelectionRange(field.value.length, field.value.length));
   await guide.pressSequentially(' Проверяй тесты.');
   await page.waitForTimeout(600);
   expect(await page.evaluate(() => window.__savedCalls.length)).toBe(0);
