@@ -926,7 +926,11 @@ describe('runner results and agent turns', () => {
       { sandbox: 'full-access', appleBuild: true },
     ]) {
       await runAntigravity(ctx, { cwd: os.tmpdir(), prompt: 'test', ...extra });
-      const { input, opts } = spawns.at(-1);
+      const { args, input, opts } = spawns.at(-1);
+      const full = extra.sandbox === 'full-access';
+      assert.equal(args.includes('--dangerously-skip-permissions'), full);
+      assert.equal(args.includes('--sandbox'), !full);
+      if (full) assert.equal(JSON.parse(args[args.indexOf('--settings') + 1]).enableTerminalSandbox, false);
       assert.equal(opts.env.XCODE_XCCONFIG_FILE, undefined);
       const text = JSON.parse(input).message.content;
       assert.ok(!text.includes('build-for-testing') && !text.includes('xcrun xctest'));
@@ -1148,11 +1152,11 @@ describe('runner results and agent turns', () => {
         sources: [{ id: 'anthropic', kind: 'subscription', vendor: 'anthropic', name: 'Claude' }],
         subagents: { enabled: true, levels: [{ id: 'l1', executors: [
           { id: 'first', agent: 'claude-code', source: 'anthropic', model: 'sonnet' },
-          { id: 'second', agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-5[1m]' },
+          { id: 'second', agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-5[1m]', bypassPermissions: true },
         ] }] },
       },
-      customRunner: async ({ executor }) => {
-        calls.push(executor);
+      customRunner: async ({ executor }, opts) => {
+        calls.push([executor, opts.sandbox]);
         if (calls.length === 1) throw new LaunchFailed('Claude Code CLI (claude) not found.');
         if (calls.length === 3) return { exhausted: true, error: 'rate limit exceeded' };
         return { isComplete: true, answer: 'OK' };
@@ -1165,10 +1169,45 @@ describe('runner results and agent turns', () => {
     await manager.message({ id, message: 'B' });
     const second = await wait();
     assert.equal(second.status, 'completed');
-    assert.deepEqual(calls, ['first', 'second', 'second', 'first']);
+    assert.deepEqual(calls, [
+      ['first', 'workspace-write'], ['second', 'full-access'],
+      ['second', 'full-access'], ['first', 'workspace-write'],
+    ]);
     assert.deepEqual((await readUsage(opts)).models, {
       'claude-opus-5-5': { estimated: true, exhaustedUntil: opts.now() + 1_800_000 },
     });
+  });
+
+  it('checks a revoked permission again before dispatching a queued turn', async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-revoke-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const card = { id: 'opus', agent: 'claude-code', source: 'api', model: 'opus', bypassPermissions: true };
+    const entered = Promise.withResolvers();
+    const finish = Promise.withResolvers();
+    const turns = [];
+    const manager = new AgentManager({
+      home: dir, env: { USERPROFILE: dir }, defaultCwd: dir,
+      scheme: {
+        version: 2,
+        sources: [{ id: 'api', kind: 'subscription', vendor: 'anthropic', name: 'Claude' }],
+        subagents: { enabled: true, levels: [{ id: 'l1', executors: [card] }] },
+      },
+      customRunner: async (_, { sandbox }) => {
+        turns.push(sandbox);
+        entered.resolve();
+        await finish.promise;
+        return { isComplete: true, answer: 'OK' };
+      },
+    });
+    const { id } = await manager.start({ task: 'First' });
+    await entered.promise;
+    assert.equal((await manager.message({ id, message: 'Second' })).status, 'queued');
+    delete card.bypassPermissions;
+    finish.resolve();
+    const { agents: [result] } = await manager.wait({ ids: [id], timeout_sec: 2 });
+    assert.equal(result.status, 'blocked');
+    assert.match(result.error, /permissions changed/);
+    assert.deepEqual(turns, ['full-access']);
   });
 
   it('runs messages queued before a failed turn first and reports only the latest answer', async () => {

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Allow full access for writers on individual CLI cards. Check the card’s permission again on resume and fallback.
+
 - Accept `rules.selection.mode: "smart"`: models are chosen as in `lead`, with short Primary Agent guidance on responsibility, delegation and risk.
 
 ## 0.22.1 — 2026-12-13

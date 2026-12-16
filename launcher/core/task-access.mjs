@@ -41,13 +41,23 @@ export function workspaceWritersEnabled(scheme) {
     && (sub.sandbox || 'workspace-write') === 'workspace-write';
 }
 
+// Only the saved card or the global policy can grant full access. Native
+// launcher calls have no caller sandbox. MCP always supplies a ceiling.
+export function effectiveSandbox(scheme, executor, readOnly, callerSandbox) {
+  const mode = scheme.subagents?.sandbox ?? 'workspace-write';
+  if (readOnly || mode === 'read-only' || callerSandbox === 'read-only') return 'read-only';
+  const unrestricted = callerSandbox === undefined || callerSandbox === 'danger-full-access';
+  return unrestricted && (mode === 'full-access' || executor?.bypassPermissions === true)
+    ? 'full-access' : 'workspace-write';
+}
+
 // Codex applies tool approvals across sandboxes. Check the client-supplied
 // mode separately on every launch and resume, never trusting tool arguments.
-export async function checkWriterScope(mode, scheme, root, cwd) {
-  if (!workspaceWritersEnabled(scheme)) {
+export async function checkWriterScope(mode, scheme, root, cwd, automatic = true) {
+  if (automatic && !workspaceWritersEnabled(scheme)) {
     throw new Error('Automatic Codex writers are disabled. Reconnect orchestration after changing settings.');
   }
-  if (mode === 'danger-full-access') return;
+  if (mode === 'danger-full-access' || (!automatic && mode === 'unknown')) return;
   if (mode !== 'workspace-write') {
     throw new Error('A Codex writer requires workspace-write. In read-only use agent_read.');
   }

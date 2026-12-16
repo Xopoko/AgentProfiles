@@ -1,4 +1,4 @@
-import { blockedReason, checkWriterScope, readDirectories } from '../core/task-access.mjs';
+import { blockedReason, checkWriterScope, effectiveSandbox, readDirectories } from '../core/task-access.mjs';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { localRoute, reserveLocalAgent, startsQwen4, ensureQwen4 } from '../core/local-agents.mjs';
@@ -16,6 +16,7 @@ import {
   readRoutingTags,
   readSelectionCatalog,
   resolveModelAlias,
+  resumeCandidate,
   routeNext,
   routeTask,
   withTaskEffort,
@@ -244,6 +245,7 @@ export class AgentManager {
    *   agyModels?: any,
    *   skipPreRunProbe?: boolean,
    *   customRunner?: Function,
+   *   automaticWriters?: boolean,
    * }} [opts]
    */
   constructor(opts = {}) {
@@ -401,7 +403,7 @@ export class AgentManager {
     if (orchestrationDisabled(scheme)) throw new Error(ORCHESTRATION_DISABLED_MESSAGE);
     const readOnly = wantsReadOnly || scheme.subagents?.sandbox === 'read-only';
     if (!readOnly && callerSandbox !== undefined) {
-      await checkWriterScope(callerSandbox, scheme, this.defaultCwd, cwd);
+      await checkWriterScope(callerSandbox, scheme, this.defaultCwd, cwd, this.opts.automaticWriters);
     }
     const readDirs = await readDirectories(params.read_dirs, readOnly);
     if (readOnly && params.apple_build) throw new Error('apple_build requires a writer.');
@@ -413,13 +415,13 @@ export class AgentManager {
     const requestedModel = taggedChoice || (staleRecommendation ? undefined : paramModel) || tagged.model;
     const parent = this.store?.parent ?? parentId(parentThreadId) ?? parentId(this.ctx.env.CODEX_THREAD_ID);
     const owner = typeof params.name === 'string' ? params.name.trim() : '';
-    const sandbox = scheme.subagents?.sandbox || 'workspace-write';
     // A named follow-up is an explicit ownership signal. Never guess from
     // similar task prose, or repurpose a writer for an independent review.
     if (autoReuse && owner && ['integrate', 'test', 'fix', 'verify'].includes(params.phase) && !readDirs?.length) {
       const matches = [...this.agents.values()].filter(a =>
         a.owner === owner && a.cwd === cwd && a.readOnly === readOnly && a.parentThreadId === parent &&
-        a.sandbox === sandbox && a.requestedProfile === profile && a.extended === (params.extended === true) &&
+        a.sandbox === effectiveSandbox(scheme, a.route.executorConfig, readOnly, callerSandbox) &&
+        a.requestedProfile === profile && a.extended === (params.extended === true) &&
         !a.readDirs?.length && !a.hadReadDirs && JSON.stringify(a.schemeSnapshot.subagents) === JSON.stringify(scheme.subagents) &&
         sameModel(a.route, requestedModel));
       const match = matches[0];
@@ -478,7 +480,8 @@ export class AgentManager {
       extended: params.extended === true,
       readDirs,
       appleBuild: params.apple_build === true,
-      sandbox,
+      sandbox: effectiveSandbox(scheme, route.executorConfig, readOnly, callerSandbox),
+      callerSandbox,
       route,
       status: 'running',
       startedAt,
@@ -608,7 +611,8 @@ export class AgentManager {
   }
 
   _nextMessage(agent) {
-    const { text, effort, readDirs, appleBuild, phase } = agent.queue.shift();
+    const { text, effort, readDirs, appleBuild, phase, callerSandbox } = agent.queue.shift();
+    agent.callerSandbox = callerSandbox;
     if (readDirs !== undefined) agent.readDirs = readDirs;
     agent.appleBuild = appleBuild;
     if (effort) {
@@ -745,6 +749,17 @@ export class AgentManager {
             await ensureQwen4(this.ctx, controller.signal);
           }
           controller.signal.throwIfAborted();
+        }
+        // Recheck grants immediately before spawning, including after slow
+        // model startup, queueing, or migration to another card.
+        if (!agent.readOnly) {
+          const live = await this._currentScheme();
+          const card = resumeCandidate(live, agent.route.executor, false);
+          const allowed = effectiveSandbox(live, card?.executor, false, agent.callerSandbox);
+          if (allowed === 'read-only' || (agent.sandbox === 'full-access' &&
+              (allowed !== 'full-access' || !card || sessionIdentity(this.ctx, card.executor, card.source) !== agent.identity))) {
+            return { ok: false, blocked: true, error: 'Writer permissions changed. Start a new agent.' };
+          }
         }
         const expectedSession = this.store && agent.threadId;
         let wrongSession = false;
@@ -942,6 +957,7 @@ export class AgentManager {
     agent.routingEvents = agent.routingEvents.slice(-8);
     if (!localRoute(next) && agent.releaseLocal) await this._releaseLocal(agent);
     agent.route = next;
+    agent.sandbox = effectiveSandbox(agent.schemeSnapshot, next.executorConfig, agent.readOnly, agent.callerSandbox);
     agent.identity = sessionIdentity(this.ctx, next.executorConfig, next.sourceConfig);
     agent.agyTotals = undefined;
     // A fallback continues the same request, possibly at a different supported level.
@@ -988,12 +1004,19 @@ export class AgentManager {
       throw new Error('Parameter "message" is required and must be a non-empty string.');
     }
 
+    const scheme = await this._currentScheme();
     if (this.store && agent.status !== 'running') {
-      agent.resumeError = bindSession(this.ctx, agent, await this._currentScheme());
+      agent.resumeError = bindSession(this.ctx, agent, scheme);
       if (agent.resumeError) throw new Error(agent.resumeError);
     }
-    if (!agent.readOnly && callerSandbox !== undefined) {
-      await checkWriterScope(callerSandbox, await this._currentScheme(), this.defaultCwd, agent.cwd);
+    if (!agent.readOnly) {
+      if (callerSandbox !== undefined) {
+        await checkWriterScope(callerSandbox, scheme, this.defaultCwd, agent.cwd, this.opts.automaticWriters);
+      }
+      const card = resumeCandidate(scheme, agent.route.executor, false);
+      if (agent.sandbox !== effectiveSandbox(scheme, card?.executor, false, callerSandbox)) {
+        throw new Error('Writer sandbox changed. Start a new agent.');
+      }
     }
     if (agent.readOnly && apple_build) throw new Error('apple_build requires a writer.');
     const readDirs = await readDirectories(read_dirs, agent.readOnly);
@@ -1007,7 +1030,7 @@ export class AgentManager {
     }
     signal?.throwIfAborted();
     if (agent.status === 'running') {
-      agent.queue.push({ text, effort, phase, readDirs, appleBuild: apple_build === true });
+      agent.queue.push({ text, effort, phase, readDirs, callerSandbox, appleBuild: apple_build === true });
       this._notifyWaiters();
       return {
         id: agent.id,
@@ -1027,7 +1050,7 @@ export class AgentManager {
     agent.notice = null;
     agent.activity = 'resuming';
     // Messages queued before a failed turn still run first, in the order they were sent.
-    agent.queue.push({ text, effort, phase, readDirs, appleBuild: apple_build === true });
+    agent.queue.push({ text, effort, phase, readDirs, callerSandbox, appleBuild: apple_build === true });
     await this._startTurn(agent, this._nextMessage(agent), true);
 
     return {

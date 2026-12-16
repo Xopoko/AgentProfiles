@@ -242,6 +242,8 @@ export function duplicateCard(scheme, id) {
   const copy = structuredClone(order[index]);
   copy.id = makeUniqueId(copy.id, order.map((executor) => executor.id));
   delete copy.pausedByModel;
+  // Full access is confirmed for one card, a copy asks again.
+  delete copy.bypassPermissions;
   scheme.subagents.levels.push({ id: makeUniqueId('l', []), executors: [copy] });
   const ids = order.map((executor) => executor.id);
   ids.splice(index + 1, 0, copy.id);

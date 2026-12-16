@@ -84,7 +84,8 @@ Both sandbox modes run without approval prompts.
 Explore, Plan, plan mode and definitions without write-capable tools are classified as read-only.
 Once an agent is read-only, follow-ups cannot make it writable, even with full access configured.
 
-Full access requires `CODEX_SUBAGENTS_SANDBOX=full-access` and passes `--dangerously-bypass-approvals-and-sandbox`.
+In AgentProfiles, you can give one CLI card full access for writing tasks with `bypassPermissions: true`. When an agent switches cards, the next card supplies its own permissions. Native Claude agents inherit Claude's permissions.
+Without an AgentProfiles scheme, set `CODEX_SUBAGENTS_SANDBOX=full-access` for all writers. Codex uses `--dangerously-bypass-approvals-and-sandbox`.
 Codex intends that flag solely for externally sandboxed environments.
 
 Claude Code's permission rules and hooks do not govern Codex commands. Network access follows Codex's own configuration.

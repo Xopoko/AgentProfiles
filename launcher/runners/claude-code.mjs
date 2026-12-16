@@ -105,7 +105,7 @@ export async function runClaudeCode(ctx, opts) {
     if (appleBuild) input = `${appleBuild.guide}\n${input}`;
     input = `Use separate simple sandboxed commands in cwd, no pipelines or shell variables. Keep scratch files under .build in cwd.\n${input}`;
   }
-  if (!isReadOnly) input = `Edit files with Edit/Write, not sed or scripts.\n${input}`;
+  if (!isReadOnly && opts.sandbox !== 'full-access') input = `Edit files with Edit/Write, not sed or scripts.\n${input}`;
   const metrics = createClaudeMetrics();
   let denial;
   let hadSuccess = false;

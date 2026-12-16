@@ -356,6 +356,7 @@ export function createMcpServer(opts = {}) {
   const makeManager = () => new AgentManager({
     orchestrator: 'codex',
     ...(opts.managerOpts ?? {}),
+    automaticWriters: opts.workspaceWriters === true,
   });
   const manager = makeManager();
   const teams = new Map();
@@ -511,7 +512,8 @@ export function createMcpServer(opts = {}) {
             sendResult(id, okToolResult(result, compact));
           };
           if (['agent_start', 'agent_read', 'agent_message'].includes(toolName)) {
-            const callerSandbox = opts.workspaceWriters ? turn.sandbox_mode ?? 'unknown' : undefined;
+            // Even after a tool approval the client sandbox remains an upper bound.
+            const callerSandbox = turn.sandbox_mode ?? 'unknown';
             reply(await delegate(manager, toolName, args, { signal: controller.signal, callerSandbox, parentThreadId }));
             return;
           }

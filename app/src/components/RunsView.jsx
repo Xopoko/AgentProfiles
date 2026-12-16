@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity, ArrowLeft, ArrowRight, ArrowUpRight, Ban, Check, CircleAlert, CircleHelp,
-  Eye, ListOrdered, Pause, PencilLine, Unplug, X,
+  Eye, ListOrdered, Pause, PencilLine, ShieldAlert, Unplug, X,
 } from 'lucide-react';
 import { agentLabel, effortLabel, modelLabel, sameModel } from '../domain/catalog.js';
 import { formatClock, formatShortDate, formatShortDateTime, formatTimeHM, shortFolderName } from '../domain/format.js';
@@ -418,7 +418,7 @@ function RunDetails({ runs, run, teams, onPick, onNavigate, onClose, names, cata
   const mode = SELECTION_LABELS[selection?.mode];
   const tags = choiceTags(selection);
   const hasSelection = mode || selection?.reason || tags.length > 0;
-  const ScopeIcon = run.readOnly ? Eye : PencilLine;
+  const ScopeIcon = run.readOnly ? Eye : run.fullAccess ? ShieldAlert : PencilLine;
   const summary = typeof run.summary === 'string' ? run.summary.trim() : '';
   const error = typeof run.error === 'string' ? run.error.trim() : '';
 
@@ -459,7 +459,7 @@ function RunDetails({ runs, run, teams, onPick, onNavigate, onClose, names, cata
           {typeof run.readOnly === 'boolean' && (
             <div className="ap-row ap-run-access">
               <ScopeIcon size={16} />
-              {run.readOnly ? 'Только чтение' : 'Правки разрешены'}
+              {run.readOnly ? 'Только чтение' : run.fullAccess ? 'Полный доступ' : 'Правки разрешены'}
             </div>
           )}
           {quiet && <p className="ap-run-note" data-tone={quiet.tone}>{quiet.label}</p>}

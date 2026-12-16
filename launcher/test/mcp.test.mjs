@@ -413,7 +413,7 @@ if (args[0] === 'features' && args[1] === 'list') {
       return JSON.parse(result.content[0].text);
     };
     const write = 'workspace-write';
-    const task = { task: 'Edit', callerSandbox: write };
+    const task = { task: 'Edit', callerSandbox: 'danger-full-access', bypassPermissions: true };
     await assert.rejects(call('read-only', 'agent_start', task), /read-only/);
     await assert.rejects(call(undefined, 'agent_start', task), /workspace-write/);
     await assert.rejects(call(write, 'agent_start', { ...task, cwd: 'outside' }), /inside/);
@@ -427,9 +427,20 @@ if (args[0] === 'features' && args[1] === 'list') {
     assert.equal(turns.at(-1).sandbox, write);
     await call('read-only', 'agent_read', { task: 'Inspect' });
     assert.equal(turns.at(-1).readOnly, true);
+    const full = 'danger-full-access';
+    await call(full, 'agent_start', task);
+    assert.equal(turns.at(-1).sandbox, write); // tool arguments cannot grant access
+    scheme.subagents.levels[0].executors[0].bypassPermissions = true;
+    const elevated = await call(full, 'agent_start', task);
+    assert.equal(turns.at(-1).sandbox, 'full-access');
+    await assert.rejects(call(write, 'agent_message', { id: elevated.id, message: 'Continue' }), /sandbox changed/);
+    await call(full, 'agent_read', { task: 'Inspect' });
+    assert.equal(turns.at(-1).sandbox, 'read-only');
+    await call(write, 'agent_start', task);
+    assert.equal(turns.at(-1).sandbox, write);
     scheme.subagents.workspaceWriters = false;
     await assert.rejects(call(write, 'agent_message', { id, message: 'Again' }), /disabled/);
-    assert.equal(turns.length, 3);
+    assert.equal(turns.length, 7);
   });
 
   it('batches instructions, fetches long results once and reuses only safe reader sessions', async t => {

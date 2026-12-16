@@ -268,6 +268,9 @@ export function validateScheme(scheme) {
                   problems.push(`Поле models у исполнителя ${eid} должно быть списком непустых строк.`);
                 }
               }
+              if (exec.bypassPermissions !== undefined && typeof exec.bypassPermissions !== 'boolean') {
+                problems.push(`Флаг bypassPermissions у исполнителя ${eid} должен быть true или false.`);
+              }
               if (exec.clean !== undefined && typeof exec.clean !== 'boolean') {
                 problems.push(`Флаг clean у исполнителя ${eid} должен быть true или false.`);
               }

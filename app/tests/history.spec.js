@@ -246,7 +246,7 @@ test('effort shows the last choice in the row and every turn in the details', as
   const turns = [turn(0, 'high'), turn(1, 'max', 'xhigh'), turn(2, 'low', null, 'claude-haiku-5-5'), turn(3, null)];
   const long = Array.from({ length: 12 }, (_, i) => turn(i, i === 11 ? 'medium' : 'high'));
   await openHistory(page, { ...fixture.history, recentRuns: [
-    run(0, { effort: 'high', effortTurns: turns }), run(1, { effortTurns: long }),
+    run(0, { readOnly: false, fullAccess: true, effort: 'high', effortTurns: turns }), run(1, { effortTurns: long }),
     run(2, { effort: 'default' }), run(3, { effort: 'xhigh' }), run(4),
   ] });
   await page.setViewportSize({ width: 900, height: 760 });
@@ -262,6 +262,7 @@ test('effort shows the last choice in the row and every turn in the details', as
   const details = page.getByTestId('run-inspector');
   const items = details.getByTestId('run-effort-turns').getByRole('listitem');
   await page.getByTestId('run-row-r0').click();
+  await expect(details).toContainText('Полный доступ');
   await expect(items).toHaveCount(4);
   await expect(items.nth(0)).toContainText('Первое обращение');
   await expect(items.nth(0)).toContainText(formatShortDateTime(turns[0].at));

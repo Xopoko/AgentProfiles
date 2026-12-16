@@ -21,6 +21,8 @@ import { RUNNERS, fitExecutor, isRoutablePair, retargetExecutor } from '../domai
 import { quotaView } from '../domain/limits.js';
 import { queueOrder } from '../domain/queue.js';
 import { appEnabled } from '../domain/appSwitch.js';
+import { dropMovedAccess } from '../domain/access.js';
+import { FullAccess } from './FullAccess.jsx';
 import { LimitBars } from './LimitBars.jsx';
 import { ModelPicker } from './ModelPicker.jsx';
 import { ModelGlyph } from './nodes/AgentGlyph.jsx';
@@ -157,6 +159,7 @@ export function ExecutorInspector({
       if (nextAgent === 'codex') ex.clean = true;
       delete ex.models;
       fitExecutor(ex, nextSrc, catalog);
+      dropMovedAccess(ex, executor);
     });
   };
 
@@ -166,6 +169,7 @@ export function ExecutorInspector({
     updateExecutor(`Аккаунт: ${nextSrc?.name || nextSourceId}`, (ex) => {
       ex.source = nextSourceId;
       fitExecutor(ex, nextSrc, catalog);
+      dropMovedAccess(ex, executor);
     });
   };
 
@@ -401,6 +405,17 @@ export function ExecutorInspector({
           </div>
           <p className="row-hint" id={`${uid}-tasks-hint`}>{TASK_HINTS[scope] || TASK_HINTS.all}</p>
         </section>
+
+        <FullAccess
+          executor={executor}
+          sandbox={scheme.subagents?.sandbox}
+          codexLead={(scheme.orchestrators || []).some((lead) => lead?.agent === 'codex' && lead.off !== true)}
+          title={`${modelName} · ${executorDisplayTitle(executor, src, catalog)}`}
+          onChange={(on) => updateExecutor(on ? 'Полный доступ карточки включён' : 'Полный доступ карточки снят', (ex) => {
+            if (on) ex.bypassPermissions = true;
+            else delete ex.bypassPermissions;
+          })}
+        />
 
         {extra}
 

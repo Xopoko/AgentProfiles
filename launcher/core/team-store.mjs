@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { readJsonFile, writeFileAtomic } from './paths.mjs';
+import { effectiveSandbox } from './task-access.mjs';
 import { resumeCandidate } from './route.mjs';
 import { withLock } from './scheme.mjs';
 
@@ -49,13 +50,16 @@ export function bindSession(ctx, agent, scheme) {
   agent.schemeSnapshot = scheme;
   if (agent.previousPids?.some(alive)) return 'Previous MCP or CLI is still active. Check progress before reconnecting.';
   if (!agent.threadId) return 'No saved CLI session ID. Check the previous work before starting a new agent.';
-  if (!agent.readOnly && agent.sandbox !== (scheme.subagents?.sandbox || 'workspace-write')) {
-    return 'Writer sandbox changed. Cannot resume this session.';
-  }
   const candidate = resumeCandidate(scheme, agent.route.executor, agent.readOnly);
   if (!candidate || candidate.executor.agent !== agent.route.agent || candidate.source.id !== agent.route.source
     || sessionIdentity(ctx, candidate.executor, candidate.source) !== agent.identity) {
     return 'Original executor, source or model is unavailable or changed. Check AgentProfiles settings.';
+  }
+  // The next call may have a lower ceiling. Never restore a wider session
+  // when its grant is gone, even before the new caller's mode is known.
+  const maximum = effectiveSandbox(scheme, candidate.executor, agent.readOnly);
+  if (!agent.readOnly && (maximum === 'read-only' || (agent.sandbox === 'full-access' && maximum !== agent.sandbox))) {
+    return 'Writer sandbox changed. Start a new agent.';
   }
   Object.assign(agent.route, { ok: true, executorConfig: candidate.executor, sourceConfig: candidate.source,
     level: candidate.level, levelId: candidate.levelId });

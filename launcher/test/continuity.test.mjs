@@ -10,7 +10,7 @@ const SOL = 'gpt-6.2-sol';
 const TERRA = 'gpt-6.1-terra';
 const LONG = 'LONG-ANSWER '.repeat(400);
 
-async function harness(t, chat) {
+async function harness(t, chat, sandbox_mode) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-continuity-'));
   for (const sub of ['app', 'other']) await fs.mkdir(path.join(dir, sub));
   const executor = (id, model) => ({ id, agent: 'codex', source: 'openai', model });
@@ -75,7 +75,7 @@ async function harness(t, chat) {
       input.write(JSON.stringify({
         jsonrpc: '2.0', id: nextId, method: 'tools/call', params: {
           name, arguments: args,
-          ...(chat && { _meta: { 'x-codex-turn-metadata': JSON.stringify({ thread_id: chat }) } }),
+          ...(chat && { _meta: { 'x-codex-turn-metadata': JSON.stringify({ thread_id: chat, sandbox_mode }) } }),
         },
       }) + '\n');
     });
@@ -347,6 +347,23 @@ describe('session continuity over MCP', { timeout: 30_000 }, () => {
     await run('agent_message', { id, message: 'CHECK' });
     assert.equal(turns[2].resumedFrom, turns[0].ranOn);
     assert.equal(turns[2].appleBuild, false);
+  });
+
+  it('restores only the granted writer and invalidates its session on revocation', async t => {
+    const { scheme, run, restart, turns } = await harness(t, CHAT, 'danger-full-access');
+    const card = scheme.subagents.levels[0].executors[0];
+    card.bypassPermissions = true;
+    const { id } = await run('agent_start', { ...owner, task: 'BUILD' });
+    await restart();
+    await run('agent_message', { id, message: 'FIX' });
+    assert.equal(turns[1].resumedFrom, turns[0].ranOn);
+    delete card.bypassPermissions;
+    await assert.rejects(run('agent_message', { id, message: 'CHECK' }), /sandbox changed/);
+    await restart();
+    await assert.rejects(run('agent_start', { id, task: 'CHECK' }), /sandbox changed/);
+    await run('agent_start', { ...owner, task: 'NEW', phase: 'verify' });
+    assert.deepEqual(turns.map(t => t.sandbox), ['full-access', 'full-access', 'workspace-write']);
+    assert.equal(turns.at(-1).resumedFrom, null);
   });
 
   it('refuses a restored writer after its source, executor or sandbox changed', async t => {

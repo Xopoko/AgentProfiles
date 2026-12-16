@@ -12,42 +12,19 @@ import { LaunchFailed, READ_ONLY_INSTRUCTION, commandActivity, nextOrchestration
 const SESSION = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}$/;
 const endpoint = DEFAULT_STRATA_URL + '/v1';
 
-// FreeHand includes a shell. Keep the CLI, all of its tools and resumed sessions
-// inside the same macOS profile. Never inherit provider credentials or login state.
-async function sandbox(ctx, opts, build, state) {
+// Keep the CLI's model configuration, credentials and session directory
+// isolated in every mode. Only an explicitly unrestricted writer runs directly.
+async function launchSpec(ctx, opts, build, state) {
   const found = await resolveAgentBinary(ctx, 'freehand');
   if (!found) throw new LaunchFailed('FreeHand CLI not found.');
   const bin = await realpath(found);
-  const venv = path.dirname(path.dirname(bin));
-  const python = await realpath(path.join(path.dirname(bin), 'python')).catch(() => null);
   const root = await realpath(opts.cwd);
-  if (root === '/' || root === ctx.home) throw new LaunchFailed('Choose a project directory for FreeHand.');
-  let developer = state;
-  if (build) {
-    const tools = await ctx.runCommand('/usr/bin/xcode-select', ['-p'], { signal: opts.signal });
-    if (tools.exitCode !== 0) throw new LaunchFailed('Developer tools unavailable.');
-    developer = await realpath(tools.stdout.trim());
-    if (developer.endsWith('.app/Contents/Developer')) developer = path.dirname(developer);
-  }
-  const params = {
-    HOME: ctx.home, DEVELOPER: developer, TEMP: build?.temp || state,
-    ROOT: root, STATE: state, WRITER: !opts.readOnly && ['workspace-write', 'full-access'].includes(opts.sandbox) ? '1' : '0',
-    CLI: python && venv !== '/' ? venv : bin,
-    PYTHON: python ? path.dirname(path.dirname(python)) : bin,
-    APPLE: build ? '1' : '0', BUILD: build?.derivedData || state, CONFIG: build?.env.XCODE_XCCONFIG_FILE || state,
-  };
-  let profile = await readFile(new URL('./freehand.sb', import.meta.url), 'utf8');
-  for (const [i, dir] of (opts.readDirs ?? []).entries()) {
-    params['READ' + i] = dir;
-    profile += `\n(allow file-read* (subpath (param "READ${i}")))`;
-  }
-  const args = Object.entries(params).flatMap(([k, v]) => ['-D', k + '=' + v]);
-  args.push('-p', profile, bin, '--json', '-p', '-', '--model', opts.model);
+  const args = ['--json', '-p', '-', '--model', opts.model];
   if (opts.effort) args.push('--effort', opts.effort);
   if (opts.threadId) args.push('--resume', opts.threadId);
   else args.push('--provider', 'openai-chat', '--api-base', endpoint);
-  return {
-    bin: '/usr/bin/sandbox-exec', args, cwd: root,
+  const spec = {
+    bin, args, cwd: root,
     env: {
       HOME: state, FREEHAND_HOME: state, TMPDIR: state, LANG: 'en_US.UTF-8',
       PATH: '/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin',
@@ -57,6 +34,31 @@ async function sandbox(ctx, opts, build, state) {
       ...(build && { ...build.env, IBToolNeverDeque: 'YES' }),
     },
   };
+  if (!opts.readOnly && opts.sandbox === 'full-access') return spec;
+  if (root === '/' || root === ctx.home) throw new LaunchFailed('Choose a project directory for FreeHand.');
+  const venv = path.dirname(path.dirname(bin));
+  const python = await realpath(path.join(path.dirname(bin), 'python')).catch(() => null);
+  let developer = state;
+  if (build) {
+    const tools = await ctx.runCommand('/usr/bin/xcode-select', ['-p'], { signal: opts.signal });
+    if (tools.exitCode !== 0) throw new LaunchFailed('Developer tools unavailable.');
+    developer = await realpath(tools.stdout.trim());
+    if (developer.endsWith('.app/Contents/Developer')) developer = path.dirname(developer);
+  }
+  const params = {
+    HOME: ctx.home, DEVELOPER: developer, TEMP: build?.temp || state,
+    ROOT: root, STATE: state, WRITER: !opts.readOnly && opts.sandbox === 'workspace-write' ? '1' : '0',
+    CLI: python && venv !== '/' ? venv : bin,
+    PYTHON: python ? path.dirname(path.dirname(python)) : bin,
+    APPLE: build ? '1' : '0', BUILD: build?.derivedData || state, CONFIG: build?.env.XCODE_XCCONFIG_FILE || state,
+  };
+  let profile = await readFile(new URL('./freehand.sb', import.meta.url), 'utf8');
+  for (const [i, dir] of (opts.readDirs ?? []).entries()) {
+    params['READ' + i] = dir;
+    profile += `\n(allow file-read* (subpath (param "READ${i}")))`;
+  }
+  const flags = Object.entries(params).flatMap(([k, v]) => ['-D', k + '=' + v]);
+  return { ...spec, bin: '/usr/bin/sandbox-exec', args: [...flags, '-p', profile, bin, ...args] };
 }
 
 async function sessionState(ctx, opts) {
@@ -106,7 +108,7 @@ export async function runFreeHand(ctx, opts) {
   let result, invalid;
   let run;
   try {
-    const spec = await sandbox(ctx, opts, build, state);
+    const spec = await launchSpec(ctx, opts, build, state);
     spec.input = (build ? build.guide + '\n' : '') + prompt + '\n';
     run = await runStreamingProcess(ctx, spec, {
       signal: opts.signal, onProgress: opts.onProgress,

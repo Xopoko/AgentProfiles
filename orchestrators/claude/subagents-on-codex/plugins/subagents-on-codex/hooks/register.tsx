@@ -78,6 +78,8 @@ type SchemeExecutor = {
   clean: boolean
   off: boolean
   level: number
+  // Full access for the card's writing CLI agents; Claude Code agents inherit their parent's mode.
+  bypassPermissions?: boolean
   // Env-mode `local` fallback keeps Harness: local / Local labels.
   envLocal?: boolean
 }
@@ -138,6 +140,8 @@ type Routed = RoutingOverrides & {
   agentType: string
   isReadOnly: boolean
   nativeReadOnly?: boolean
+  // Whether the card of the current run gives its writers full access.
+  bypassPermissions?: boolean
   isWorkflow: boolean
   cwd: string
   startedAt: string
@@ -775,8 +779,20 @@ const readPinnedFromEnv = async ($: EngineInterface) => {
 const sandboxOf = (isReadOnly: boolean, writeMode = routingSettings.writeMode) =>
   isReadOnly || writeMode === 'read-only' ? 'read-only' : writeMode === 'full-access' ? 'full access' : 'workspace-write'
 
+// Read from the current scheme, not the agent's snapshot: a flag turned off (or a global
+// read-only mode turned on) must also reach the next turn of an older session.
+const cardBypasses = (executorId?: string, harness?: Harness, snapshot = routingSettings) => {
+  if (!isEnabled || !routingSettings.fromScheme || routingSettings.writeMode === 'read-only') return false
+  const prior = snapshot.executors.find(exec => exec.id === executorId)
+  return !!prior && eligibleExecutors(routingSettings, false, false).some(exec =>
+    exec.id === executorId && exec.bypassPermissions === true && exec.agent !== 'claude-code' &&
+    harnessOf(exec) === harness && prior.agent === exec.agent && prior.source === exec.source &&
+    prior.model === exec.model && JSON.stringify(prior.models) === JSON.stringify(exec.models))
+}
+
 const agentSandbox = (r: Routed) =>
-  r.fallback && !r.settings.fromScheme && !r.isReadOnly ? 'full access' : sandboxOf(r.isReadOnly, r.settings.writeMode)
+  !r.isReadOnly && (r.bypassPermissions || r.fallback && !r.settings.fromScheme)
+    ? 'full access' : sandboxOf(r.isReadOnly, r.settings.writeMode)
 
 const WRITE_TOOLS = ['Bash', 'PowerShell', 'Edit', 'Write', 'MultiEdit', 'NotebookEdit']
 const unquote = (s: string) => s.trim().replace(/^(['"])([\s\S]*)\1$/, '$2')
@@ -1646,6 +1662,7 @@ const restoreFromReport = async ($: EngineInterface, id: string, settings = rout
     isReadOnly: field('Read only') === 'true' || READ_ONLY_TYPES.has(agentType) || settings.writeMode === 'read-only' ||
       !sandbox || sandbox === 'read-only' || !!await definitionReadOnly($, agentType),
     nativeReadOnly: field('Native read only') === 'true' || READ_ONLY_TYPES.has(agentType),
+    bypassPermissions: cardBypasses(executorId, harness),
     isWorkflow: agentType === 'workflow-agent',
     cwd,
     isolation: field('Isolation') === 'worktree' ? 'worktree' : undefined,
@@ -2985,6 +3002,14 @@ async function* runWithExecutors(
   if (r.directEnvCopilot) {
     return yield* runCopilotTurn($, r, undefined, undefined, task, signal, onThread)
   }
+  // Resume the original route, but apply any tighter policy before choosing a writer.
+  if (r.threadId) await refreshSettings($)
+  if (r.settings.fromScheme && routingSettings.fromScheme) {
+    r.isReadOnly ||= routingSettings.writeMode === 'read-only'
+    if (r.settings.writeMode === 'full-access' && routingSettings.writeMode !== 'full-access') {
+      r.settings = { ...r.settings, writeMode: routingSettings.writeMode }
+    }
+  }
   const settings = r.settings
   recordNativeSkips(r)
   const eligible = eligibleExecutors(settings, r.isReadOnly, !!r.nativeReadOnly)
@@ -3010,6 +3035,7 @@ async function* runWithExecutors(
     executorId: r.executorId,
     sourceId: r.sourceId,
     level: r.level,
+    bypassPermissions: r.bypassPermissions,
     threadId: r.threadId,
     profileMissingFor: r.profileMissingFor,
     fallback: r.fallback,
@@ -3133,6 +3159,7 @@ async function* runWithExecutors(
       r.executorId = exec.id
       r.sourceId = src.id
       r.level = exec.level
+      r.bypassPermissions = cardBypasses(exec.id, harness, settings)
       r.account = exec.agent === 'codex' ? (src.name || undefined) : undefined
       r.threadId = sameSession ? original.threadId : undefined
       if (exec.agent === 'codex') {
@@ -3259,7 +3286,7 @@ async function* runCodex(
   text: string, signal: AbortSignal, onThread: () => void,
 ): AsyncGenerator<string, HarnessRun, void> {
   const { writeMode } = r.settings
-  const isBypass = !r.isReadOnly && writeMode === 'full-access'
+  const isBypass = !r.isReadOnly && (r.bypassPermissions || writeMode === 'full-access')
   const sandbox = r.isReadOnly ? 'read-only' : 'workspace-write'
   const profile = r.profile !== STANDARD_PROFILE && !r.profileMissingFor ? r.profile : undefined
   const common = ['--json', '--skip-git-repo-check', ...await codexFeatureArgs($, source, !!profile, exec.clean)]
@@ -4179,6 +4206,7 @@ function parseSchemeFile($: EngineInterface, path: string, text: string | undefi
             clean: item.clean !== false,
             off: item.off === true,
             level: levelIdx + 1,
+            bypassPermissions: item.bypassPermissions === true,
           })
         }
       }
@@ -4856,6 +4884,7 @@ export const register: Register = on => {
           agentType: e.workflow ? 'workflow-agent' : e.subagentType,
           isReadOnly,
           nativeReadOnly,
+          bypassPermissions: cardBypasses(cliExec?.id, initialHarness),
           isWorkflow: e.workflow !== undefined,
           cwd: e.cwd ?? (await $.session.cwd()),
           isolation: agentCallIsolation.get(e.tool_use_id),
@@ -5357,7 +5386,7 @@ export const register: Register = on => {
       const preview = previewOverrides(routingSettings, isReadOnly, READ_ONLY_TYPES.has(input.subagent_type ?? ''), tagged, input.effort)
       label = preview.nativeModel
         ? [nativeName(preview.nativeModel), preview.nativeModel, preview.effort].filter(Boolean).join(' · ')
-        : harnessLabel(sandboxOf(READ_ONLY_TYPES.has(input.subagent_type ?? '')), preview)
+        : harnessLabel(!isReadOnly && cardBypasses(preview.executorId, preview.harness) ? 'full access' : sandboxOf(isReadOnly), preview)
     }
     const { Box, Text } = $.ui.resolve(e)
     return (

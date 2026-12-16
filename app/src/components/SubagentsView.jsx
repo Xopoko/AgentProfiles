@@ -1,7 +1,8 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, ArrowRightLeft, ChevronDown, ChevronRight, GripVertical, Pencil, Plus, RotateCcw, Tags,
+  AlertTriangle, ArrowRightLeft, ChevronDown, ChevronRight, GripVertical, Pencil, Plus, RotateCcw, ShieldAlert, Tags,
 } from 'lucide-react';
+import { cardAccess } from '../domain/access.js';
 import { TASK_SCOPES, agentLabel, effortName, liveModelLabel, modelLabel, sameModel } from '../domain/catalog.js';
 import { executorStatus, startsQwen4 } from '../domain/executorStatus.js';
 import { formatElapsed, formatShortDateTime, formatTimeHM } from '../domain/format.js';
@@ -249,6 +250,11 @@ function QueueRow({
         {role && <span className="sa-pill" data-tone={role.tone} title={role.title}>{role.label}</span>}
         {role?.note && <span className="sa-role-note">{role.note}</span>}
         {role?.title && !role.note && <span className="sa-sr">{role.title}</span>}
+        {card.fullAccess && (
+          <span className="sa-access" title="Любые файлы и команды без запросов, в том числе вне проекта">
+            <ShieldAlert size={13} aria-hidden="true" /> Полный доступ
+          </span>
+        )}
         {running > 0 && (
           <span className="sa-running-count" title="Субагенты этой карточки работают сейчас">
             {running > 1 ? `В работе · ${running}` : 'В работе'}
@@ -434,6 +440,7 @@ export function SubagentsView({
         ? { kind: 'pending' }
         : quotaView(executor, source, status.sources, nowMs),
       profile: profiles.find((profile) => sameModel(profile.model, executor.model)),
+      fullAccess: cardAccess(executor, scheme.subagents?.sandbox).active,
       reading: status.sources?.[executor.source],
       follower: Boolean(previous && sameModel(previous.model, executor.model)),
     };

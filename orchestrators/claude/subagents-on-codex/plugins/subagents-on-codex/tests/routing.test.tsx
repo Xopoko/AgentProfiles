@@ -3443,6 +3443,106 @@ function levelsScheme(f: Fixture, levels: object[]) {
 const opusCard = { id: 'claude-opus', agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-5' }
 const astraCard = { id: 'codex-main', agent: 'codex', source: 'openai-main', model: 'gpt-6.3-astra' }
 
+// Codex, Antigravity and Copilot cards, one a level; `bypass` is each card's raw bypassPermissions.
+function bypassScheme(f: Fixture, bypass: Record<string, unknown>, sandboxMode = 'workspace-write') {
+  const card = (id: string, source: string, model: string) =>
+    ({ id, executors: [{ id, agent: id, source, model, bypassPermissions: bypass[id] }] })
+  const scheme = levelsScheme(f, [card('codex', 'openai-main', 'gpt-6.3-astra'),
+    card('antigravity', 'google', 'gemini-4-neon-high'), card('copilot', 'github', 'auto')])
+  scheme.sources.push({ id: 'google', kind: 'subscription', vendor: 'google', name: 'Google AI' },
+    { id: 'github', kind: 'subscription', vendor: 'github', name: 'Copilot' })
+  Object.assign(scheme.subagents, { sandbox: sandboxMode })
+  f.put(schemePath(f), JSON.stringify(scheme))
+}
+const spendSources = (f: Fixture, ...ids: string[]) => f.put(usagePath(f), JSON.stringify({
+  sources: Object.fromEntries(ids.map(id => [id, { exhaustedUntil: Date.now() + 120_000 }])), models: {},
+}))
+const FULL_ACCESS = ['--dangerously-bypass-approvals-and-sandbox', '--dangerously-skip-permissions', '--allow-all']
+const fullAccess = (f: Fixture) => f.calls.at(-1)!.argv.filter(arg => FULL_ACCESS.includes(arg))
+
+check('bypassPermissions gives full access to writers of that CLI card only, also on a fallback', async ($, f) => {
+  const cards = ['codex', 'antigravity', 'copilot']
+  const spent = ['openai-main', 'google']
+  bypassScheme(f, {})
+  await f.start()
+  let count = 0
+  const run = async (input: Parameters<Fixture['spawn']>[0] = {}) => {
+    const id = `bypass-${++count}`
+    await f.spawn({ tool_use_id: id, ...input }, id)
+    await f.step(0, id)
+    expect(f.calls).toHaveLength(count)
+    return id
+  }
+  for (const [index, card] of cards.entries()) {
+    spendSources(f, ...spent.slice(0, index))
+    bypassScheme(f, { [card]: true })
+    const id = await run()
+    expect(fullAccess(f)).toEqual([FULL_ACCESS[index]!])
+    expect(f.calls.at(-1)!.argv).not.toContain('--sandbox')
+    expect(f.report(id)).toContain('- Sandbox: full access')
+    expect(await rowLabel($, id, 'desktop')).toContain('full access')
+
+    for (const input of [{ subagentType: 'Explore' }, { permissionMode: 'plan' as const }]) {
+      expect(f.report(await run(input))).toContain('- Sandbox: read-only')
+      expect(fullAccess(f)).toEqual([])
+    }
+    bypassScheme(f, { [card]: true }, 'read-only')
+    expect(f.report(await run())).toContain('- Sandbox: read-only')
+    expect(fullAccess(f)).toEqual([])
+
+    // The other cards' flags and a value other than true do not count.
+    bypassScheme(f, { ...Object.fromEntries(cards.map(name => [name, true])), [card]: 'true' })
+    expect(f.report(await run())).toContain('- Sandbox: workspace-write')
+    expect(fullAccess(f)).toEqual([])
+  }
+})
+
+check('a resumed session follows the current bypassPermissions of its card, also after a reload', async (_, f) => {
+  bypassScheme(f, {})
+  await f.start()
+  await f.spawn()
+  await f.step()
+  sandbox(f.calls[0]!.argv, 'workspace-write')
+  const resume = async (id = 'agent-1') => {
+    await f.spawn({ resume: { agentId: id }, prompt: 'more' }, id)
+    await f.step(0, id, `turn-${f.calls.length}`)
+  }
+
+  bypassScheme(f, { codex: true })
+  await resume()
+  expect(f.calls[1]!.argv).toContain('resume')
+  expect(fullAccess(f)).toEqual([FULL_ACCESS[0]!])
+
+  f.put(`${f.root}/.claude/codex-subagents/reports/reloaded.md`, f.report())
+  await resume('reloaded')
+  expect(f.calls[2]!.argv).toContain('resume')
+  expect(fullAccess(f)).toEqual([FULL_ACCESS[0]!])
+
+  // Global read-only turned on later, then the flag turned off: neither leaves full access behind.
+  bypassScheme(f, { codex: true }, 'read-only')
+  await resume('reloaded')
+  sandbox(f.calls[3]!.argv, 'read-only')
+  bypassScheme(f, { antigravity: true })
+  await resume()
+  sandbox(f.calls[4]!.argv, 'workspace-write')
+  expect(f.report()).toContain('- Sandbox: workspace-write')
+
+  // Moving on takes the next card's own flag.
+  spendSources(f, 'openai-main')
+  await resume()
+  expect(f.calls[5]!.argv[0]).toBe('agy')
+  expect(fullAccess(f)).toEqual([FULL_ACCESS[1]!])
+})
+
+check('bypassPermissions on a Claude Code card leaves the permission mode to the parent', async (_, f) => {
+  f.put(schemePath(f), JSON.stringify(levelsScheme(f, [{ id: 'l1', executors: [{ ...opusCard, bypassPermissions: true }] }])))
+  await f.start()
+  await f.spawn({ permissionMode: 'default' })
+  expect((await f.step()).result.answer).toBe('CLAUDE')
+  expect(f.spawns[0]!.permissionMode).toBe('default')
+  expect(f.calls).toEqual([])
+})
+
 check('native Qwen shares the launcher limit and starts the PC only after admission', async ($, f) => {
   f.gatewayUp = true
   const file = f.root + '/.orchestration/local-agents.json'

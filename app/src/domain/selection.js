@@ -2,6 +2,7 @@ import {
   TASK_SCOPES, checkModelCompatibility, checkSourceCompatibility, compatibleModelsFor, defaultEffortFor,
   defaultModelFor, hasEffortSuffix, inferModelVendor, makeUniqueId, modelEfforts, resolveModelAlias, sameModel,
 } from './catalog.js';
+import { dropMovedAccess } from './access.js';
 
 export const RUNNERS = new Set(['claude-code', 'codex', 'antigravity', 'copilot', 'freehand']);
 export const LEADERS = new Set(['claude-code', 'codex']);
@@ -305,6 +306,7 @@ export function retargetExecutor(draftScheme, executorId, modelId, catalog) {
     }
   }
   const switched = agent !== ex.agent || source.id !== ex.source;
+  const before = { agent: ex.agent, source: ex.source, model: ex.model };
   if (agent === 'codex' && ex.agent !== 'codex') ex.clean = true;
   // FreeHand starts from its own low effort, and that choice does not follow the card elsewhere.
   if (agent !== ex.agent && (agent === 'freehand' || ex.agent === 'freehand')) delete ex.effort;
@@ -317,5 +319,6 @@ export function retargetExecutor(draftScheme, executorId, modelId, catalog) {
     if (effort && !hasEffortSuffix(model)) ex.effort = effort;
   }
   fitExecutor(ex, source, catalog);
+  dropMovedAccess(ex, before);
   return { agent, source: source.id, model: ex.model, switched, ok: true };
 }

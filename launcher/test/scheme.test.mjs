@@ -133,7 +133,9 @@ describe('scheme load, validate, save, and usage locking', () => {
       const broken = validScheme(tmp.home);
       broken.subagents.sandbox = 'yolo';
       broken.subagents.levels[0].executors[0].source = 'nonexistent';
+      broken.subagents.levels[0].executors[0].bypassPermissions = 'false';
       const probs = validateScheme(broken);
+      assert.ok(probs.some(p => /bypassPermissions/.test(p)));
       assert.ok(probs.some((p) => /sandbox/i.test(p)));
       assert.ok(probs.some((p) => /неизвестный источник/i.test(p)));
     } finally {

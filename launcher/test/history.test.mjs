@@ -384,6 +384,7 @@ describe('routing metadata for unfinished reports', () => {
     ].join('\r\n'), meta);
     assert.equal(report.status, 'running');
     assert.equal(report.readOnly, true);
+    assert.equal(parseReportHeader('- Sandbox: full access', meta).fullAccess, true);
     assert.equal(report.finishedMs, null);
     assert.deepEqual(report.selection, selection);
     const exact = { ...events[0] };

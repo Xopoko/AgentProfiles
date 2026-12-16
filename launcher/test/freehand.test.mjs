@@ -57,8 +57,12 @@ set -e
 test -z "$OPENAI_API_KEY"
 test "$HOME" = "$FREEHAND_HOME"
 test "$(cat)" != ""
-if cat ../private 2>/dev/null; then exit 10; fi
-if (echo escape > out/escape) 2>/dev/null; then exit 11; fi
+if test "$7" = high; then
+  cat ../private > ../permitted
+else
+  if cat ../private 2>/dev/null; then exit 10; fi
+  if (echo escape > out/escape) 2>/dev/null; then exit 11; fi
+fi
 dir="$HOME/sessions/test-1"
 case "$*" in
   *"--resume test-1"*)
@@ -99,4 +103,7 @@ printf '{"type":"result","session":"%s","model":"${model}","status":"done","summ
   assert.deepEqual(samples.slice(1), [{ fresh: 70, cached: 30, output: 10 }, { fresh: 50, cached: 0, output: 0 }]);
   assert.equal(await fs.readFile(path.join(cwd, 'local'), 'utf8'), 'ok\n');
   await assert.rejects(fs.stat(path.join(root, 'escape')), { code: 'ENOENT' });
+  const full = await runFreeHand(ctx, { ...opts, agentId: '1234abcd', sandbox: 'full-access', effort: 'high' });
+  assert.equal(full.answer, 'writer', full.error);
+  assert.equal(await fs.readFile(path.join(root, 'permitted'), 'utf8'), 'private');
 });
