@@ -530,12 +530,8 @@ export function SubagentsView({
   const cardButton = (id) => `[data-card="${CSS.escape(id)}"] .sa-open`;
 
   function editTags(id) {
-    onSelect({ type: 'executor', id });
-    requestAnimationFrame(() => {
-      const section = rootRef.current?.querySelector('.mn');
-      section?.scrollIntoView({ block: 'start' });
-      section?.querySelector('input, textarea')?.focus({ preventScroll: true });
-    });
+    onSelect({ type: 'executor', id, tab: 'tags' });
+    focusLater('.mn input');
   }
 
   function closePanel() {

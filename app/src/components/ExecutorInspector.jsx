@@ -1,5 +1,8 @@
-import React, { useEffect, useId, useRef, useState } from 'react';
-import { AlertCircle, ChevronDown, Copy, Trash2, X } from 'lucide-react';
+import React, { useId, useLayoutEffect, useRef, useState } from 'react';
+import {
+  AlertCircle, Bot, Brain, ChevronDown, ChevronRight, CircleUserRound, Copy, ListChecks,
+  Settings2, SlidersHorizontal, Tags, Trash2, X,
+} from 'lucide-react';
 import {
   EFFORTS,
   TASK_SCOPES,
@@ -52,10 +55,10 @@ const TASK_HINTS = {
   get 'read-only'() { return t('editor.taskHintReadOnly'); },
 };
 
-// What the top of the panel says when the queue gave the card no role.
+// The inspector can explain what disabling a subagent does to its position.
 function cardState(role, { off, routing, appOff, position }) {
-  if (role) return role;
   if (off) return { tone: 'muted', label: t('editor.stateOff'), title: t('editor.stateOffWhy') };
+  if (role) return role;
   if (appOff) return { tone: 'muted', label: t('editor.stateAppOff'), title: t('editor.stateAppOffWhy') };
   if (!routing) return { tone: 'muted', label: t('editor.stateRoutingOff'), title: t('editor.stateRoutingOffWhy') };
   return { tone: 'muted', label: t('editor.statePosition', { position }) };
@@ -85,6 +88,8 @@ export function ExecutorInspector({
   onDuplicate,
   onDelete,
   extra,
+  tab = 'settings',
+  onTabChange,
   running = 0,
   headingId,
 }) {
@@ -123,8 +128,8 @@ export function ExecutorInspector({
 
   const noteText = note?.noModels ? t('editor.noModels') : note?.result ? retargetNote(note.result, sources, catalog) : '';
 
-  // The panel opens on its heading, so the keyboard lands in the card that was opened.
-  useEffect(() => {
+  // Focus the heading before the queue can send focus straight to the tag input.
+  useLayoutEffect(() => {
     headingRef.current?.focus({ preventScroll: true });
   }, []);
 
@@ -249,71 +254,101 @@ export function ExecutorInspector({
     });
   };
 
+  const tabs = [
+    { id: 'settings', label: t('app.settings'), icon: SlidersHorizontal },
+    { id: 'tags', label: t('editor.modelTags'), icon: Tags },
+  ];
+  const showTags = Boolean(extra) && tab === 'tags';
+
   return (
     <div className="insp-body insp-card">
       <div className="panel-head">
-        <ModelGlyph modelId={executor.model} agentId={executor.agent} size={22} catalog={catalog} />
-        <h2 id={headingId} ref={headingRef} tabIndex={-1} title={executor.id}>{modelName}</h2>
-        <button type="button" className="icon-btn" onClick={onClose} aria-label={t('editor.closeSettings')}>
-          <X size={15} />
-        </button>
-      </div>
-
-      <div className="insp-scroll">
-        <div className="insp-section">
-          <div className="switch-row">
-            <div className="insp-state" id={`${uid}-state`}>
-              <span className="insp-state-row">
-                <span className="insp-pill" data-tone={state.tone}>{state.label}</span>
-                {running > 0 && <span className="insp-running">{running > 1 ? t('editor.runningMany', { count: running }) : t('editor.running')}</span>}
-              </span>
-              {state.title && <p className="insp-state-why">{state.title}</p>}
-            </div>
-            <button
-              type="button"
-              className="switch"
-              role="switch"
-              aria-checked={!isOff}
-              aria-label={t('editor.takesTasks')}
-              aria-describedby={`${uid}-state`}
-              title={isOff ? t('editor.turnOn') : t('editor.turnOff')}
-              onClick={() =>
-                updateExecutor(isOff ? t('editor.turnedOn') : t('editor.turnedOff'), (ex) => {
-                  if (isOff) delete ex.off;
-                  else ex.off = true;
-                })
-              }
-            />
-          </div>
-        </div>
-
-        <section className="insp-section insp-fields" aria-labelledby={`${uid}-run`}>
-          <h3 className="insp-title" id={`${uid}-run`}>{t('editor.runTitle')}</h3>
-          <div className="field">
-            <span>{t('editor.model')}</span>
+        <span className="sa-mark">
+          <ModelGlyph modelId={executor.model} agentId={executor.agent} size={28} catalog={catalog} />
+        </span>
+        <div className="insp-identity">
+          <h2 id={headingId} ref={headingRef} tabIndex={-1} aria-label={modelName}>
             <button
               type="button"
               className="insp-model"
               aria-haspopup="dialog"
               aria-expanded={Boolean(picker)}
               aria-label={t('editor.modelChange', { model: modelName })}
-              title={executor.model}
+              title={t('queue.modelChangeHint', { model: executor.model })}
               onClick={(event) => openPicker(event.currentTarget)}
             >
-              <ModelGlyph modelId={executor.model} agentId={executor.agent} size={18} catalog={catalog} />
               <span className="insp-model-name">{modelName}</span>
               <ChevronDown size={15} aria-hidden="true" />
             </button>
+          </h2>
+          <div className="insp-state" id={`${uid}-state`} title={state.title}>
+            <span className="sa-pill insp-pill" data-tone={state.tone}>{state.label}</span>
+            {running > 0 && <span className="insp-running">{running > 1 ? t('editor.runningMany', { count: running }) : t('editor.running')}</span>}
           </div>
-          {noteText && (
-            <div className="notice insp-note" role="status" data-testid="executor-retarget-note">
-              <AlertCircle size={15} />
-              <span>{noteText}</span>
-            </div>
-          )}
+        </div>
+        <button
+          type="button"
+          className="switch"
+          role="switch"
+          aria-checked={!isOff}
+          aria-label={t('editor.takesTasks')}
+          aria-describedby={`${uid}-state`}
+          title={isOff ? t('editor.turnOn') : t('editor.turnOff')}
+          onClick={() =>
+            updateExecutor(isOff ? t('editor.turnedOn') : t('editor.turnedOff'), (ex) => {
+              if (isOff) delete ex.off;
+              else ex.off = true;
+            })
+          }
+        />
+        <button type="button" className="icon-btn" onClick={onClose} aria-label={t('editor.closeSettings')}>
+          <X size={17} />
+        </button>
+      </div>
 
+      {extra && (
+        <div className="insp-tabs" role="tablist" aria-label={t('queue.settings')}>
+          {tabs.map(({ id, label, icon: Icon }, index) => (
+            <button
+              type="button"
+              key={id}
+              id={`${uid}-tab-${id}`}
+              role="tab"
+              aria-selected={tab === id}
+              aria-controls={`${uid}-${id}`}
+              tabIndex={tab === id ? 0 : -1}
+              onClick={() => onTabChange(id)}
+              onKeyDown={(event) => {
+                const next = radioKey(event, index, tabs.length);
+                if (next < 0) return;
+                event.currentTarget.parentElement.children[next].focus();
+                onTabChange(tabs[next].id);
+              }}
+            >
+              <Icon size={16} aria-hidden="true" />
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+      {noteText && (
+        <div className="notice insp-note" role="status" data-testid="executor-retarget-note">
+          <AlertCircle size={15} />
+          <span>{noteText}</span>
+        </div>
+      )}
+
+      <div
+        className="insp-scroll"
+        hidden={showTags}
+        id={`${uid}-settings`}
+        role={extra ? 'tabpanel' : undefined}
+        aria-labelledby={extra ? `${uid}-tab-settings` : undefined}
+      >
+        {state.title && <p className="insp-state-why" data-tone={state.tone}>{state.title}</p>}
+        <section className="insp-section insp-fields" aria-label={t('editor.runTitle')}>
           <label className="field">
-            <span>{t('editor.agent')}</span>
+            <span><Bot size={16} aria-hidden="true" />{t('editor.agent')}</span>
             <select value={executor.agent || ''} onChange={(e) => handleAgentChange(e.target.value)}>
               {!agentList.some((a) => a.id === executor.agent) && (
                 <option value={executor.agent || ''} disabled>
@@ -340,39 +375,26 @@ export function ExecutorInspector({
             </div>
           )}
 
-          <div className="insp-account">
-            <label className="field">
-              <span>{t('editor.account')}</span>
-              <select value={executor.source || ''} onChange={(e) => handleSourceChange(e.target.value)}>
-                {!src && (
-                  <option value={executor.source || ''} disabled>
-                    {executor.source ? t('editor.accountNotFound', { id: executor.source }) : t('editor.accountNotSelected')}
-                  </option>
-                )}
-                {sourceList.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.off ? t('editor.nameOff', { name: s.name }) : s.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <div className="insp-limits">
-              <LimitBars quota={quota} size="regular" />
-            </div>
-            <button
-              type="button"
-              className="link-btn insp-link"
-              disabled={!src}
-              onClick={() => onSelect?.({ type: 'source', id: executor.source })}
-            >
-              {t('editor.accountSettings')}
-            </button>
-          </div>
-
+          <label className="field">
+            <span><CircleUserRound size={16} aria-hidden="true" />{t('editor.account')}</span>
+            <select value={executor.source || ''} onChange={(e) => handleSourceChange(e.target.value)}>
+              {!src && (
+                <option value={executor.source || ''} disabled>
+                  {executor.source ? t('editor.accountNotFound', { id: executor.source }) : t('editor.accountNotSelected')}
+                </option>
+              )}
+              {sourceList.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {s.off ? t('editor.nameOff', { name: s.name }) : s.name}
+                </option>
+              ))}
+            </select>
+          </label>
           {showEffort && (
-            <label className="field">
-              <span>{t('editor.effort')}</span>
+            <label className="field" title={t('editor.effort')}>
+              <span><Brain size={16} aria-hidden="true" />{t('history.colEffort')}</span>
               <select
+                aria-label={t('editor.effort')}
                 value={executor.effort || ''}
                 onChange={(e) => {
                   const val = e.target.value;
@@ -393,8 +415,30 @@ export function ExecutorInspector({
           )}
         </section>
 
+        <section className="insp-account" aria-label={t('queue.accountLimit')}>
+          {quota.rows?.length > 0 && (
+            <div className="insp-limit-labels">
+              <span>{t('queue.columnLimit')}</span>
+              <span>{t('queue.columnReset')}</span>
+            </div>
+          )}
+          <LimitBars quota={quota} size="regular" />
+          <button
+            type="button"
+            className="link-btn insp-link"
+            disabled={!src}
+            onClick={() => onSelect?.({ type: 'source', id: executor.source })}
+          >
+            {t('editor.accountSettings')}
+            <ChevronRight size={14} aria-hidden="true" />
+          </button>
+        </section>
+
         <section className="insp-section" aria-labelledby={`${uid}-tasks`}>
-          <h3 className="insp-title" id={`${uid}-tasks`}>{t('editor.tasks')}</h3>
+          <h3 className="insp-title" id={`${uid}-tasks`}>
+            <ListChecks size={17} aria-hidden="true" />
+            {t('editor.tasks')}
+          </h3>
           <div
             className="seg-inline"
             role="radiogroup"
@@ -429,16 +473,19 @@ export function ExecutorInspector({
           })}
         />
 
-        {extra}
-
         <section className="insp-more">
           <button
             type="button"
             className="insp-more-toggle"
             aria-expanded={moreOpen}
             aria-controls={`${uid}-more`}
-            onClick={() => setMoreOpen((open) => !open)}
+            onClick={(event) => {
+              const section = event.currentTarget.closest('section');
+              setMoreOpen(!moreOpen);
+              if (!moreOpen) requestAnimationFrame(() => section?.scrollIntoView({ block: 'nearest' }));
+            }}
           >
+            <Settings2 size={17} aria-hidden="true" />
             {t('editor.more')}
             <ChevronDown size={16} aria-hidden="true" />
           </button>
@@ -524,13 +571,19 @@ export function ExecutorInspector({
         </section>
       </div>
 
+      {extra && (
+        <div className="insp-scroll" hidden={!showTags} role="tabpanel" id={`${uid}-tags`} aria-labelledby={`${uid}-tab-tags`}>
+          {extra}
+        </div>
+      )}
+
       <div className="insp-foot">
         <button type="button" className="btn btn-sm" onClick={onDuplicate}>
-          <Copy size={13} />
+          <Copy size={15} />
           {t('editor.duplicate')}
         </button>
         <button type="button" className="btn btn-sm btn-danger-ghost" onClick={onDelete}>
-          <Trash2 size={13} />
+          <Trash2 size={15} />
           {t('editor.delete')}
         </button>
       </div>

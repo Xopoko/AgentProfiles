@@ -627,10 +627,14 @@
 
 .sa-empty { color: var(--text-3); font-size: 13.5px; }
 
-.ms { margin: 0 16px 16px; padding: 12px 0; border-top: 1px solid var(--line); font-size: 12px; font-variant-numeric: tabular-nums; }
-.ms summary { cursor: pointer; color: var(--text); font-weight: 600; }
+.ms { padding-block: 12px; border-top: 1px solid var(--line); font-size: 13px; font-variant-numeric: tabular-nums; }
+.ms summary { display: flex; align-items: center; gap: 8px; min-height: 32px; cursor: pointer; font-size: 15px; font-weight: 600; }
+.ms summary:hover { color: var(--accent); }
+.ms summary svg { color: var(--text-3); }
+.ms summary svg:last-child { margin-inline-start: auto; }
+.ms[open] summary svg:last-child { transform: rotate(180deg); }
 .ms-group { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 3px; margin-top: 12px; }
-.ms small, .ms p { width: 100%; color: var(--text-2); font-size: 11px; line-height: 1.45; }
+.ms small, .ms p { width: 100%; color: var(--text-2); font-size: 12.5px; line-height: 1.45; }
 .ms p { margin: 6px 0 0; }
 .ms table { width: 100%; border-collapse: collapse; margin-top: 12px; text-align: end; }
 .ms caption, .ms th:first-child, .ms td:first-child { text-align: start; }

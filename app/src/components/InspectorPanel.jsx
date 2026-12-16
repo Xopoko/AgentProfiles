@@ -95,6 +95,8 @@ export function InspectorPanel({
           onDuplicate={() => onDuplicateExecutor(entity.executor.id)}
           onDelete={() => onDeleteExecutor(entity.executor.id)}
           extra={renderExecutorExtra?.(entity.executor)}
+          tab={selected.tab}
+          onTabChange={(tab) => onSelect({ ...selected, tab })}
         />
       )}
       {entity?.type === 'orchestrator' && (

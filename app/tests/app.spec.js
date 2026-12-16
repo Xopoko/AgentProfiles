@@ -12,6 +12,7 @@ import {
   card,
   savedCard,
   openCard,
+  openModelTags,
   dragGrip,
 } from './support.js';
 
@@ -170,7 +171,7 @@ test('picking a model another agent runs moves the card to that agent and accoun
 test('a tag typed in the card panel turns on choosing by tags and is shared by every card of the model', async ({ page }) => {
   await installFakeApi(page);
   await open(page);
-  await openCard(page, 'codex-second');
+  await openModelTags(page, 'codex-second');
   const input = page.getByTestId('model-tag-input');
   await input.fill('отладка');
   await input.press('Enter');
@@ -323,7 +324,7 @@ test('serializes overlapping saves using the version returned by the first write
 test('closing the window commits a focused note before it exits', async ({ page }) => {
   await installFakeApi(page);
   await open(page);
-  await openCard(page, 'codex-second');
+  await openModelTags(page, 'codex-second');
   await page.getByTestId('model-strong').fill('Работа со схемами');
   const prevented = await page.evaluate(() => {
     window.close = () => { window.savedAtClose = window.__savedCalls.at(-1)?.scheme; };

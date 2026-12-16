@@ -90,6 +90,12 @@ export async function openCard(page, id) {
   return page.getByTestId('inspector');
 }
 
+export async function openModelTags(page, id) {
+  const inspector = await openCard(page, id);
+  await inspector.getByRole('tab', { name: 'Теги модели' }).click();
+  return inspector;
+}
+
 export async function dragGrip(page, id, targetId, place) {
   const grip = await card(page, id).locator('.sa-grip').boundingBox();
   const target = await card(page, targetId).boundingBox();

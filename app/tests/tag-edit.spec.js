@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { fixture, installFakeApi, open, lastSaved, card, openCard } from './support.js';
+import { fixture, installFakeApi, open, lastSaved, card, openCard, openModelTags } from './support.js';
 
 const MODEL = 'gemini-4-neon-high';
 const savedTags = async (page) => (await lastSaved(page))?.rules.selection?.models.find((row) => row.model === MODEL)?.tags;
@@ -9,10 +9,43 @@ const withTags = (tags) => {
   return data;
 };
 
+test('the inspector switches tabs by keyboard and keeps edits when leaving the model profile', async ({ page }) => {
+  await page.setViewportSize({ width: 733, height: 510 });
+  await installFakeApi(page, withTags(['обзор']));
+  await open(page);
+  const panel = await openCard(page, 'agy');
+  const settings = panel.getByRole('tab', { name: 'Настройки' });
+  const tags = panel.getByRole('tab', { name: 'Теги модели' });
+  await settings.press('ArrowRight');
+  await expect(tags).toBeFocused();
+  await expect(panel.getByRole('tabpanel', { name: 'Теги модели' })).toBeVisible();
+  await expect(panel.getByRole('combobox', { name: 'Агент' })).toBeHidden();
+  expect(await lastSaved(page)).toBeNull();
+
+  const input = panel.getByTestId('model-tag-input');
+  await input.fill('архитектура');
+  await settings.click();
+  await expect.poll(() => savedTags(page)).toEqual(['обзор', 'архитектура']);
+  await expect(panel.getByRole('combobox', { name: 'Агент' })).toHaveValue('antigravity');
+  await card(page, 'agy').locator('.sa-tags').click();
+  await expect(input).toBeFocused();
+  await expect(panel.locator('.mn-heading')).toContainText('2 / 32');
+  const note = panel.getByTestId('model-strong');
+  await note.fill('Короткое ревью');
+  await settings.click();
+  await expect.poll(async () => (await lastSaved(page))?.rules.selection.models.find((m) => m.model === MODEL)?.strong)
+    .toBe('Короткое ревью');
+  await settings.press('End');
+  await expect(note).toHaveValue('Короткое ревью');
+  await tags.press('Home');
+  await expect(settings).toBeFocused();
+  await expect(panel.getByRole('button', { name: 'Дублировать' })).toBeInViewport();
+});
+
 test('a typed tag survives a click on another card and a closing window', async ({ page }) => {
   await installFakeApi(page);
   await open(page);
-  await openCard(page, 'agy');
+  await openModelTags(page, 'agy');
   const input = page.getByTestId('model-tag-input');
   await input.fill('схемы');
   // The first tag moves the queue; the click still has to reach its card.
@@ -20,7 +53,7 @@ test('a typed tag survives a click on another card and a closing window', async 
   await expect(card(page, 'qwen').locator('.sa-open')).toHaveAttribute('aria-pressed', 'true');
   await expect.poll(() => savedTags(page)).toEqual(['схемы']);
 
-  await openCard(page, 'agy');
+  await openModelTags(page, 'agy');
   await input.fill('карты');
   await page.evaluate(() => window.dispatchEvent(new Event('orch:commit-fields')));
   await expect.poll(() => savedTags(page)).toEqual(['схемы', 'карты']);
@@ -29,7 +62,7 @@ test('a typed tag survives a click on another card and a closing window', async 
 test('a list is added at once, Escape drops the draft first and closes the panel second', async ({ page }) => {
   await installFakeApi(page);
   await open(page);
-  const inspector = await openCard(page, 'agy');
+  const inspector = await openModelTags(page, 'agy');
   const input = page.getByTestId('model-tag-input');
   await input.fill('#схемы, карты,, Схемы');
   await input.press('Enter');
@@ -55,7 +88,7 @@ test('a list is added at once, Escape drops the draft first and closes the panel
 test('a suggestion and a removal keep the draft', async ({ page }) => {
   await installFakeApi(page, withTags(['схемы']));
   await open(page);
-  const inspector = await openCard(page, 'agy');
+  const inspector = await openModelTags(page, 'agy');
   const input = page.getByTestId('model-tag-input');
   await input.fill('карты');
   const suggestion = inspector.locator('.mn-suggestions button').first();
@@ -74,7 +107,7 @@ test('tags over a limit stay in the field', async ({ page }) => {
   const stored = Array.from({ length: 31 }, (_, index) => `тег ${index + 1}`);
   await installFakeApi(page, withTags(stored));
   await open(page);
-  const inspector = await openCard(page, 'agy');
+  const inspector = await openModelTags(page, 'agy');
   const input = page.getByTestId('model-tag-input');
   await input.fill('я'.repeat(65));
   await input.press('Enter');

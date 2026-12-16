@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { fixture, installFakeApi, open, lastSaved, card, openCard } from './support.js';
+import { fixture, installFakeApi, open, lastSaved, card, openModelTags } from './support.js';
 
 const SOL = 'gpt-6.2-sol';
 const savedSelection = async (page) => (await lastSaved(page))?.rules.selection;
@@ -33,7 +33,7 @@ test('smart mode keeps the tag profiles and the fallback, explains itself and su
   await expect(hint.locator('dt')).toHaveText(['Теги', 'Измерения', 'История', 'Переиспользование', 'Проверка', 'Экономия']);
   await expect(hint.locator('dd').nth(1)).toBeVisible();
 
-  await openCard(page, 'agy');
+  await openModelTags(page, 'agy');
   const panel = page.getByTestId('model-stats');
   await panel.locator('summary').click();
   await expect(panel).toContainText('Чтение · 3');

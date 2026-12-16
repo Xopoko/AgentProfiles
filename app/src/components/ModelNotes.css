@@ -1,13 +1,16 @@
-.mn {
-  padding-top: 18px;
-  border-top: 1px solid var(--line);
+.mn-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--text-3);
+  font-size: 12.5px;
 }
 
-.mn h3 { font-size: 15px; font-weight: 600; letter-spacing: -.2px; }
+.mn h3 { color: var(--text); font-size: 15px; font-weight: 600; letter-spacing: -.2px; }
 
 .mn-help {
   margin-top: 4px;
-  color: var(--text-3);
+  color: var(--text-2);
   font-size: 13px;
   line-height: 1.45;
   text-wrap: pretty;
@@ -22,14 +25,14 @@
   gap: 6px;
   min-height: 46px;
   margin-top: 10px;
-  padding: 7px;
+  padding: 9px;
   border: 1px solid var(--line-strong);
-  border-radius: 9px;
-  background: var(--bg);
+  border-radius: 11px;
+  background: var(--ap-card);
   transition: border-color 150ms var(--ease);
 }
 
-.mn-tags:focus-within { border-color: var(--accent); }
+.mn-tags:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
 
 .mn-tags .ap-tag {
   gap: 2px;
@@ -56,15 +59,16 @@
 .mn-suggestions {
   display: flex;
   flex-wrap: wrap;
-  gap: 2px 12px;
-  margin-top: 6px;
+  gap: 6px;
+  margin-top: 9px;
 }
 
 .mn-suggestions button {
   min-height: 26px;
   max-width: 100%;
-  padding: 0 2px;
-  border: 0;
+  padding: 1px 7px;
+  border: 1px dashed var(--line-strong);
+  border-radius: 7px;
   background: transparent;
   color: var(--text-2);
   font-size: 13px;
@@ -74,16 +78,17 @@
   transition: color 150ms var(--ease);
 }
 
-.mn-suggestions button:hover { color: var(--accent); }
+.mn-suggestions button:hover { color: var(--accent); border-color: var(--accent); }
 
-.mn-note { display: block; margin-top: 16px; }
+.mn-note { display: block; margin-top: var(--gap); }
+.mn-note-strong { border-top: 1px solid var(--line); padding-top: var(--gap); }
 
 .mn-note > span {
   display: flex;
   align-items: center;
   gap: 6px;
   margin-bottom: 6px;
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 570;
 }
 
@@ -97,7 +102,7 @@
   padding: 9px 11px;
   border: 1px solid var(--line-strong);
   border-radius: 9px;
-  background: var(--bg);
+  background: var(--ap-card);
   color: var(--text);
   font: inherit;
   font-size: 14px;
@@ -105,4 +110,4 @@
   resize: vertical;
 }
 
-.mn-note textarea:focus { border-color: var(--accent); outline: 0; }
+.mn-note textarea:focus { border-color: var(--accent); outline: 0; box-shadow: 0 0 0 2px var(--accent-soft); }

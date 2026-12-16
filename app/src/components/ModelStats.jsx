@@ -1,3 +1,4 @@
+import { ChartNoAxesColumn, ChevronDown } from 'lucide-react';
 import { t } from '../i18n/index.js';
 
 function Outcomes({ label, stats }) {
@@ -20,8 +21,14 @@ export function ModelStats({ data }) {
   const { read, write, benchmarks, calibration } = data;
   const { terminal, sweep, rewrite } = benchmarks ?? {};
   return (
-    <details className="ms" data-testid="model-stats">
-      <summary>{t('history.statsTitle')}</summary>
+    <details className="ms" data-testid="model-stats" onToggle={({ currentTarget }) => {
+      if (currentTarget.open) currentTarget.scrollIntoView({ block: 'nearest' });
+    }}>
+      <summary>
+        <ChartNoAxesColumn size={17} aria-hidden="true" />
+        {t('history.statsTitle')}
+        <ChevronDown size={16} aria-hidden="true" />
+      </summary>
       <Outcomes label={t('history.statsRead')} stats={read} />
       <Outcomes label={t('history.statsWrite')} stats={write} />
       <p>{read.n + write.n ? t('history.statsScope') : t('history.statsNoRuns')}</p>

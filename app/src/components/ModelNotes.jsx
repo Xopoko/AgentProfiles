@@ -192,7 +192,10 @@ export function ModelNotes({ scheme, catalog, model, onMutate }) {
 
   return (
     <section className="mn" aria-labelledby="mn-title">
-      <h3 id="mn-title">{t('editor.modelTags')}</h3>
+      <div className="mn-heading">
+        <h3 id="mn-title">{t('queue.factorTags')}</h3>
+        <span dir="ltr">{tags.length} / {MAX_TAGS}</span>
+      </div>
       <p className={`mn-help${left.length ? ' is-warn' : ''}`} id="mn-help" aria-live="polite">{hint}</p>
       <form className="mn-tags" data-testid="model-tags" onSubmit={(event) => {
         event.preventDefault();
