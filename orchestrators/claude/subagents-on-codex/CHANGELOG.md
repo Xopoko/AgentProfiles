@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Share per-model concurrency limits with AgentProfiles across Codex and Claude Code. Show the authorized limits in the main agent’s instructions and return the configured limit when all slots are busy.
+
 - Allow full access for writers on individual CLI cards. Check the card’s permission again on resume and fallback.
 
 - Accept `rules.selection.mode: "smart"`: models are chosen as in `lead`, with short Primary Agent guidance on responsibility, delegation and risk.

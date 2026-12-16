@@ -2898,6 +2898,7 @@ check('rules section in prompt.compose includes syntax, guide and only models of
       { id: 'anthropic', kind: 'subscription', vendor: 'anthropic', name: 'Claude' },
     ],
     subagents: {
+      modelLimits: { 'claude-sonnet-5-5': 16, 'gemini-4-neon': 9 },
       levels: [
         { id: 'l1', executors: [{ id: 'codex-main', agent: 'codex', source: 'openai-main', model: 'gpt-6.2-sol', models: ['gpt-6.2-sol', 'gpt-6.1-terra'] }] },
         { id: 'l2', executors: [{ id: 'agy', agent: 'antigravity', source: 'google', model: 'gemini-4-neon-high' }] },
@@ -2917,6 +2918,9 @@ check('rules section in prompt.compose includes syntax, guide and only models of
   }))
   await f.start()
   const section = (await $.prompt.compose(composeFor(['Agent']))).sections.find(s => s.id === 'subagents-on-codex:native-agents')?.text ?? ''
+  expect(section).toContain('User-authorized concurrency')
+  expect(section).toContain('claude-sonnet-5-5=16')
+  expect(section).not.toContain('gemini-4-neon=9')
   expect(section).toContain('[model: <id>]')
   expect(section).toContain('[model: sonnet]')
   expect(section).toContain('Give subagents self-contained tasks and verify diffs.')
@@ -3566,6 +3570,171 @@ check('native Qwen shares the launcher limit and starts the PC only after admiss
   expect(f.engineSteps.map(s => s.model)).toEqual(['local'])
   expect(f.supportCalls).toEqual([['/usr/bin/python3', '-I', '/Applications/AgentProfiles.app/Contents/Resources/launcher/core/start-qwen4.py']])
   expect(JSON.parse(f.files.get(file)!)).toEqual({})
+})
+
+const modelSlotsPath = (f: Fixture) => f.root + '/.orchestration/model-agents.json'
+const modelSlots = (f: Fixture) => Object.keys(JSON.parse(f.files.get(modelSlotsPath(f)) ?? '{}'))
+const googleSource = { id: 'google', kind: 'subscription', vendor: 'google', name: 'Google AI' }
+const githubSource = { id: 'github', kind: 'subscription', vendor: 'github', name: 'Copilot' }
+const geminiCard = { id: 'agy', agent: 'antigravity', source: 'google', model: 'gemini-4-neon-high' }
+const copilotCard = { id: 'copilot', agent: 'copilot', source: 'github', model: 'vendor/Cloud:1' }
+
+function limitScheme(f: Fixture, cards: object[], modelLimits?: unknown, subagents: object = {}) {
+  const scheme = levelsScheme(f, cards.map((card, index) => ({ id: `l${index}`, executors: [card] })))
+  scheme.sources.push(googleSource, githubSource)
+  Object.assign(scheme.subagents, { modelLimits }, subagents)
+  f.put(schemePath(f), JSON.stringify(scheme))
+}
+
+for (const [card, key] of [
+  [astraCard, 'gpt-6.3-astra'], [geminiCard, 'gemini-4-neon'], [copilotCard, 'vendor/cloud:1'],
+  [{ ...opusCard, model: 'Claude-Opus-5-5[1m]' }, 'claude-opus-5-5'],
+] as const) {
+  check(`the model limit of ${key} is shared with other processes and never spends the next card`, async (_, f) => {
+    const next = key === astraCard.model ? geminiCard : astraCard
+    limitScheme(f, [card, next], { [key]: 1 })
+    const busy = { [encodeURIComponent(key) + ':launcher']: Date.now() + 120_000 }
+    f.put(modelSlotsPath(f), JSON.stringify(busy))
+    await f.start()
+    await f.spawn()
+    const blocked = await f.step()
+    const answer = blocked.result.answer || String(f.input(blocked.chunks).message)
+    expect(answer).toContain(`субагентов ${key} в настройках AgentProfiles (1)`)
+    expect(answer).not.toContain('subagent failed')
+    expect(f.report()).toContain('- Status: failed')
+    expect(f.calls).toEqual([])
+    expect(f.engineSteps).toEqual([])
+    expect(JSON.parse(f.files.get(modelSlotsPath(f))!)).toEqual(busy)
+
+    // An expired entry and another model with this prefix in its name do not count.
+    const other = { [encodeURIComponent(key + '-mini') + ':launcher']: Date.now() + 120_000 }
+    f.put(modelSlotsPath(f), JSON.stringify({ [encodeURIComponent(key) + ':dead']: Date.now() - 1, ...other }))
+    await f.spawn({}, 'free')
+    await f.step(0, 'free')
+    expect(f.calls.length + f.engineSteps.length).toBe(1)
+    expect(JSON.parse(f.files.get(modelSlotsPath(f))!)).toEqual(other)
+  })
+}
+
+check('a full model stops a fallback card too instead of moving on', async (_, f) => {
+  limitScheme(f, [astraCard, copilotCard, geminiCard], { 'vendor/cloud:1': 1 })
+  f.put(modelSlotsPath(f), JSON.stringify({ [encodeURIComponent('vendor/cloud:1') + ':launcher']: Date.now() + 120_000 }))
+  spendSources(f, 'openai-main')
+  await f.start()
+  await f.spawn()
+  expect(String(f.input((await f.step()).chunks).message)).toContain('vendor/cloud:1 в настройках AgentProfiles (1)')
+  expect(f.calls).toEqual([])
+})
+
+check('a CLI turn holds one renewed slot and an idle agent none', async (_, f) => {
+  limitScheme(f, [copilotCard], { 'vendor/cloud:1': 1 })
+  await f.start()
+  await f.spawn()
+  let held: string[] = []
+  f.beforeCopilotExit = async () => {
+    held = modelSlots(f)
+    const [token] = held
+    f.put(modelSlotsPath(f), JSON.stringify({ [token!]: Date.now() + 1000 }))
+    await f.clock.advance(25_000)
+    expect(JSON.parse(f.files.get(modelSlotsPath(f))!)[token!]).toBeGreaterThan(Date.now() + 60_000)
+  }
+  await f.step()
+  expect(held).toHaveLength(1)
+  expect(held[0]).toMatch(/^vendor%2Fcloud%3A1:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/)
+  expect(modelSlots(f)).toEqual([])
+  // The finished agent is still known, yet a second one takes the only slot.
+  f.beforeCopilotExit = undefined
+  await f.spawn({}, 'second')
+  await f.step(0, 'second')
+  await f.spawn({ resume: { agentId: 'agent-1' }, prompt: 'more' })
+  await f.step(0, 'agent-1', 'turn-2')
+  expect(f.calls).toHaveLength(3)
+  expect(modelSlots(f)).toEqual([])
+})
+
+check('a native turn keeps its model slot between tool calls until it ends', async ($, f) => {
+  limitScheme(f, [opusCard], { [opusCard.model]: 1 })
+  await f.start()
+  await f.spawn()
+  f.toolModels.add(opusCard.model)
+  await f.step()
+  const held = modelSlots(f)
+  expect(held).toHaveLength(1)
+  await f.step(1)
+  expect(modelSlots(f)).toEqual(held)
+  await f.spawn({}, 'second')
+  expect((await f.step(0, 'second')).result.answer).toContain('AgentProfiles (1)')
+  expect(f.engineSteps).toHaveLength(2)
+  await $.turn.complete({ agentId: 'agent-1', turnId: 'turn-1', reason: 'aborted', answer: '', durationMs: 1, isAborted: true })
+  expect(modelSlots(f)).toEqual([])
+  f.toolModels.clear()
+  expect((await f.step(0, 'second', 'turn-2')).result.answer).toBe('CLAUDE')
+  expect(f.report('second')).toContain('- Status: completed')
+  expect(modelSlots(f)).toEqual([])
+})
+
+check('a fallback gives up the first model slot before taking the next one', async (_, f) => {
+  limitScheme(f, [opusCard, astraCard, copilotCard])
+  await f.start()
+  await f.spawn()
+  const held: string[][] = []
+  f.onEngineStep = () => { held.push(modelSlots(f)) }
+  f.refusedModels.add(opusCard.model)
+  f.spentModels.add(opusCard.model)
+  f.codexFailure = () => { held.push(modelSlots(f)); return usageFailure }
+  f.beforeCopilotExit = async () => { held.push(modelSlots(f)) }
+  await f.step()
+  expect(held.map(ids => ids.map(id => id.slice(0, id.indexOf(':'))))).toEqual([
+    [opusCard.model], [astraCard.model], ['vendor%2Fcloud%3A1'],
+  ])
+  expect(modelSlots(f)).toEqual([])
+})
+
+check('a missing or invalid model limit means 32', async (_, f) => {
+  const fill = (count: number) => f.put(modelSlotsPath(f), JSON.stringify(Object.fromEntries(
+    Array.from({ length: count }, (_, index) => [`${astraCard.model}:${index}`, Date.now() + 120_000]))))
+  let count = 0
+  for (const modelLimits of [undefined, [], ...[0, 65, 1.5, '1'].map(limit => ({ [astraCard.model]: limit }))]) {
+    limitScheme(f, [astraCard], modelLimits)
+    if (!count) await f.start()
+    const id = `default-${count++}`
+    fill(31)
+    await f.spawn({}, id)
+    await f.step(0, id)
+    expect(f.calls).toHaveLength(count)
+    fill(32)
+    await f.spawn({}, `${id}-full`)
+    expect(String(f.input((await f.step(0, `${id}-full`)).chunks).message)).toContain('AgentProfiles (32)')
+    expect(f.calls).toHaveLength(count)
+  }
+  limitScheme(f, [astraCard], { [astraCard.model]: 64 })
+  await f.spawn({}, 'raised')
+  await f.step(0, 'raised')
+  expect(f.calls).toHaveLength(count + 1)
+})
+
+check('the primary agent, disabled subagents, local models and env mode take no model slot', async (_, f) => {
+  const full = JSON.stringify(Object.fromEntries([opusCard.model, astraCard.model, 'local']
+    .map(key => [`${key}:launcher`, Date.now() + 120_000])))
+  const modelLimits = { [opusCard.model]: 1, [astraCard.model]: 1, local: 1 }
+  f.gatewayUp = true
+  f.put(modelSlotsPath(f), full)
+  limitScheme(f, [{ id: 'local', agent: 'claude-code', source: 'strata', model: 'local' }], modelLimits)
+  await f.start({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:8796' })
+  expect((await f.modelStep(opusCard.model)).result.answer).toBe('CLAUDE')
+  await f.spawn({}, 'on-local')
+  expect((await f.step(0, 'on-local')).result.answer).toBe('CLAUDE')
+
+  limitScheme(f, [opusCard], modelLimits, { enabled: false })
+  await f.spawn({}, 'disabled')
+  expect((await f.modelStep(opusCard.model, 'disabled')).result.answer).toBe('CLAUDE')
+
+  f.files.delete(schemePath(f))
+  await f.start()
+  await f.spawn({ prompt: `[model: ${astraCard.model}] task` }, 'env')
+  await f.step(0, 'env')
+  expect(f.calls).toHaveLength(1)
+  expect(f.files.get(modelSlotsPath(f))).toBe(full)
 })
 
 check('native Opus falls back to the gateway and explicit Qwen tags bypass Opus', async (_, f) => {

@@ -1,6 +1,7 @@
 import { t, locale, languages, setLanguage } from '../i18n/index.js';
 import React, { useState } from 'react';
 import { AlertCircle, BookOpen, ChevronRight, Cpu, Languages, PanelRightClose, Shield, Sliders } from 'lucide-react';
+import { MAX_LOCAL, parallelLimit } from '../../../launcher/core/parallel.mjs';
 import { SANDBOX_MODES } from '../domain/catalog.js';
 import { startsQwen4 } from '../domain/executorStatus.js';
 import { queueExecutors } from '../domain/queue.js';
@@ -32,7 +33,7 @@ function LanguagePicker() {
 export function GlobalInspector({ scheme, problems, headingId, onMutate, onSelect, onCollapse }) {
   const enabled = scheme.subagents?.enabled !== false;
   const sandbox = scheme.subagents?.sandbox || 'workspace-write';
-  const limit = scheme.subagents?.localLimit ?? 2;
+  const limit = parallelLimit(scheme.subagents, null);
   const autoStart = startsQwen4(scheme);
   const economy = scheme.subagents?.economy === true;
   const workspaceWriters = scheme.subagents?.workspaceWriters === true;
@@ -160,7 +161,7 @@ export function GlobalInspector({ scheme, problems, headingId, onMutate, onSelec
             <label htmlFor="local-limit">{t('app.concurrent')}</label>
             <select id="local-limit" data-testid="local-limit" value={limit} aria-describedby="local-limit-hint"
               onChange={(event) => setLocal(t('app.limitChanged'), { localLimit: Number(event.target.value) })}>
-              {Array.from({ length: 32 }, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}
+              {Array.from({ length: MAX_LOCAL }, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}
             </select>
           </div>
           <p id="local-limit-hint">{t('app.limitHint')}</p>

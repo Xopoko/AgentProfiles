@@ -1,13 +1,15 @@
 import { blockedReason, checkWriterScope, effectiveSandbox, readDirectories } from '../core/task-access.mjs';
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { localRoute, reserveLocalAgent, startsQwen4, ensureQwen4 } from '../core/local-agents.mjs';
+import { reserveAgent, startsQwen4, ensureQwen4 } from '../core/local-agents.mjs';
 import { createContext } from '../core/paths.mjs';
 import { appendMetrics } from '../core/team-metrics.mjs';
 import { bindSession, parentId, sessionIdentity, snapshot, TeamStore } from '../core/team-store.mjs';
 import {
   ORCHESTRATION_DISABLED_MESSAGE,
+  agentPool,
   assignedSelectionModels,
+  parallelLimits,
   primaryChooses,
   buildOrchestratorGuidance,
   loadRoutingModelData,
@@ -212,6 +214,11 @@ function sameModel(route, requested) {
   return match && withTaskEffort({ ...route, model: match.model }, route.effort).model === route.model;
 }
 
+// Concurrency is checked again on resume and does not change session identity.
+function sessionSettings({ modelLimits, localLimit, ...settings } = {}) {
+  return JSON.stringify(settings);
+}
+
 function formatProgressNote(agent, nowMs) {
   const startedMs = Date.parse(agent.startedAt);
   const mins = Number.isFinite(startedMs) ? Math.max(0, Math.floor((nowMs - startedMs) / 60_000)) : 0;
@@ -354,7 +361,8 @@ export class AgentManager {
       await liftStaleCodexMarks(opts).catch(() => {});
     }
     signal?.throwIfAborted();
-    return await readSelectionCatalog({ readOnly: params?.read_only === true }, opts);
+    const catalog = await readSelectionCatalog({ readOnly: params?.read_only === true }, opts);
+    return catalog.enabled ? { ...catalog, parallel_limits: parallelLimits(scheme) } : catalog;
   }
 
   /**
@@ -418,11 +426,12 @@ export class AgentManager {
     // A named follow-up is an explicit ownership signal. Never guess from
     // similar task prose, or repurpose a writer for an independent review.
     if (autoReuse && owner && ['integrate', 'test', 'fix', 'verify'].includes(params.phase) && !readDirs?.length) {
+      const settings = sessionSettings(scheme.subagents);
       const matches = [...this.agents.values()].filter(a =>
         a.owner === owner && a.cwd === cwd && a.readOnly === readOnly && a.parentThreadId === parent &&
         a.sandbox === effectiveSandbox(scheme, a.route.executorConfig, readOnly, callerSandbox) &&
         a.requestedProfile === profile && a.extended === (params.extended === true) &&
-        !a.readDirs?.length && !a.hadReadDirs && JSON.stringify(a.schemeSnapshot.subagents) === JSON.stringify(scheme.subagents) &&
+        !a.readDirs?.length && !a.hadReadDirs && sessionSettings(a.schemeSnapshot.subagents) === settings &&
         sameModel(a.route, requestedModel));
       const match = matches[0];
       if (matches.length === 1 && match.threadId && !match.resumeError && match.status === 'completed') {
@@ -453,8 +462,6 @@ export class AgentManager {
       throw new Error(route.error || 'Could not route task to any executor.');
     }
 
-    // The user may have switched off the bridge while quota probes were running.
-    if (await this._disabledNow()) throw new Error(ORCHESTRATION_DISABLED_MESSAGE);
     const id = crypto.randomBytes(4).toString('hex');
     const startedAt = new Date(this.ctx.now()).toISOString();
     const name =
@@ -464,7 +471,6 @@ export class AgentManager {
 
     const agent = {
       id,
-      ordinal: this.agents.size,
       identity: sessionIdentity(this.ctx, route.executorConfig, route.sourceConfig),
       name,
       owner,
@@ -509,7 +515,8 @@ export class AgentManager {
     };
 
     // Reserve before publishing an id. A full pool is an immediate MCP error.
-    if (localRoute(route)) agent.releaseLocal = await reserveLocalAgent(this.ctx, scheme.subagents);
+    await this._reserveSlot(agent, route, signal);
+    agent.ordinal = this.agents.size;
     this.agents.set(id, agent);
     await this._startTurn(agent, taskText, false);
 
@@ -581,12 +588,7 @@ export class AgentManager {
       if (agent.status === 'running') void this._writeReport(agent, true).catch(() => {});
     }, 60_000);
     heartbeat.unref?.();
-    const ready = (async () => {
-      if (localRoute(agent.route) && !agent.releaseLocal) {
-        agent.releaseLocal = await reserveLocalAgent(this.ctx, (await this._currentScheme()).subagents);
-      }
-      await this._writeReport(agent);
-    })();
+    const ready = this._writeReport(agent);
     agent.turnPromise = ready
       .then(() => this._runLoop(agent, message, followUp))
       .catch((err) => {
@@ -597,16 +599,30 @@ export class AgentManager {
       })
       .finally(async () => {
         clearInterval(heartbeat);
-        await this._releaseLocal(agent);
+        await this._releaseSlot(agent);
         agent.turnPromise = null;
         this._notifyWaiters();
       });
     await ready;
   }
 
-  async _releaseLocal(agent) {
-    const release = agent.releaseLocal;
-    agent.releaseLocal = null;
+  async _reserveSlot(agent, route, signal) {
+    // Read under the shared lock, after quota probes and any earlier launches.
+    agent.releaseSlot = await reserveAgent(this.ctx, agentPool(route), async () => {
+      const current = await this._currentScheme();
+      signal?.throwIfAborted();
+      if (orchestrationDisabled(current)) throw new Error(ORCHESTRATION_DISABLED_MESSAGE);
+      return current.subagents;
+    });
+    if (signal?.aborted) {
+      await this._releaseSlot(agent);
+      signal.throwIfAborted();
+    }
+  }
+
+  async _releaseSlot(agent) {
+    const release = agent.releaseSlot;
+    agent.releaseSlot = null;
     if (release) await release().catch(() => {});
   }
 
@@ -740,10 +756,8 @@ export class AgentManager {
           continue;
         }
 
-        if (localRoute(agent.route)) {
+        if (agentPool(agent.route) === null) {
           const live = await this._currentScheme();
-          // Also covers migration to Qwen after a cloud provider runs out.
-          agent.releaseLocal ??= await reserveLocalAgent(this.ctx, live.subagents);
           if (startsQwen4(live, agent.route.sourceConfig)) {
             agent.activity = 'Запускаю Qwen 4 на ПК и проверяю SSH-туннель';
             await ensureQwen4(this.ctx, controller.signal);
@@ -955,7 +969,10 @@ export class AgentManager {
       ...assignmentEvents({ ...next, substituted: false }, new Date(this.ctx.now()).toISOString()),
     );
     agent.routingEvents = agent.routingEvents.slice(-8);
-    if (!localRoute(next) && agent.releaseLocal) await this._releaseLocal(agent);
+    if (agentPool(next) !== agentPool(agent.route)) {
+      await this._releaseSlot(agent);
+      await this._reserveSlot(agent, next, agent.abortController?.signal);
+    }
     agent.route = next;
     agent.sandbox = effectiveSandbox(agent.schemeSnapshot, next.executorConfig, agent.readOnly, agent.callerSandbox);
     agent.identity = sessionIdentity(this.ctx, next.executorConfig, next.sourceConfig);
@@ -1025,8 +1042,8 @@ export class AgentManager {
     if (await this._disabledNow()) throw new Error(ORCHESTRATION_DISABLED_MESSAGE);
     // A cut-off turn is visible immediately, but it still owns the runner until
     // cancellation and the final report have settled.
-    if (agent.status !== 'running' && agent.turnPromise) {
-      await agent.turnPromise;
+    while (agent.status !== 'running' && (agent.turnPromise || agent.admission)) {
+      await (agent.turnPromise || agent.admission);
     }
     signal?.throwIfAborted();
     if (agent.status === 'running') {
@@ -1042,6 +1059,14 @@ export class AgentManager {
       };
     }
 
+    // Leave a completed session and its answer intact if capacity is exhausted.
+    // Concurrent messages for this ID wait for admission, then queue normally.
+    agent.admission = this._reserveSlot(agent, agent.route, signal);
+    try {
+      await agent.admission;
+    } finally {
+      agent.admission = null;
+    }
     agent.status = 'running';
     agent.error = null;
     agent.finishedAt = null;
@@ -1093,13 +1118,11 @@ export class AgentManager {
       targets = freshOnly || activeOrUndelivered.length > 0 ? activeOrUndelivered : all;
     }
 
-    const isSatisfied = () => {
-      if (targets.length === 0) return true;
-      if (waitMode === 'any') {
-        return targets.some((a) => a.status !== 'running');
-      }
-      return targets.every((a) => a.status !== 'running');
-    };
+    // A completed result means its slot can be reused. Cancellation is visible
+    // immediately even if the runner has not finished shutting down yet.
+    const settled = a => a.status === 'cut off' || (a.status !== 'running' && !a.turnPromise);
+    const isSatisfied = () => !targets.length ||
+      (waitMode === 'any' ? targets.some(settled) : targets.every(settled));
 
     let timedOut = false;
 
@@ -1304,16 +1327,14 @@ export class AgentManager {
     const running = [...this.agents.values()].filter((a) => a.status === 'running');
     await Promise.all(running.map((a) => this.stop(a.id).catch(() => {})));
     // Signal-driven MCP shutdown exits the process as soon as stopAll resolves.
-    if (!this.opts.customRunner || this.store) {
-      const turns = [...this.agents.values()].map((a) => a.turnPromise).filter(Boolean);
-      if (turns.length) {
-        let timer;
-        await Promise.race([
-          Promise.allSettled(turns),
-          new Promise((resolve) => { timer = setTimeout(resolve, 2500); }),
-        ]);
-        clearTimeout(timer);
-      }
+    const turns = [...this.agents.values()].map((a) => a.turnPromise).filter(Boolean);
+    if (turns.length) {
+      let timer;
+      await Promise.race([
+        Promise.allSettled(turns),
+        new Promise((resolve) => { timer = setTimeout(resolve, 2500); }),
+      ]);
+      clearTimeout(timer);
     }
   }
 

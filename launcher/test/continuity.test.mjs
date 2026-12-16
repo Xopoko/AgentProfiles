@@ -59,7 +59,6 @@ async function harness(t, chat, sandbox_mode) {
   connect();
   t.after(async () => {
     await server.shutdown();
-    // With a custom runner, shutdown does not wait for final reports.
     await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
   // A new server shares only the home directory with the previous one.

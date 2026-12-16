@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { EFFORT_LEVELS, ORCHESTRATION_DISABLED_MESSAGE, orchestrationDisabled } from './core/route.mjs';
 import { compactResult, economyTools } from './core/economy.mjs';
+import { MAX_PARALLEL } from './core/parallel.mjs';
 import { defaultJobWait, describeJobs, parseJobs, PHASES } from './core/jobs.mjs';
 import { AgentManager } from './runners/index.mjs';
 import { parentId } from './core/team-store.mjs';
@@ -234,7 +235,7 @@ function codexTurn(meta) {
 }
 
 // Use normal manager operations even for batches so each launch checks routing,
-// permissions and the shared local slot limit before receiving an id.
+// permissions and the shared model limit before receiving an id.
 async function delegate(manager, name, params, context) {
   const { signal } = context;
   const { checkpoint, ...args } = params;
@@ -277,10 +278,10 @@ async function delegate(manager, name, params, context) {
       if (parts === undefined) {
         launches = [await manager.start(task, context)];
       } else {
-        if (!Array.isArray(parts) || !parts.length || parts.length > 32 ||
+        if (!Array.isArray(parts) || !parts.length || parts.length > MAX_PARALLEL ||
             parts.some(p => typeof p !== 'string' || !p.trim()) ||
             typeof task.task !== 'string' || !task.task.trim()) {
-          throw new Error('Supply a shared task and 1–32 nonempty parts.');
+          throw new Error(`Supply a shared task and 1–${MAX_PARALLEL} nonempty parts.`);
         }
         batch = parts.map(part => ({ ...task, task: task.task + '\n' + part }));
       }
@@ -459,7 +460,7 @@ export function createMcpServer(opts = {}) {
         const tools = buildToolDefinitions(guidance.startToolDescription);
         if (guidance.scheme.subagents?.economy === true) economyTools(tools, guidance.scheme.rules?.selection?.mode);
         for (const tool of tools) {
-          if (tool.name === 'agent_start' || tool.name === 'agent_read') describeJobs(tool);
+          if (tool.name === 'agent_start' || tool.name === 'agent_read') describeJobs(tool, guidance.scheme);
         }
         if (guidance.choices) addChoices(tools, guidance.choices, guidance.scheme.rules.selection.mode);
         // While orchestration is off only the tools for subagents already running stay listed.

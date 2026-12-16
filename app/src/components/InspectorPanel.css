@@ -459,6 +459,11 @@
 }
 .insp-card .insp-fields .field select:hover { background: var(--inset); }
 
+.insp-card .insp-parallel-hint {
+  padding-bottom: 12px;
+  padding-inline-end: 6px;
+}
+
 .insp-account {
   display: grid;
   justify-items: start;

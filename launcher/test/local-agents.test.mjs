@@ -85,3 +85,49 @@ it('only wakes the PC on demand and releases capacity on startup failure', async
   assert.equal((await manager.wait()).agents[0].answer, 'ready');
   assert.deepEqual(events, ['start', 'start', 'run']);
 });
+
+it('uses one Gemini pool for different efforts and accounts, including migration from Claude', async t => {
+  const opts = await fixture(t);
+  const opus = 'claude-opus-5-5';
+  const neon = 'gemini-4-neon-high';
+  const sub = opts.scheme.subagents;
+  delete opts.scheme.rules.selection;
+  opts.scheme.sources = [
+    { id: 'claude', kind: 'subscription', vendor: 'anthropic' },
+    ...['one', 'two'].map(id => ({ id, kind: 'subscription', vendor: 'google' })),
+  ];
+  const card = source => ({ id: source, agent: 'antigravity', source, model: neon });
+  sub.levels[0].executors = [{ id: 'opus', agent: 'claude-code', source: 'claude', model: opus }, card('one')];
+  sub.modelLimits = { [opus]: 64, 'gemini-4-neon': 1 };
+  const gate = Promise.withResolvers();
+  const runs = [];
+  opts.customRunner = async route => {
+    runs.push(route.model);
+    if (route.model === opus) return { exhausted: true, resetAt: Date.now() + 60_000 };
+    await gate.promise;
+    return { answer: 'ok', isComplete: true };
+  };
+  const a = new AgentManager(opts);
+  const b = new AgentManager({ ...opts, scheme: { ...opts.scheme, subagents: {
+    ...sub, levels: [{ id: 'alt', executors: [card('two')] }],
+  } } });
+  try {
+    await b.start({ task: 'busy', effort: 'medium' });
+    await assert.rejects(a.start({ model: neon, task: 'new', effort: 'low' }), /gemini-4-neon.*AgentProfiles \(1\)/);
+    await a.start({ task: 'migrate' });
+    const [result] = (await a.wait({ timeout_sec: 5 })).agents;
+    assert.match(result.error, /gemini-4-neon.*AgentProfiles \(1\)/);
+    assert.deepEqual(runs, ['gemini-4-neon-medium', opus]);
+  } finally {
+    gate.resolve();
+    await b.wait({ timeout_sec: 5 });
+  }
+  await a.start({ model: neon, task: 'retry', effort: 'xhigh' });
+  assert.equal((await a.wait()).agents[0].status, 'completed');
+  assert.equal(runs.at(-1), 'gemini-4-neon-xhigh');
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(opts.home, '.orchestration/model-agents.json'), 'utf8')), {});
+  for (const bad of [[], { '': 1 }, { opus: 0 }, { opus: 65 }, { opus: 1.5 }, { opus: '2' }]) {
+    sub.modelLimits = bad;
+    assert.match(validateScheme(opts.scheme).join(' '), /1 .*64/);
+  }
+});

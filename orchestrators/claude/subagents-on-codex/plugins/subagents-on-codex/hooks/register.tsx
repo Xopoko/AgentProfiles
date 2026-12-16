@@ -190,8 +190,8 @@ let gatewayUrl: string | undefined
 let gatewayCheckedAt = 0
 let accountsCheckedAt = 0
 type NativeRoute = {
-  localSlot?: LocalSlot
-  localError?: string
+  slot?: AgentSlot
+  slotError?: string
   model: string
   effort?: string
   executorId?: string
@@ -236,6 +236,7 @@ type CodexDefaults = { model: string; effort: string }
 type SandboxMode = 'full-access' | 'workspace-write' | 'read-only'
 type RoutingSettings = {
   localLimit?: number
+  modelLimits?: Map<string, number>
   autoStartQwen4?: boolean
   fromScheme: boolean
   sources: Map<string, SchemeSource>
@@ -1279,14 +1280,22 @@ async function* claudeStep($: EngineInterface, e: StepInput, next: StepNext): As
   }
 }
 
-// Same lease file and lock protocol as launcher/core/local-agents.mjs. A slot
-// covers a whole local turn, including model startup and intervening tool calls.
-type LocalSlot = { release(): Promise<void> }
+// Same lease files and lock protocol as launcher/core/local-agents.mjs. A slot
+// covers an active turn, including model startup and intervening tool calls.
+type AgentSlot = { release(): Promise<void> }
+// Capacity refusal must reach the caller without falling back to another model.
+class ModelLimitReached extends Error {}
+const DEFAULT_MODEL_LIMIT = 32
+const MAX_MODEL_LIMIT = 64
 
-async function takeLocalSlot($: EngineInterface, src?: SchemeSource): Promise<LocalSlot> {
-  const path = `${orchestrationHome}/local-agents.json`
-  const token = crypto.randomUUID()
-  const { localLimit = 2, autoStartQwen4 } = routingSettings
+// The cap's key, as parallelKey in launcher/core/parallel.mjs: no account, context suffix or Gemini effort.
+const modelLimitKey = (model: string) =>
+  canonicalModel((model || 'auto').trim().replace(/\[1m\]$/i, '')).toLowerCase().replace(GEMINI_EFFORT_SUFFIX, '$1')
+
+// Entries of one pool start with `prefix`; the local pool owns its whole file.
+async function takeSlot($: EngineInterface, file: string, prefix: string, limit: number, pool: string): Promise<AgentSlot> {
+  const path = `${orchestrationHome}/${file}`
+  const token = prefix + crypto.randomUUID()
   const update = (op: 'acquire' | 'renew' | 'release') => withUsageLock($, path, async () => {
     let data: unknown
     try { data = JSON.parse(await $.fs.read(path)) }
@@ -1294,12 +1303,12 @@ async function takeLocalSlot($: EngineInterface, src?: SchemeSource): Promise<Lo
       if (!/ENOENT|not found/i.test(String(error))) throw error
       data = {}
     }
-    if (!isSettingsObject(data)) throw new Error('Invalid local-agents.json')
+    if (!isSettingsObject(data)) throw new Error(`Invalid ${file}`)
     const now = Date.now()
     const active = Object.fromEntries(Object.entries(data).filter(([, until]) => typeof until === 'number' && until > now))
-    const count = Object.keys(active).length
-    if (op === 'acquire' && count >= localLimit) {
-      throw new Error(`Достигнут лимит локальных субагентов в настройках AgentProfiles (${localLimit}). Сейчас занято ${count}. Дождитесь завершения одной задачи и повторите запрос.`)
+    const count = Object.keys(active).filter(id => id.startsWith(prefix)).length
+    if (op === 'acquire' && count >= limit) {
+      throw new ModelLimitReached(`Достигнут лимит ${pool} в настройках AgentProfiles (${limit}). Сейчас занято ${count}. Дождитесь завершения одной задачи и повторите запрос.`)
     }
     if (op === 'release') delete active[token]
     else if (op === 'acquire' || active[token]) active[token] = now + 120_000
@@ -1322,6 +1331,31 @@ async function takeLocalSlot($: EngineInterface, src?: SchemeSource): Promise<Lo
     timer?.cancel()
     await update('release').catch(() => {})
   }
+  return { release }
+}
+
+// A cloud model's slot, shared by all its accounts and efforts.
+function takeModelSlot($: EngineInterface, model: string) {
+  const key = modelLimitKey(model)
+  return takeSlot($, 'model-agents.json', encodeURIComponent(key) + ':',
+    routingSettings.modelLimits?.get(key) ?? DEFAULT_MODEL_LIMIT, `субагентов ${key}`)
+}
+
+// Holds a cloud model's slot for one CLI run. Without a scheme there is no cap.
+async function* withModelSlot(
+  $: EngineInterface, r: Routed, run: () => AsyncGenerator<string, HarnessRun, void>,
+): AsyncGenerator<string, HarnessRun, void> {
+  const slot = r.settings.fromScheme && isEnabled ? await takeModelSlot($, modelOf(r)) : undefined
+  try {
+    return yield* run()
+  } finally {
+    await slot?.release()
+  }
+}
+
+async function takeLocalSlot($: EngineInterface, src?: SchemeSource): Promise<AgentSlot> {
+  const { localLimit = 2, autoStartQwen4 } = routingSettings
+  const slot = await takeSlot($, 'local-agents.json', '', localLimit, 'локальных субагентов')
   try {
     if (!isWindows && autoStartQwen4 && src?.vendor === 'strata' &&
         serviceBase(src.url || STRATA_URL, true) === 'http://127.0.0.1:8081') {
@@ -1329,16 +1363,16 @@ async function takeLocalSlot($: EngineInterface, src?: SchemeSource): Promise<Lo
       const start = await $.process.run(['/usr/bin/python3', '-I', helper], { env: HIDDEN_ENV, timeoutMs: 540_000 })
       if (start.exitCode !== 0) throw new Error('Не удалось запустить Qwen 4 на ПК. ' + start.stderr.trim().slice(-400))
     }
-    return { release }
+    return slot
   } catch (error) {
-    await release()
+    await slot.release()
     throw error
   }
 }
 
 async function freeNativeSlot(route?: NativeRoute) {
-  const slot = route?.localSlot
-  if (route) route.localSlot = undefined
+  const slot = route?.slot
+  if (route) route.slot = undefined
   await slot?.release()
 }
 
@@ -1357,6 +1391,7 @@ async function* plannedNativeStep(
   // an interrupted one keeps what turn.complete wrote.
   const agent = route.routedAgent
   if (agent && e.index === 0 && !next.signal.aborted) {
+    await refreshSettings($)
     await saveNativeReport($, id, route, agent.description, agent.agentType, agent.cwd, agent.prompt, agent.fallbackReason, 'running')
   }
   if (reportDir && !route.heartbeat && !next.signal.aborted) {
@@ -1380,13 +1415,18 @@ async function* plannedNativeStep(
   }
   let waitingForTool = false
   try {
-    if (route.model === GATEWAY_LOCAL_MODEL && !route.localSlot && !next.signal.aborted) {
+    const source = route.sourceId ? (agent?.settings ?? routingSettings).sources.get(route.sourceId) : undefined
+    const isLocal = route.model === GATEWAY_LOCAL_MODEL
+    const isCapped = isLocal || !!agent?.settings.fromScheme && isEnabled && !isStrataSource(source)
+    if (isCapped && !route.slot && !next.signal.aborted) {
       try {
-        route.localError = undefined
-        route.localSlot = await takeLocalSlot($, route.sourceId ? routingSettings.sources.get(route.sourceId) : undefined)
+        route.slotError = undefined
+        route.slot = isLocal
+          ? await takeLocalSlot($, route.sourceId ? routingSettings.sources.get(route.sourceId) : undefined)
+          : await takeModelSlot($, route.model)
       } catch (error) {
         const answer = error instanceof Error ? error.message : String(error)
-        route.localError = answer
+        route.slotError = answer
         if (agent) {
           agent.lastAnswer = answer
           await saveNativeReport($, id, route, agent.description, agent.agentType, agent.cwd, agent.prompt, agent.fallbackReason, 'failed', answer)
@@ -1570,9 +1610,9 @@ async function closeNativeReport($: EngineInterface, id: string, e: TurnComplete
   // A hand-back's answer is the copy its spawner got; a structured result keeps the JSON
   // the step delivered, since the answer is then only the turn's last visible text.
   if (e.reason === 'answer' && e.answer && route.delivered !== 'StructuredOutput') agent.lastAnswer = e.answer
-  const status = route.localError ? 'failed' : e.reason === 'answer' ? 'completed' : e.reason === 'aborted' ? 'cut off' : 'failed'
+  const status = route.slotError ? 'failed' : e.reason === 'answer' ? 'completed' : e.reason === 'aborted' ? 'cut off' : 'failed'
   await saveNativeReport($, id, route, agent.description, agent.agentType, agent.cwd, agent.prompt, agent.fallbackReason,
-    status, route.localError ?? failureOf(e))
+    status, route.slotError ?? failureOf(e))
 }
 
 // Why a native turn failed, for History: the refusal's explanation, the engine's API error text, or the reason alone.
@@ -3186,7 +3226,7 @@ async function* runWithExecutors(
       if (exec.agent === 'codex') {
         let run: HarnessRun
         try {
-          run = yield* runCodex($, r, exec, src, codexSources, input, signal, onThread)
+          run = yield* withModelSlot($, r, () => runCodex($, r, exec, src, codexSources, input, signal, onThread))
         } catch (error) {
           signal.throwIfAborted()
           if (!settings.fromScheme || !missingCli(error)) throw error
@@ -3213,7 +3253,7 @@ async function* runWithExecutors(
 
       try {
         const run = exec.agent === 'antigravity'
-          ? yield* runAntigravity($, r, exec, input, signal, onThread)
+          ? yield* withModelSlot($, r, () => runAntigravity($, r, exec, input, signal, onThread))
           : yield* runCopilotTurn($, r, exec, src, input, signal, onThread)
         const quotaError = quotaErrorOf(harness === 'antigravity' ? 'antigravity' : harness === 'local' ? 'local' : 'copilot', run)
         if (signal.aborted || !quotaError && (run.agyIssue || run.isComplete && run.answer.trim() || !inFallback)) {
@@ -3242,6 +3282,8 @@ async function* runWithExecutors(
         }
       } catch (error) {
         signal.throwIfAborted()
+        // A full model waits for a free slot; its limit is no reason to spend another card's quota.
+        if (error instanceof ModelLimitReached) throw error
         if (settings.fromScheme && missingCli(error)) {
           recordSkip(r, attempt, 'agent-missing')
           failures.set(exec.id, String(error))
@@ -3646,7 +3688,7 @@ async function* runCopilotTurn(
   const model = r.model ?? (exec?.model ? qualifyCopilotModel(exec.model, src) : r.harness === 'local' ? LOCAL_MODEL : undefined)
   const usesStrata = r.harness === 'local' || isStrataSource(src) || model?.toLowerCase().startsWith('strata/')
   if (!usesStrata) {
-    return yield* runCopilot($, r, exec, src, task, signal, onThread)
+    return yield* withModelSlot($, r, () => runCopilot($, r, exec, src, task, signal, onThread))
   }
   const localSlot = r.settings.fromScheme ? await takeLocalSlot($, src) : undefined
   const previous = localQueue
@@ -3925,8 +3967,27 @@ const LEAD_SELECTION_INSTRUCTION = 'Choose a subagent model by the meaning of it
 const isLeadChoice = (mode: SelectionDecision['mode']) => mode === 'lead' || mode === 'smart'
 const PRIMARY_AGENT_INSTRUCTION = 'You are the Primary Agent and remain responsible for the result. Keep key decisions and complex edits yourself. Delegate bounded work whose result you can verify, and check it before relying on it. Before delegating, weigh the cost of a mistake and how easily you would notice it; the higher the risk, the stronger the model you choose, or do the work yourself.'
 
+function concurrencyGuide(active: SchemeExecutor[]) {
+  if (!routingSettings.fromScheme || !active.length) return ''
+  const limits = new Map<string, number>()
+  for (const exec of active) {
+    if (isStrataSource(routingSettings.sources.get(exec.source))) {
+      limits.set('all local combined', routingSettings.localLimit ?? 2)
+      continue
+    }
+    for (const model of [exec.model, ...(exec.models ?? [])]) {
+      const key = modelLimitKey(model)
+      limits.set(key, routingSettings.modelLimits?.get(key) ?? DEFAULT_MODEL_LIMIT)
+    }
+  }
+  const lines = [...limits].map(([key, n]) => key + '=' + n)
+  return 'User-authorized concurrency across chats, accounts and efforts: ' + lines.join(', ') +
+    '. Use as many independent workers as useful within these caps. If full, wait for a slot.'
+}
+
 const composeGuide = (): string | undefined => {
   const active = enabledExecutors(routingSettings)
+  const concurrency = concurrencyGuide(active)
   const rules = routingSettings.rules
   if (rules) {
     const claude = active.find(e => e.agent === 'claude-code' && isAnthropicSource(routingSettings.sources.get(e.source)))
@@ -3945,6 +4006,7 @@ const composeGuide = (): string | undefined => {
         return !!src && matchExecutorModel(exec, src, entry.model, routingSettings, false) !== undefined
       }))
     const parts = ['# Subagents in this session', syntax]
+    if (concurrency) parts.push(concurrency)
     if (rules.guide?.trim()) parts.push(rules.guide.trim())
     if (rules.selection) {
       if (isLeadChoice(rules.selection.mode)) {
@@ -3973,7 +4035,7 @@ const composeGuide = (): string | undefined => {
 
   const claudeExec = active.find(e => e.agent === 'claude-code' && isAnthropicSource(routingSettings.sources.get(e.source)))
   const nativeFallback = !!claudeExec
-  if (!nativeFallback && !gatewayUrl) return undefined
+  if (!nativeFallback && !gatewayUrl) return concurrency || undefined
   const claudeFallbackModel = claudeExec?.model || DEFAULT_CLAUDE_MODEL
   const local = !!gatewayUrl || active.some(e => e.agent === 'copilot' && isStrataSource(routingSettings.sources.get(e.source)))
   const names: string[] = []
@@ -3986,6 +4048,7 @@ const composeGuide = (): string | undefined => {
   const when = names.length ? `When ${spent} out of usage` : 'With Codex turned off in the settings'
   return [
     '# Subagents in this session',
+    ...(concurrency ? [concurrency] : []),
     'Besides the Codex models, `[model: sonnet]` (or another Claude model) runs a subagent in this Claude Code session' +
       (gatewayUrl ? ', and `[model: local]` runs it on the local model on this PC: free, fast, and more error-prone.' : '.'),
     ...(nativeFallback ? [`${when}, ` + (local
@@ -4023,6 +4086,7 @@ let settingsQueue = Promise.resolve()
 
 type ParsedScheme = {
   localLimit?: number
+  modelLimits?: Map<string, number>
   autoStartQwen4?: boolean
   sources: Map<string, SchemeSource>
   executors: SchemeExecutor[]
@@ -4129,6 +4193,7 @@ function parseSchemeFile($: EngineInterface, path: string, text: string | undefi
   }
 
   let localLimit = 2
+  const modelLimits = new Map<string, number>()
   let autoStartQwen4 = false
   let enabled = true
   let writeMode: SandboxMode = 'workspace-write'
@@ -4139,6 +4204,9 @@ function parseSchemeFile($: EngineInterface, path: string, text: string | undefi
     const sub = raw.subagents
     if (typeof sub.localLimit === 'number' && Number.isInteger(sub.localLimit) && sub.localLimit >= 1 && sub.localLimit <= 32) {
       localLimit = sub.localLimit
+    }
+    for (const [key, limit] of isSettingsObject(sub.modelLimits) ? Object.entries(sub.modelLimits) : []) {
+      if (typeof limit === 'number' && Number.isInteger(limit) && limit >= 1 && limit <= MAX_MODEL_LIMIT) modelLimits.set(key, limit)
     }
     autoStartQwen4 = (sub.autoStartQwen4 ?? sub.autoStartCyberfrost) === true
     if (!isOptionalBoolean(sub.enabled)) return fail('Invalid subagents.enabled.')
@@ -4257,7 +4325,7 @@ function parseSchemeFile($: EngineInterface, path: string, text: string | undefi
     rules = { guide: raw.rules.guide, models: ruleModels, selection }
   }
 
-  return { sources, executors, enabled, localLimit, autoStartQwen4, writeMode, claudeChain: schemeClaudeChain, claudeSource, claudeOff, rules }
+  return { sources, executors, enabled, localLimit, modelLimits, autoStartQwen4, writeMode, claudeChain: schemeClaudeChain, claudeSource, claudeOff, rules }
 }
 
 async function synthesiseEnvScheme($: EngineInterface) {
@@ -4456,6 +4524,7 @@ async function applySettings($: EngineInterface, path: string, text: string | un
     mainAccountIds,
     writeMode,
     localLimit: parsed?.localLimit,
+    modelLimits: parsed?.modelLimits,
     autoStartQwen4: parsed?.autoStartQwen4,
     claudeSource: parsed?.claudeSource,
     accountConfigError,
@@ -5290,7 +5359,7 @@ export const register: Register = on => {
           }
           const why = error instanceof Error ? error.message : String(error)
           addRoutingEvent(r.routing, 'failed', undefined, error instanceof AccountsExhausted ? 'no-available-executor' : 'executor-failed')
-          const answer = error instanceof AccountsExhausted || r.settings.accountConfigError === why ? `Codex subagent failed: ${why}`
+          const answer = error instanceof ModelLimitReached ? why : error instanceof AccountsExhausted || r.settings.accountConfigError === why ? `Codex subagent failed: ${why}`
             : !(error instanceof LaunchFailed) ? `${harnessName(r.harness)} subagent failed: ${why}`
               : r.harness === 'copilot' ? `Copilot subagent failed: ${why}\nInstall GitHub Copilot CLI or set CODEX_SUBAGENTS_COPILOT_BIN to its executable.`
                 : r.harness === 'codex' ? `Codex subagent failed: ${why}\nInstall the Codex CLI and run \`codex login\`, or set CODEX_SUBAGENTS_BIN to its executable.`

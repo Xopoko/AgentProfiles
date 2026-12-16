@@ -71,7 +71,7 @@ describe('economy jobs batches', { timeout: 30_000 }, () => {
     const { tools } = await request('tools/list', {});
     for (const name of TOOLS) {
       const { properties, required = [] } = tools.find(tool => tool.name === name).inputSchema;
-      assert.deepEqual([properties.jobs.minItems, properties.jobs.maxItems], [1, 32], name);
+      assert.deepEqual([properties.jobs.minItems, properties.jobs.maxItems], [1, 64], name);
       assert.deepEqual([...properties.jobs.items.required].sort(), ['effort', 'task'], name);
       assert.ok(!required.includes('task') && !required.includes('effort'), name);
       const job = properties.jobs.items.properties;
@@ -154,6 +154,47 @@ describe('economy jobs batches', { timeout: 30_000 }, () => {
     assert.deepEqual(first.routingSelection, {
       mode: 'lead', requestedModel: TERRA, tags: ['search'], reason: 'Lookup',
     });
+  });
+
+  it('authorizes 64 concurrent jobs, refuses overflow across calls and keeps a refused session reusable', async t => {
+    const gate = Promise.withResolvers();
+    const { scheme, manager, request, call, raw, turns } = await harness(t, {
+      runner: opts => opts.prompt.startsWith('hold') ? gate.promise : undefined,
+    });
+    scheme.rules.selection.mode = 'smart';
+    scheme.subagents.modelLimits = { [SOL]: 64, [TERRA]: 1 };
+    const init = await request('initialize', {});
+    assert.match(init.instructions, /User-authorized.*gpt-6.2-sol=64.*gpt-6.1-terra=1/);
+    const tools = (await request('tools/list', {})).tools;
+    for (const name of TOOLS) {
+      assert.match(tools.find(t => t.name === name).inputSchema.properties.jobs.description, /gpt-6.2-sol=64/);
+    }
+    const job = { task: 'first', effort: 'low', model: SOL };
+    const { id } = await call('agent_read', { ...job, name: 'reader', wait_sec: 5 });
+    let launched;
+    try {
+      launched = await call('agent_read', { jobs: Array(64).fill({ ...job, task: 'hold' }), wait_sec: 0 });
+      assert.equal(new Set(launched.agents.filter(a => a.id).map(a => a.id)).size, 64);
+      const refused = await raw('agent_message', { id, message: 'again', effort: 'low' });
+      assert.equal(refused.isError, true);
+      assert.match(refused.content[0].text, /gpt-6.2-sol.*AgentProfiles \(64\).*занято 64/);
+      const mixed = await call('agent_start', { jobs: [job, { ...job, model: TERRA }] });
+      assert.match(mixed.agents[0].error, /AgentProfiles \(64\)/);
+      assert.equal(mixed.agents[1].status, 'completed');
+      assert.equal(turns.length, 66);
+      manager.opts.scheme = structuredClone(scheme);
+      manager.opts.scheme.subagents.modelLimits[SOL] = 2;
+      assert.equal((await call('agent_models', {})).parallel_limits.models[SOL], 2);
+      assert.match((await raw('agent_read', job)).content[0].text, /AgentProfiles \(2\).*занято 64/);
+    } finally {
+      gate.resolve();
+    }
+    const finished = await call('agent_wait', { ids: launched.agents.map(a => a.id), timeout_sec: 10 });
+    assert.ok(finished.agents.every(a => a.status === 'completed'));
+    const resumed = await call('agent_read', { ...job, name: 'reader', phase: 'verify', effort: 'medium', wait_sec: 5 });
+    assert.equal(resumed.id, id);
+    assert.equal(resumed.status, 'completed');
+    assert.equal(turns.at(-1).threadId, 'first');
   });
 
   it('keeps the smart prefix stable and counts a continued reader once per applied effort', async t => {
@@ -241,7 +282,8 @@ describe('economy jobs batches', { timeout: 30_000 }, () => {
 
   for (const name of TOOLS) {
     it(`${name} validates the whole batch before launching anything`, async t => {
-      const { turns, manager, raw, call } = await harness(t);
+      const { scheme, turns, manager, raw, call } = await harness(t);
+      scheme.subagents.modelLimits = { [SOL]: 64 };
       const job = { task: 'valid', effort: 'low' };
       const invalid = {
         'empty task': { ...job, task: ' \n' },
@@ -255,7 +297,7 @@ describe('economy jobs batches', { timeout: 30_000 }, () => {
       const rejected = {
         ...Object.fromEntries(Object.entries(invalid).map(([label, last]) => [label, { jobs: [job, job, last] }])),
         'no jobs': { jobs: [] },
-        'too many jobs': { jobs: Array(33).fill(job) },
+        'too many jobs': { jobs: Array(65).fill(job) },
         'jobs is not an array': { jobs: job },
         'with task': { jobs: [job], task: 'shared' },
         'with effort': { jobs: [job], effort: 'low' },
@@ -269,12 +311,12 @@ describe('economy jobs batches', { timeout: 30_000 }, () => {
       // Valid boundary sizes also prove that no rejected batch launched late.
       const one = await call(name, { jobs: [job], wait_sec: 10 });
       assert.deepEqual(one.agents.map(a => a.answer), ['done valid']);
-      const jobs = Array.from({ length: 32 }, (_, i) => ({ task: `job ${i}`, effort: 'low' }));
+      const jobs = Array.from({ length: 64 }, (_, i) => ({ task: `job ${i}`, effort: 'low' }));
       const { agents } = await call(name, { jobs });
       assert.deepEqual(agents.map(a => manager.agents.get(a.id).task), jobs.map(j => j.task));
       await call('agent_wait', { ids: agents.map(a => a.id), timeout_sec: 10 });
-      assert.equal(manager.agents.size, 33);
-      assert.equal(turns.length, 33);
+      assert.equal(manager.agents.size, 65);
+      assert.equal(turns.length, 65);
     });
   }
 });

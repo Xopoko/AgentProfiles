@@ -1,7 +1,6 @@
-// The local model block in the main settings: scheme.subagents.localLimit and autoStartQwen4.
 import { test, expect } from '@playwright/test';
 import { startsQwen4 } from '../src/domain/executorStatus.js';
-import { fixture, installFakeApi, open, lastSaved } from './support.js';
+import { fixture, installFakeApi, open, openCard, lastSaved } from './support.js';
 
 async function openSettings(page) {
   await page.getByTestId('open-settings').click();
@@ -57,4 +56,31 @@ test('the old autostart key is read until the switch replaces it, and the new ke
   await expect(autoStart).toHaveAttribute('aria-checked', 'false');
   await expect.poll(async () => (await lastSaved(page))?.subagents.autoStartQwen4).toBe(false);
   expect((await lastSaved(page)).subagents).not.toHaveProperty('autoStartCyberfrost');
+});
+
+test('subagent limits follow the model across accounts and share the global local pool', async ({ page }) => {
+  await installFakeApi(page);
+  await open(page);
+  const concurrency = async id => (await openCard(page, id)).getByRole('combobox', { name: 'Субагентов одновременно' });
+  const first = await concurrency('codex-main');
+  await expect(first).toHaveValue('32');
+  await first.selectOption('64');
+  await expect(first).toHaveAccessibleDescription(/до 64 субагентов/);
+  await expect.poll(async () => (await lastSaved(page))?.subagents.modelLimits).toEqual({ 'gpt-6.2-sol': 64 });
+  await page.keyboard.press('Escape');
+  await expect(await concurrency('codex-second')).toHaveValue('64');
+  await page.keyboard.press('Escape');
+  const agy = await concurrency('agy');
+  await expect(agy).toHaveValue('32');
+  await agy.selectOption('12');
+  await expect.poll(async () => (await lastSaved(page))?.subagents.modelLimits).toEqual({
+    'gpt-6.2-sol': 64, 'gemini-4-neon': 12,
+  });
+  await page.keyboard.press('Escape');
+  const local = await concurrency('claude-local');
+  await expect(local).toHaveValue('2');
+  await local.selectOption('3');
+  await expect.poll(async () => (await lastSaved(page))?.subagents.localLimit).toBe(3);
+  await page.keyboard.press('Escape');
+  await expect((await openSettings(page)).getByTestId('local-limit')).toHaveValue('3');
 });

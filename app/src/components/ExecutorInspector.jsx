@@ -1,7 +1,7 @@
 import React, { useId, useLayoutEffect, useRef, useState } from 'react';
 import {
   AlertCircle, Bot, Brain, ChevronDown, ChevronRight, CircleUserRound, Copy, ListChecks,
-  Settings2, SlidersHorizontal, Tags, Trash2, X,
+  Settings2, SlidersHorizontal, Tags, Trash2, UsersRound, X,
 } from 'lucide-react';
 import {
   EFFORTS,
@@ -19,7 +19,9 @@ import {
   liveModelLabel,
   modelEfforts,
   modelLabel,
+  resolveModelAlias,
 } from '../domain/catalog.js';
+import { isLocalSource, MAX_LOCAL, MAX_PARALLEL, parallelKey, parallelLimit } from '../../../launcher/core/parallel.mjs';
 import { RUNNERS, fitExecutor, isRoutablePair, retargetExecutor } from '../domain/selection.js';
 import { quotaView } from '../domain/limits.js';
 import { queueOrder } from '../domain/queue.js';
@@ -112,6 +114,8 @@ export function ExecutorInspector({
   const quota = quotaView(executor, src, statuses, nowMs);
   const modelName = liveModelLabel(executor.model, catalog, statuses?.[executor.source]);
 
+  const pool = isLocalSource(src) ? null : parallelKey(executor.model, resolveModelAlias);
+  const limit = parallelLimit(scheme.subagents, pool);
   const efforts = modelEfforts(executor.model, executor.agent, catalog);
   const showEffort = efforts.length > 0 || (Boolean(executor.effort) && !hasEffortSuffix(executor.model));
   const allowedModels = Array.isArray(executor.models) ? executor.models : null;
@@ -413,6 +417,26 @@ export function ExecutorInspector({
               </select>
             </label>
           )}
+          <label className="field">
+            <span><UsersRound size={16} aria-hidden="true" />{t('app.concurrent')}</span>
+            <select
+              aria-describedby={`${uid}-parallel-hint`}
+              value={limit}
+              onChange={(event) => {
+                const count = Number(event.target.value);
+                onMutate(t(pool === null ? 'app.limitChanged' : 'app.modelLimitChanged'), (draft) => {
+                  if (pool === null) draft.subagents.localLimit = count;
+                  else draft.subagents.modelLimits = { ...draft.subagents.modelLimits, [pool]: count };
+                });
+              }}
+            >
+              {Array.from({ length: pool === null ? MAX_LOCAL : MAX_PARALLEL }, (_, i) =>
+                <option key={i} value={i + 1}>{i + 1}</option>)}
+            </select>
+          </label>
+          <p className="row-hint insp-parallel-hint" id={`${uid}-parallel-hint`}>
+            {t(pool === null ? 'app.limitHint' : 'app.modelLimitHint', { count: limit })}
+          </p>
         </section>
 
         <section className="insp-account" aria-label={t('queue.accountLimit')}>

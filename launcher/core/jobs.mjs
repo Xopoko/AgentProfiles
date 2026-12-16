@@ -1,4 +1,5 @@
-import { EFFORT_LEVELS } from './route.mjs';
+import { MAX_PARALLEL } from './parallel.mjs';
+import { EFFORT_LEVELS, parallelPermission } from './route.mjs';
 
 export const PHASES = ['develop', 'integrate', 'review', 'test', 'fix', 'verify'];
 
@@ -16,20 +17,19 @@ const fields = {
   apple_build: { type: 'boolean' },
 };
 const resumeFields = ['id', 'task', 'effort', 'phase', 'apple_build'];
-const maxJobs = 32;
 export const defaultJobWait = 300;
 
 // Keep a flat root schema for MCP clients that cannot represent a union of
 // argument objects. The server enforces the two forms before launching.
-export function describeJobs(tool) {
+export function describeJobs(tool, scheme) {
   const schema = tool.inputSchema;
   const properties = Object.fromEntries(Object.entries(fields)
     .filter(([key]) => key === 'id' || key === 'phase' || Object.hasOwn(schema.properties, key)));
   const allowed = resumeFields.filter(key => key !== 'id' && Object.hasOwn(properties, key));
   properties.id = { ...fields.id, description: `Continue a session. Only with ${allowed.join(', ')}.` };
   schema.properties.jobs = {
-    type: 'array', minItems: 1, maxItems: maxJobs,
-    description: 'Run independent jobs in parallel. Share cwd, wait_sec and checkpoint. Results in order. Model allows fallback unless false.',
+    type: 'array', minItems: 1, maxItems: MAX_PARALLEL,
+    description: `Up to ${MAX_PARALLEL} independent jobs per batch. Share cwd, wait_sec and checkpoint. Ordered results. Fallback unless false. ${parallelPermission(scheme)}`,
     items: { type: 'object', properties, required: ['task', 'effort'], additionalProperties: false },
   };
   delete schema.required;
@@ -57,8 +57,8 @@ export function parseJobs(name, args) {
     throw new Error('Use jobs only with cwd, wait_sec and checkpoint. To continue a session, set id in its job.');
   }
   if (cwd !== undefined && (typeof cwd !== 'string' || !cwd.trim())) throw new Error('Invalid cwd.');
-  if (!Array.isArray(jobs) || !jobs.length || jobs.length > maxJobs) {
-    throw new Error('Supply 1–32 independent jobs.');
+  if (!Array.isArray(jobs) || !jobs.length || jobs.length > MAX_PARALLEL) {
+    throw new Error(`Supply 1–${MAX_PARALLEL} independent jobs.`);
   }
   const reader = name === 'agent_read';
   const ids = new Set();

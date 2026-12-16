@@ -5,6 +5,7 @@ import { applyOrchestrators } from './apply.mjs';
 import { accountIdFromCodexAuth } from './seed.mjs';
 import { createContext, isBusy, readJsonFile, retryBusy, writeFileAtomic } from './paths.mjs';
 import { seedScheme } from './seed.mjs';
+import { MAX_LOCAL, validLimit } from './parallel.mjs';
 import { message } from './messages.mjs';
 
 export const SOURCE_KINDS = new Set(['subscription', 'api', 'local']);
@@ -203,8 +204,12 @@ export function validateScheme(scheme) {
       if (sub.economy !== undefined && typeof sub.economy !== 'boolean') {
         problems.push(message('core.economyBoolean', 'subagents.economy должен быть true или false.'));
       }
-      if (sub.localLimit !== undefined && (!Number.isInteger(sub.localLimit) || sub.localLimit < 1 || sub.localLimit > 32)) {
+      if (sub.localLimit !== undefined && !validLimit(sub.localLimit, MAX_LOCAL)) {
         problems.push(message('core.localLimitRange', 'Лимит локальных субагентов должен быть целым числом от 1 до 32.'));
+      }
+      if (sub.modelLimits !== undefined && (!isPlainObject(sub.modelLimits) ||
+        Object.entries(sub.modelLimits).some(([model, limit]) => !isNonEmptyString(model) || !validLimit(limit)))) {
+        problems.push(message('core.modelLimitRange', 'Лимит субагентов для каждой модели должен быть целым числом от 1 до 64.'));
       }
       if ([sub.autoStartQwen4, sub.autoStartCyberfrost].some(value => value !== undefined && typeof value !== 'boolean')) {
         problems.push(message('core.autoStartBoolean', 'Флаг автозапуска Qwen 4 должен быть логическим значением.'));

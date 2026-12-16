@@ -6,6 +6,7 @@ import {
   antigravityQuotaGroup, assembleReserveSnapshot, readReserveSnapshot, resolveReserveAccounts, sourceReserve,
 } from './reserve.mjs';
 import { loopbackStrata, startsQwen4 } from './local-agents.mjs';
+import { DEFAULT_PARALLEL, isLocalSource, parallelKey, parallelLimit } from './parallel.mjs';
 import { selectLocally } from './local-selector.mjs';
 
 export const SUPPORTED_AGENTS = new Set([
@@ -177,8 +178,47 @@ export function executorNeedsGateway(exec, source) {
   return isLocalSource(source);
 }
 
-function isLocalSource(source) {
-  return source?.vendor === 'strata' || source?.kind === 'local';
+export function agentPool(route) {
+  return isLocalSource(route.sourceConfig) ? null : parallelKey(route.model, resolveModelAlias);
+}
+
+// Advertise configured ceilings, never transient occupancy in cached MCP text.
+export function parallelLimits(scheme) {
+  const sub = scheme.subagents;
+  if (orchestrationDisabled(scheme) || sub?.enabled === false) return;
+  const sources = new Map((scheme.sources ?? []).map(s => [s.id, s]));
+  const models = new Map();
+  let local = false;
+  for (const level of sub?.levels ?? []) {
+    for (const card of level.executors ?? []) {
+      const source = sources.get(card.source);
+      if (card.off || !source || source.off) continue;
+      if (isLocalSource(source)) {
+        local = true;
+        continue;
+      }
+      for (const model of [card.model, ...(card.models ?? [])]) {
+        if (!model) continue;
+        const key = parallelKey(model, resolveModelAlias);
+        models.set(key, parallelLimit(sub, key));
+      }
+    }
+  }
+  return {
+    models: Object.fromEntries(models), default_per_model: DEFAULT_PARALLEL,
+    ...(local && { local_shared: parallelLimit(sub, null) }),
+  };
+}
+
+export function parallelPermission(scheme) {
+  const limits = parallelLimits(scheme);
+  if (!limits) return '';
+  const entries = Object.entries(limits.models).map(([key, n]) => key + '=' + n);
+  if (limits.local_shared) entries.push('all local combined=' + limits.local_shared);
+  entries.push('other cloud models each=' + limits.default_per_model);
+  const summary = entries.join(', ');
+  return 'User-authorized concurrency across chats, accounts and efforts: ' +
+    (summary.length > 420 ? 'see agent_models.parallel_limits' : summary) + '.';
 }
 
 /**
@@ -1580,6 +1620,8 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
     };
   }
   const rules = scheme?.rules ?? {};
+  const permission = parallelPermission(scheme);
+  const concurrency = permission && permission + ' Use as many independent workers as useful within these caps. If full, wait for a slot.';
   const guide = typeof rules.guide === 'string' ? rules.guide.trim() : '';
   const selection = rules.selection;
   const routing = selection?.mode === 'lead'
@@ -1607,6 +1649,7 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
         'You are the Primary Agent. Own the outcome. Infer intent from context, distinguish examples from requirements, resolve material ambiguity. Personally design, implement novel or high-risk parts and integrate.',
         'Throughout complex work delegate bounded, verifiable pieces (heavy reading, routine edits, tests) when savings exceed briefing and review costs. Keep working in parallel. Verify proportionally to risk. Never equate completion with correctness.',
         'Use agent_read for inspection, agent_start for edits or mixed jobs (read_only=true for readers). Batch jobs with shared cwd, wait_sec=300 or 0 to work concurrently. Wait only for pending IDs.',
+        concurrency,
         'Prefer compatible owners. Reuse id with delta + effort, checkpoint decisions and constraints. After restart/compaction use agent_list(context=true). Ask for short evidence, skip repeated reads.',
         'Minimize Primary usage (brief, reads, retries, verification). Choose model by tags, comparable benchmarks and same-access history. Counts reflect operations, times depend on task mix. Sparse data: prefer notes then priority.',
         'Reselect lowest reliable effort per turn: low lookup, medium bounded changes, high for uncertainty, higher only if justified. LMHX=low/medium/high/xhigh. Local effort fixed. Honor explicit choices.',
@@ -1624,7 +1667,7 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
       instructions: [
         'Delegate heavy reading to agent_read, edits to agent_start. Send paths, goal & checks once. Use parts only for one shared task at the same effort. Reuse id for related tasks.',
         continuity,
-        batchAdvice,
+        batchAdvice, concurrency,
         'Handle trivial work directly. Verify key changes and blockers with targeted checks. Skip repeated reads and log dumps.',
         accessAdvice, effortAdvice, !selection && modelLines.length ? modelLines.join('\n') : routing, guide,
       ].filter(Boolean).join('\n'),
@@ -1650,7 +1693,7 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
     firstLine,
     '',
     '## Tools',
-    continuity, batchAdvice, accessAdvice, effortAdvice,
+    continuity, batchAdvice, concurrency, accessAdvice, effortAdvice,
     '- `agent_read`: use for all read-only tasks. Pass cwd, task and wait_sec. This is the only launch tool to use in a read-only sandbox.',
     '- `agent_start`: launch a write-capable subagent. For a single task without wait_sec it returns `{ id, executor, agent, source, model, effort, level }` immediately.',
     '- `agent_models`: optional manual refresh after settings change or when the launch tool requests it. Skip for normal delegation.',

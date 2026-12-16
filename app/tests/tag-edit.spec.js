@@ -19,14 +19,14 @@ test('the inspector switches tabs by keyboard and keeps edits when leaving the m
   await settings.press('ArrowRight');
   await expect(tags).toBeFocused();
   await expect(panel.getByRole('tabpanel', { name: 'Теги модели' })).toBeVisible();
-  await expect(panel.getByRole('combobox', { name: 'Агент' })).toBeHidden();
+  await expect(panel.getByRole('combobox', { name: 'Агент', exact: true })).toBeHidden();
   expect(await lastSaved(page)).toBeNull();
 
   const input = panel.getByTestId('model-tag-input');
   await input.fill('архитектура');
   await settings.click();
   await expect.poll(() => savedTags(page)).toEqual(['обзор', 'архитектура']);
-  await expect(panel.getByRole('combobox', { name: 'Агент' })).toHaveValue('antigravity');
+  await expect(panel.getByRole('combobox', { name: 'Агент', exact: true })).toHaveValue('antigravity');
   await card(page, 'agy').locator('.sa-tags').click();
   await expect(input).toBeFocused();
   await expect(panel.locator('.mn-heading')).toContainText('2 / 32');

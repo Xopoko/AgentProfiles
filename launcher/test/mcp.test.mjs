@@ -276,6 +276,7 @@ if (args[0] === 'features' && args[1] === 'list') {
       });
       assert.deepEqual(JSON.parse(choices.result.content[0].text), {
         enabled: true, mode: 'lead',
+        parallel_limits: { models: { 'gpt-6.2-sol': 32, 'gpt-6.1-terra': 32 }, default_per_model: 32 },
         models: [{ model: 'gpt-6.2-sol', tags: ['код'], strong: 'Поиск по проекту', avoid: 'Длинные сводки' }],
         fallback: 'gpt-6.2-sol',
       });
@@ -488,9 +489,9 @@ if (args[0] === 'features' && args[1] === 'list') {
     }
     await assert.rejects(call('agent_read', { task: 'Inspect' }), /Choose effort/);
     await assert.rejects(call('agent_start', { task: 'Edit', effort: 'invalid' }), /Choose effort/);
-    assert.equal(read.inputSchema.properties.parts.maxItems, 32);
+    assert.equal(read.inputSchema.properties.parts.maxItems, 64);
     assert.ok(!read.inputSchema.properties.read_only);
-    await assert.rejects(call('agent_read', { task: 'Inspect', effort: 'medium', parts: Array(33).fill('x') }), /1–32/);
+    await assert.rejects(call('agent_read', { task: 'Inspect', effort: 'medium', parts: Array(65).fill('x') }), /1–64/);
     const { agents: [a, b] } = await call('agent_read', {
       task: 'Inspect', effort: 'medium', parts: ['a', 'b'], wait_sec: 5, read_only: false,
     });

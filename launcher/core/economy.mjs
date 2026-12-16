@@ -1,3 +1,5 @@
+import { MAX_PARALLEL } from './parallel.mjs';
+
 // Keep the ordinary schemas as the source of constraints and read-only hints.
 export function economyTools(tools, mode) {
   const descriptions = {
@@ -26,7 +28,7 @@ export function economyTools(tools, mode) {
         delete props.alternative_models;
       }
       props.parts = {
-        type: 'array', items: { type: 'string', minLength: 1 }, minItems: 1, maxItems: 32,
+        type: 'array', items: { type: 'string', minLength: 1 }, minItems: 1, maxItems: MAX_PARALLEL,
         description: 'Parallel tasks. Each suffix follows shared task. Results in order.',
       };
       props.extended = { type: 'boolean', description: 'Need Claude skills or MCP. Permissions still apply.' };
