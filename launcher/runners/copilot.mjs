@@ -168,6 +168,13 @@ export async function runCopilot(ctx, opts) {
         onEvent: (ev, r) => {
           metrics.push(ev);
           let note;
+          if (ev.type === 'session.start') {
+            const reported = ev.data?.sessionId ?? ev.sessionId;
+            if (typeof reported === 'string' && reported) {
+              committedThread = reported;
+              note = `Copilot session ${reported} started`;
+            }
+          }
           if (
             !committedThread &&
             (ev.type === 'session.start' ||

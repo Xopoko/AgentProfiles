@@ -235,6 +235,11 @@ describe('runner metrics', () => {
     assert.equal(estimate.usageEstimated, true);
     assert.deepEqual(await turn('metrics-a', 40, 4, 'metrics-a'), { fresh: 40, cached: 0, output: 4 });
     assert.equal(await turn('metrics-b', 150, 15, 'metrics-b'), null);
+    const restarted = await setup(t, 'agy', result('restored-session', 150, 15));
+    const restored = await restarted.run(runAntigravity, {
+      threadId: 'restored-session', agyTotals: { fresh: 100, cached: 0, output: 10 },
+    });
+    assert.deepEqual(restored.usage, { fresh: 50, cached: 0, output: 5 });
     const silent = await setup(t, 'agy', [{ event: 'result', result: { status: 'SUCCESS', response: '', denied_actions: [{ action: 'command' }] } }]);
     assert.deepEqual((await silent.run(runAntigravity)).permissions, { denied: 1, recovered: 0, unresolved: 1, unknown: 0 });
   });

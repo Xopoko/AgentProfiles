@@ -4,11 +4,13 @@ import path from 'node:path';
 import { localRoute, reserveLocalAgent, startsCyberfrost, ensureCyberfrost } from '../core/local-agents.mjs';
 import { createContext } from '../core/paths.mjs';
 import { appendMetrics } from '../core/team-metrics.mjs';
+import { bindSession, parentId, sessionIdentity, snapshot, TeamStore } from '../core/team-store.mjs';
 import {
   ORCHESTRATION_DISABLED_MESSAGE,
   assignedSelectionModels,
   buildOrchestratorGuidance,
   loadRoutingModelData,
+  offeredModelsForExecutor,
   orchestrationDisabled,
   readRoutingTags,
   readSelectionCatalog,
@@ -65,6 +67,7 @@ export async function runAgentTurn(ctx, route, opts) {
     cwd: opts.cwd,
     prompt: opts.prompt,
     threadId: opts.threadId,
+    agyTotals: opts.agyTotals,
     isFollowUp: opts.isFollowUp,
     role: opts.role,
     agentId: opts.agentId,
@@ -193,8 +196,14 @@ function effortTurn(at, requested, route, phase, reused) {
     ...(phase && { phase }), ...(reused !== undefined && { reused }) };
 }
 
-const parentId = value => typeof value === 'string' && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(value)
-  ? value.toLowerCase() : undefined;
+// Apply the same aliases and effort suffixes as routing. A Qwen card runs
+// as "local" in Claude Code and an AGY session may have changed effort.
+function sameModel(route, requested) {
+  if (!requested || resolveModelAlias(requested) === resolveModelAlias(route.model)) return true;
+  if (!route.executorConfig) return false;
+  const match = offeredModelsForExecutor(route.executorConfig, route.sourceConfig).match(requested);
+  return match && withTaskEffort({ ...route, model: match.model }, route.effort).model === route.model;
+}
 
 function formatProgressNote(agent, nowMs) {
   const startedMs = Date.parse(agent.startedAt);
@@ -241,6 +250,20 @@ export class AgentManager {
     this.agents = new Map();
     /** @type {Set<() => void>} */
     this.waiters = new Set();
+  }
+
+  async connect(parent) {
+    this.store = await TeamStore.open(this.ctx, parent, this.defaultCwd);
+    const { checkpoint, agents } = await this.store.restore(await this._currentScheme());
+    this.teamId = parent;
+    this.checkpoint = checkpoint;
+    for (const agent of agents) this.agents.set(agent.id, agent);
+    return this;
+  }
+
+  async setCheckpoint(text) {
+    await this.store?.saveCheckpoint(text);
+    this.checkpoint = text;
   }
 
   _notifyWaiters() {
@@ -372,7 +395,7 @@ export class AgentManager {
     const staleRecommendation = scheme.rules?.selection?.mode !== 'lead'
       && params.allow_model_fallback === true && (params.matched_tags || params.selection_reason);
     const requestedModel = taggedChoice || (staleRecommendation ? undefined : paramModel) || tagged.model;
-    const parent = parentId(parentThreadId) ?? parentId(this.ctx.env.CODEX_THREAD_ID);
+    const parent = this.store?.parent ?? parentId(parentThreadId) ?? parentId(this.ctx.env.CODEX_THREAD_ID);
     const owner = typeof params.name === 'string' ? params.name.trim() : '';
     const sandbox = scheme.subagents?.sandbox || 'workspace-write';
     // A named follow-up is an explicit ownership signal. Never guess from
@@ -381,10 +404,10 @@ export class AgentManager {
       const matches = [...this.agents.values()].filter(a =>
         a.owner === owner && a.cwd === cwd && a.readOnly === readOnly && a.parentThreadId === parent &&
         a.sandbox === sandbox && a.requestedProfile === profile && a.extended === (params.extended === true) &&
-        !a.readDirs?.length && JSON.stringify(a.schemeSnapshot.subagents) === JSON.stringify(scheme.subagents) &&
-        (!requestedModel || resolveModelAlias(requestedModel) === resolveModelAlias(a.route.model)));
+        !a.readDirs?.length && !a.hadReadDirs && JSON.stringify(a.schemeSnapshot.subagents) === JSON.stringify(scheme.subagents) &&
+        sameModel(a.route, requestedModel));
       const match = matches[0];
-      if (matches.length === 1 && match.threadId && match.status === 'completed') {
+      if (matches.length === 1 && match.threadId && !match.resumeError && match.status === 'completed') {
         return this.message({ id: match.id, message: taskText, effort: requestedEffort, phase: params.phase,
           apple_build: params.apple_build, requireReadOnly: readOnly }, { signal, callerSandbox, parentThreadId });
       }
@@ -423,6 +446,8 @@ export class AgentManager {
 
     const agent = {
       id,
+      ordinal: this.agents.size,
+      identity: sessionIdentity(this.ctx, route.executorConfig, route.sourceConfig),
       name,
       owner,
       parentThreadId: parent,
@@ -521,9 +546,13 @@ export class AgentManager {
     };
     agent.lastReport = record;
     // Progress and final status may be reported while an earlier write is pending.
+    const state = this.store && !heartbeat && snapshot(agent);
     const write = (agent.reportWrite ?? Promise.resolve())
       .catch(() => {})
-      .then(() => saveOrchestrationReport(this.ctx, record));
+      .then(async () => {
+        if (state) await this.store.save(agent.id, state);
+        return saveOrchestrationReport(this.ctx, record);
+      });
     agent.reportWrite = write;
     agent.reportPath = await write;
   }
@@ -687,9 +716,12 @@ export class AgentManager {
           }
           controller.signal.throwIfAborted();
         }
+        const expectedSession = this.store && agent.threadId;
+        let wrongSession = false;
         const result = await runAgentTurn(this.ctx, agent.route, {
           prompt: promptForTurn,
           threadId: agent.threadId,
+          agyTotals: agent.agyTotals,
           isFollowUp: turnIsFollowUp,
           economy: agent.schemeSnapshot.subagents?.economy === true,
           extended: agent.extended,
@@ -704,6 +736,9 @@ export class AgentManager {
           signal: controller.signal,
           customRunner: this.opts.customRunner,
           onProgress: (info) => {
+            if (expectedSession && info.threadId && info.threadId !== expectedSession) wrongSession = true;
+            if (wrongSession) return;
+            if ('agyTotals' in info) agent.agyTotals = info.agyTotals;
             // Final counters can arrive after cancellation while the CLI drains stdout.
             if (info.metrics) agent.metrics = appendMetrics(agent.metrics, agent.route.model, info.metrics);
             if (controller.signal.aborted) return;
@@ -715,8 +750,9 @@ export class AgentManager {
                 if (!agent.files.includes(f)) agent.files.push(f);
               }
             }
-            if (info.threadId && agent.threadId !== info.threadId) {
-              agent.threadId = info.threadId;
+            if ((this.store && info.runnerPid) || (info.threadId && agent.threadId !== info.threadId)) {
+              if (info.runnerPid) agent.runnerPid = info.runnerPid;
+              if (info.threadId) agent.threadId = info.threadId;
               void this._writeReport(agent).catch(() => {});
             }
           },
@@ -726,6 +762,9 @@ export class AgentManager {
           return { ok: false, cutOff: true };
         }
 
+        if (wrongSession || (expectedSession && result.threadId && expectedSession !== result.threadId)) {
+          return { ok: false, error: 'CLI returned a different session ID. The original session was kept.' };
+        }
         if (result.threadId) agent.threadId = result.threadId;
         if (result.profile) agent.profile = result.profile;
         if (result.profileMissingFor) agent.profileMissingFor = result.profileMissingFor;
@@ -803,6 +842,7 @@ export class AgentManager {
           error: `${agentDisplayName(agent.route.agent)} subagent failed: ${msg}`,
         };
       } finally {
+        agent.runnerPid = undefined;
         if (agent.abortController === controller) {
           agent.abortController = null;
         }
@@ -872,6 +912,8 @@ export class AgentManager {
     agent.routingEvents = agent.routingEvents.slice(-8);
     if (!localRoute(next) && agent.releaseLocal) await this._releaseLocal(agent);
     agent.route = next;
+    agent.identity = sessionIdentity(this.ctx, next.executorConfig, next.sourceConfig);
+    agent.agyTotals = undefined;
     // A fallback continues the same request, possibly at a different supported level.
     const turn = agent.effortTurns.at(-1);
     agent.effortTurns[agent.effortTurns.length - 1] = effortTurn(turn.at, turn.requested, next, turn.phase, false);
@@ -916,6 +958,10 @@ export class AgentManager {
       throw new Error('Parameter "message" is required and must be a non-empty string.');
     }
 
+    if (this.store && agent.status !== 'running') {
+      agent.resumeError = bindSession(this.ctx, agent, await this._currentScheme());
+      if (agent.resumeError) throw new Error(agent.resumeError);
+    }
     if (!agent.readOnly && callerSandbox !== undefined) {
       await checkWriterScope(callerSandbox, await this._currentScheme(), this.defaultCwd, agent.cwd);
     }
@@ -1046,10 +1092,20 @@ export class AgentManager {
     }
 
     const nowMs = this.ctx.now();
+    const receipts = [];
     const results = targets.map((a) => {
-      if (a.status !== 'running') a.delivered = true;
+      if (a.status !== 'running' && !a.delivered) {
+        a.delivered = true;
+        if (this.store) {
+          // Delivery receipts are best effort. A disk failure must not hide
+          // the answers of a whole batch from the caller.
+          a.reportWrite = Promise.resolve(a.reportWrite).then(() => this.store.markDelivered(a.id)).catch(() => {});
+          receipts.push(a.reportWrite);
+        }
+      }
       return this._formatWaitItem(a, nowMs);
     });
+    await Promise.all(receipts);
 
     return {
       mode: waitMode,
@@ -1123,7 +1179,8 @@ export class AgentManager {
     return { checkpoint: this.checkpoint, agents: agents.map(a => ({
       id: a.id, name: short(a.name, 64), model: a.route.model, status: a.status,
       access: a.readOnly ? 'read' : 'write', phase: a.effortTurns.at(-1)?.phase,
-      turns: a.effortTurns.length, reusable: Boolean(a.threadId),
+      turns: a.effortTurns.length, reusable: Boolean(a.threadId) && !a.resumeError,
+      ...(a.resumeError && { notice: a.resumeError }),
       ...(!a.files.length && a.owner && { task: short(a.task, Math.min(100, budget)) }),
       ...(a.cwd !== this.defaultCwd && { cwd: a.cwd }),
       files: a.files.filter(f => !f.split(/[\\/]/).includes('.build')).slice(0, 3)
@@ -1193,7 +1250,7 @@ export class AgentManager {
     const running = [...this.agents.values()].filter((a) => a.status === 'running');
     await Promise.all(running.map((a) => this.stop(a.id).catch(() => {})));
     // Signal-driven MCP shutdown exits the process as soon as stopAll resolves.
-    if (!this.opts.customRunner) {
+    if (!this.opts.customRunner || this.store) {
       const turns = [...this.agents.values()].map((a) => a.turnPromise).filter(Boolean);
       if (turns.length) {
         let timer;

@@ -1,0 +1,161 @@
+import { createHash, randomUUID } from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { readJsonFile, writeFileAtomic } from './paths.mjs';
+import { resumeCandidate } from './route.mjs';
+import { withLock } from './scheme.mjs';
+
+export const parentId = value => typeof value === 'string' && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(value)
+  ? value.toLowerCase() : undefined;
+
+const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const pick = (obj, keys) => Object.fromEntries(keys.map(k => [k, obj[k]]));
+const fields = [
+  'id', 'name', 'owner', 'parentThreadId', 'threadId', 'cwd', 'task', 'readOnly', 'sandbox',
+  'requestedProfile', 'profile', 'profileMissingFor', 'extended', 'status', 'startedAt', 'updatedAt',
+  'finishedAt', 'lastAnswer', 'error', 'files', 'commands', 'checks', 'metrics', 'fallbackReason',
+  'routingSelection', 'routingEvents', 'effortTurns', 'delivered', 'notice', 'ordinal', 'agyTotals',
+];
+const routeFields = [
+  'agent', 'executor', 'source', 'model', 'cliModel', 'effort', 'supportedEfforts',
+  'substituted', 'requestedModel', 'selectionPlan', 'level', 'levelId',
+];
+const taskFields = ['model', 'effort', 'allowModelFallback', 'matchedTags', 'selectionReason', 'alternativeModels'];
+
+export function sessionIdentity(ctx, executor, source) {
+  const home = { codex: ctx.codexHome, 'claude-code': ctx.claudeConfigDir, copilot: ctx.copilotHome };
+  return digest([executor.id, executor.agent, executor.model, executor.models, source.id, source.vendor,
+    source.kind, source.home || home[executor.agent] || ctx.home, source.url, source.keyEnv]);
+}
+
+// Never serialize the scheme, credentials, executable options, pending messages
+// or temporary permissions. Only the provider owns the conversation transcript.
+export function snapshot(agent) {
+  const revision = randomUUID();
+  const serialized = JSON.stringify({
+    ...pick(agent, fields),
+    route: pick(agent.route, routeFields),
+    routingTask: pick(agent.routingTask, taskFields),
+    identity: agent.identity,
+    hadReadDirs: Boolean(agent.readDirs?.length),
+    pid: agent.status === 'running' ? process.pid : undefined,
+    runnerPid: agent.runnerPid,
+    version: 1, revision,
+  });
+  return { revision, serialized };
+}
+
+export function bindSession(ctx, agent, scheme) {
+  agent.schemeSnapshot = scheme;
+  if (agent.previousPids?.some(alive)) return 'Previous MCP or CLI is still active. Check progress before reconnecting.';
+  if (!agent.threadId) return 'No saved CLI session ID. Check the previous work before starting a new agent.';
+  if (!agent.readOnly && agent.sandbox !== (scheme.subagents?.sandbox || 'workspace-write')) {
+    return 'Writer sandbox changed. Cannot resume this session.';
+  }
+  const candidate = resumeCandidate(scheme, agent.route.executor, agent.readOnly);
+  if (!candidate || candidate.executor.agent !== agent.route.agent || candidate.source.id !== agent.route.source
+    || sessionIdentity(ctx, candidate.executor, candidate.source) !== agent.identity) {
+    return 'Original executor, source or model is unavailable or changed. Check AgentProfiles settings.';
+  }
+  Object.assign(agent.route, { ok: true, executorConfig: candidate.executor, sourceConfig: candidate.source,
+    level: candidate.level, levelId: candidate.levelId });
+}
+
+function valid(data, id, parent) {
+  return data?.version === 1 && data.id === id && data.parentThreadId === parent && parentId(data.revision)
+    && typeof data.cwd === 'string' && path.isAbsolute(data.cwd) && typeof data.readOnly === 'boolean'
+    && ['running', 'completed', 'blocked', 'cut off', 'failed'].includes(data.status)
+    && [data.name, data.task, data.lastAnswer, data.startedAt, data.route?.model, data.route?.cliModel, data.identity]
+      .every(s => typeof s === 'string')
+    && (data.threadId == null || (typeof data.threadId === 'string' && /^[\w][\w.:-]*$/.test(data.threadId)))
+    && Array.isArray(data.files) && data.files.every(f => typeof f === 'string')
+    && Array.isArray(data.effortTurns) && data.effortTurns.every(t => t?.at)
+    && Array.isArray(data.routingEvents) && data.routingTask && typeof data.routingTask === 'object'
+    && (!data.checks || (Array.isArray(data.checks) && data.checks.every(c => typeof c?.command === 'string')))
+    && (!data.error || typeof data.error === 'string');
+}
+
+function alive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch { return false; }
+}
+
+// Each agent is an independent atomic record. Parallel completions cannot
+// overwrite a peer. A stale MCP instance cannot claim an already resumed ID.
+export class TeamStore {
+  static async open(ctx, parent, workspace) {
+    if (!parentId(parent)) throw new Error('Invalid Codex thread ID.');
+    const root = await fs.realpath(workspace);
+    const dir = path.join(ctx.orchestrationHome, 'teams', parent, digest(root));
+    return new TeamStore(ctx, parent, dir);
+  }
+
+  constructor(ctx, parent, dir) {
+    this.ctx = ctx;
+    this.parent = parent;
+    this.dir = dir;
+    this.revisions = new Map();
+  }
+
+  async restore(scheme) {
+    const files = await fs.readdir(this.dir).catch(err => {
+      if (err.code === 'ENOENT') return [];
+      throw err;
+    });
+    const note = await readJsonFile(path.join(this.dir, 'checkpoint.json'));
+    const checkpoint = note?.version === 1 && note.parent === this.parent && typeof note.text === 'string'
+      ? note.text.slice(0, 480) : undefined;
+    const agents = [];
+    for (const file of files.filter(f => /^[\da-f]{8}\.json$/.test(f))) {
+      const data = await readJsonFile(path.join(this.dir, file));
+      if (!valid(data, file.slice(0, 8), this.parent)) continue;
+      this.revisions.set(data.id, data.revision);
+      const agent = {
+        ...pick(data, fields), route: pick(data.route, routeFields),
+        previousPids: [data.pid, data.runnerPid].filter(Boolean),
+        routingTask: { ...pick(data.routingTask, taskFields), text: data.task, readOnly: data.readOnly },
+        identity: data.identity, hadReadDirs: data.hadReadDirs,
+        queue: [], appleBuild: false, reportPath: path.join(this.ctx.orchestrationReportsDir, `${data.id}.md`),
+      };
+      if (data.status === 'running') {
+        agent.status = 'cut off';
+        agent.finishedAt = data.updatedAt;
+        agent.lastAnswer = '';
+        agent.error = 'MCP disconnected during this turn. Check partial work before continuing. Queued messages were not replayed.';
+      }
+      agent.resumeError = bindSession(this.ctx, agent, scheme);
+      agents.push(agent);
+    }
+    agents.sort((a, b) => a.startedAt.localeCompare(b.startedAt) || a.ordinal - b.ordinal);
+    return { checkpoint, agents };
+  }
+
+  async saveCheckpoint(text) {
+    await fs.mkdir(this.dir, { recursive: true, mode: 0o700 });
+    await writeFileAtomic(path.join(this.dir, 'checkpoint.json'), JSON.stringify({ version: 1, parent: this.parent, text }));
+  }
+
+  async markDelivered(id) {
+    const file = path.join(this.dir, `${id}.json`);
+    await withLock(file + '.lock', this.ctx, async () => {
+      const data = await readJsonFile(file);
+      if (data && data.revision === this.revisions.get(id) && !alive(data.pid) && !alive(data.runnerPid)) {
+        await writeFileAtomic(file, JSON.stringify({ ...data, delivered: true }));
+      }
+    });
+  }
+
+  async save(id, { revision, serialized }) {
+    await fs.mkdir(this.dir, { recursive: true, mode: 0o700 });
+    const file = path.join(this.dir, `${id}.json`);
+    await withLock(file + '.lock', this.ctx, async () => {
+      const old = await readJsonFile(file);
+      if (old?.revision !== this.revisions.get(id) ||
+          (old?.status === 'running' && old.pid !== process.pid && alive(old.pid))) {
+        throw new Error('Session changed in another MCP process. Reconnect and check the team map.');
+      }
+      await writeFileAtomic(file, serialized);
+      this.revisions.set(id, revision);
+    });
+  }
+}

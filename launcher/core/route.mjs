@@ -1036,6 +1036,14 @@ function collectRouteCandidates(scheme, task, envState) {
   return { eligible, skipped };
 }
 
+// Resuming a session must keep the original executor. Recheck the user's
+// current permissions without running discovery or choosing a new model.
+export function resumeCandidate(scheme, executorId, readOnly) {
+  if (orchestrationDisabled(scheme) || scheme.subagents?.enabled === false) return;
+  return collectRouteCandidates(scheme, { readOnly }, { gatewayUp: true }).eligible
+    .find(c => c.executor.id === executorId);
+}
+
 /**
  * Pure synchronous routing planner implementing the algorithm in docs/orchestration.md.
  * Exported for both the launcher runtime and the Electron app's "where would this task go" preview.
@@ -1557,7 +1565,7 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
   const accessAdvice = 'For external reads pass exact read_dirs to agent_read. Mac readers can request Git HEAD diff/show, ./dev check and ./dev test changed --plan. Set apple_build on each trusted Xcode test/build turn. Request test results, let the worker choose commands. On blocked, address the reported cause before resuming the same id. Never count partial work as verified.';
   const effortAdvice = 'Choose effort afresh for each task and follow-up. Honor explicit requests. Use the lowest reliable level for the reasoning and risk involved. Raise it for unresolved uncertainty or failed attempts.';
   const batchAdvice = 'Batch independent tasks in jobs with shared cwd. Use agent_read for readers, agent_start for edits or mixed jobs (read_only=true for readers). Use wait_sec=300 instead of polling. Jobs allow fallback by default. Pin explicit requests with allow_model_fallback=false.';
-  const continuity = 'Keep delegating throughout complex work. At integration, review, testing, fixes and final verification, send remaining independent work back to its owners before doing it yourself. Prefer existing IDs: jobs:[{id,task,effort,phase}] or agent_message; send only the delta. Name owners consistently. Use a different reviewer for independent review. Record decisions and next checks in checkpoint. After compaction call agent_list(context=true) before rereading or starting new agents. Stop when verified.';
+  const continuity = 'Keep delegating throughout complex work. At integration, review, testing, fixes and final verification, send remaining independent work back to its owners before doing it yourself. Prefer existing IDs: jobs:[{id,task,effort,phase}] or agent_message; send only the delta. Name owners consistently. Use a different reviewer for independent review. Record decisions and next checks in checkpoint. After compaction, Codex resume or MCP reconnect, call agent_list(context=true) first. Reuse available IDs. Check interrupted work before retrying. Stop when verified.';
   const rawModelRules = Array.isArray(rules.models) ? rules.models : [];
 
   const offeredModelRules = rawModelRules.filter(

@@ -21,8 +21,8 @@ import {
 // Remember the last counters so that a running total is never counted twice.
 const conversationTotals = new Map();
 
-function callUsage(totals, threadId, resumed) {
-  const before = conversationTotals.get(threadId);
+function callUsage(totals, threadId, resumed, previous) {
+  const before = conversationTotals.get(threadId) ?? previous;
   if (totals && threadId) {
     if (!before && conversationTotals.size >= 1000) conversationTotals.delete(conversationTotals.keys().next().value);
     conversationTotals.set(threadId, totals);
@@ -229,8 +229,9 @@ export async function runAntigravity(ctx, opts) {
   const aborted = Boolean(opts.signal?.aborted);
   if (missingReply) run.isComplete = false;
   const refused = missingReply && (denied || /headless mode cannot prompt|auto-denied/i.test(run.stderrTail));
-  opts.onProgress?.({ metrics: {
-    usage: callUsage(metrics.totals(), run.threadId ?? opts.threadId, Boolean(opts.threadId)),
+  const agyTotals = metrics.totals();
+  opts.onProgress?.({ agyTotals, metrics: {
+    usage: callUsage(agyTotals, run.threadId ?? opts.threadId, Boolean(opts.threadId), opts.agyTotals),
     ...(opts.threadId && { usageEstimated: true }),
     permissions: metrics.finish(callStatus(run, { aborted, blocked: refused && !run.quotaError }), run.stderrTail),
   } });

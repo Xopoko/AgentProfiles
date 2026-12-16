@@ -5,6 +5,7 @@ import { EFFORT_LEVELS, ORCHESTRATION_DISABLED_MESSAGE, orchestrationDisabled } 
 import { compactResult, economyTools } from './core/economy.mjs';
 import { defaultJobWait, describeJobs, parseJobs, PHASES } from './core/jobs.mjs';
 import { AgentManager } from './runners/index.mjs';
+import { parentId } from './core/team-store.mjs';
 
 const SERVER_INFO = {
   name: 'orchestration',
@@ -158,7 +159,7 @@ function buildToolDefinitions(startToolDescription) {
         'List all subagents started in this session with their current status, executor, agent, model, elapsed time, and progress.',
       inputSchema: {
         type: 'object',
-        properties: { context: { type: 'boolean', description: 'Compact team map after compaction: owners, decisions, evidence and reusable IDs.' } },
+        properties: { context: { type: 'boolean', description: 'Team map after compaction or restart with owners, decisions, evidence and reusable IDs.' } },
       },
     },
     {
@@ -299,7 +300,7 @@ async function delegate(manager, name, params, context) {
   }
 
   const ids = launches.map(a => a.id).filter(Boolean);
-  if (ids.length && checkpoint !== undefined) manager.checkpoint = checkpoint.trim();
+  if (ids.length && checkpoint !== undefined) await manager.setCheckpoint(checkpoint.trim());
   if (wait && ids.length) {
     const waited = await manager.wait({ ids, timeout_sec: wait, signal });
     if (!batch) return waited.agents[0];
@@ -350,10 +351,22 @@ export function createMcpServer(opts = {}) {
   const depth = Number.parseInt(String(env.ORCHESTRATION_DEPTH ?? '0'), 10) || 0;
   const recursionBlocked = depth >= 1;
 
-  const manager = new AgentManager({
+  const makeManager = () => new AgentManager({
     orchestrator: 'codex',
     ...(opts.managerOpts ?? {}),
   });
+  const manager = makeManager();
+  const teams = new Map();
+  const forThread = (parent) => {
+    if (!parent) return manager;
+    if (!teams.has(parent)) {
+      teams.set(parent, makeManager().connect(parent).catch(err => {
+        teams.delete(parent);
+        throw err;
+      }));
+    }
+    return teams.get(parent);
+  };
 
   /** @type {Map<string | number, AbortController>} */
   const inFlightRequests = new Map();
@@ -475,6 +488,11 @@ export function createMcpServer(opts = {}) {
         }
 
         try {
+          const turn = codexTurn(params._meta);
+          const parentThreadId = parentId(turn.thread_id ?? turn.threadId ?? params._meta?.['x-codex-thread-id']
+            ?? (opts.env ?? opts.managerOpts?.env ?? process.env).CODEX_THREAD_ID);
+          const manager = await forThread(parentThreadId);
+          if (closed) return;
           if (toolName === 'agent_models') {
             const choices = await manager.selectionCatalog(args, { signal: controller.signal });
             sendResult(id, okToolResult(choices, true));
@@ -491,10 +509,8 @@ export function createMcpServer(opts = {}) {
             sendResult(id, okToolResult(result, compact));
           };
           if (['agent_start', 'agent_read', 'agent_message'].includes(toolName)) {
-            const turn = codexTurn(params._meta);
             const callerSandbox = opts.workspaceWriters ? turn.sandbox_mode ?? 'unknown' : undefined;
-            reply(await delegate(manager, toolName, args, { signal: controller.signal, callerSandbox,
-              parentThreadId: turn.thread_id ?? turn.threadId ?? params._meta?.['x-codex-thread-id'] }));
+            reply(await delegate(manager, toolName, args, { signal: controller.signal, callerSandbox, parentThreadId }));
             return;
           }
           if (toolName === 'agent_wait') {
@@ -580,7 +596,7 @@ export function createMcpServer(opts = {}) {
     for (const ctrl of inFlightRequests.values()) ctrl.abort();
     inFlightRequests.clear();
     input.off?.('data', onData);
-    shutdownPromise = manager.stopAll();
+    shutdownPromise = Promise.allSettled([manager.stopAll(), ...[...teams.values()].map(t => t.then(m => m.stopAll()))]);
     return shutdownPromise;
   };
 

@@ -448,6 +448,45 @@ describe('agent runners and exhaustion migration', () => {
     }
   });
 
+  for (const local of [false, true]) {
+    it(`passes the saved ${local ? 'Qwen' : 'AGY'} session to the CLI after reconnecting by owner`, async t => {
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-restart-'));
+      t.after(() => fs.rm(dir, { recursive: true, force: true }));
+      const parent = '12345678-1111-2222-3333-456789012345';
+      const source = { id: 'source', vendor: local ? 'strata' : 'google', kind: local ? 'local' : 'subscription' };
+      const executor = local
+        ? { id: 'q', agent: 'claude-code', source: source.id, model: 'local', models: ['local', 'qwen4'] }
+        : { id: 'g', agent: 'antigravity', source: source.id, model: 'gemini-4-neon-high' };
+      const calls = [];
+      const opts = {
+        home: dir, defaultCwd: dir, platform: 'darwin', env: { HOME: dir, CODEX_THREAD_ID: parent },
+        scheme: { version: 2, sources: [source], subagents: { levels: [{ executors: [executor] }] } },
+        gatewayUp: true, skipPreRunProbe: true,
+        runCommand: async () => ({ stdout: local ? '/usr/bin/claude' : '/usr/bin/agy', stderr: '', exitCode: 0 }),
+        spawn: (_, args) => {
+          calls.push(args);
+          return makeFakeChild({ stdoutLines: local
+            ? [{ type: 'result', subtype: 'success', session_id: 'q-session', result: 'OK' }]
+            : [{ event: 'result', result: { status: 'SUCCESS', conversation_id: 'g-session', response: 'OK' } }] });
+        },
+      };
+      const task = { task: 'Read', name: 'Docs', read_only: true, model: local ? 'qwen4' : executor.model };
+      const first = await new AgentManager(opts).connect(parent);
+      const started = await first.runOnce({ ...task, phase: 'review', effort: 'low' });
+      assert.equal(started.status, 'completed', started.error);
+      await first.stopAll();
+      const second = await new AgentManager(opts).connect(parent);
+      const resumed = await second.runOnce({ ...task, phase: 'verify', effort: 'medium' });
+      assert.equal(resumed.status, 'completed', resumed.error);
+      assert.equal(started.id, resumed.id);
+      const flag = local ? '--resume' : '--conversation';
+      assert.equal(calls.length, 2);
+      assert.ok(!calls[0].includes(flag) && calls[1].includes(flag));
+      assert.equal(calls[1][calls[1].indexOf(flag) + 1], local ? 'q-session' : 'g-session');
+      await second.stopAll();
+    });
+  }
+
   it('lets running subagents finish but starts nothing new while orchestration is off', async (t) => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-disabled-'));
     const gate = Promise.withResolvers();

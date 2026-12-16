@@ -10,7 +10,7 @@ const SOL = 'gpt-6.2-sol';
 const TERRA = 'gpt-6.1-terra';
 const LONG = 'LONG-ANSWER '.repeat(400);
 
-async function harness(t) {
+async function harness(t, chat) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-continuity-'));
   for (const sub of ['app', 'other']) await fs.mkdir(path.join(dir, sub));
   const executor = (id, model) => ({ id, agent: 'codex', source: 'openai', model });
@@ -22,42 +22,61 @@ async function harness(t) {
       levels: [{ id: 'l1', executors: [executor('sol', SOL), executor('terra', TERRA)] }],
     },
   };
-  const input = new PassThrough();
-  const output = new PassThrough();
   const turns = [];
   let threads = 0;
-  const server = createMcpServer({ input, output, env: {}, managerOpts: {
-    home: dir, defaultCwd: dir, env: { USERPROFILE: dir }, scheme,
-    customRunner: async (_, opts) => {
-      // A resumed turn keeps its thread, a fresh session always gets a new one.
-      const threadId = opts.threadId ?? `thread-${++threads}`;
-      turns.push({ ...opts, resumedFrom: opts.threadId, ranOn: threadId });
-      return { answer: LONG + opts.prompt, profile: 'standard', threadId, isComplete: true };
-    },
-  } });
+  let input;
+  let server;
+  const pending = new Map();
+  const connect = () => {
+    input = new PassThrough();
+    const output = new PassThrough();
+    server = createMcpServer({ input, output, env: {}, managerOpts: {
+      home: dir, defaultCwd: dir, env: { USERPROFILE: dir }, scheme,
+      customRunner: async (_, opts) => {
+        // A resumed turn keeps its thread, a fresh session always gets a new one.
+        const threadId = opts.threadId ?? `thread-${++threads}`;
+        turns.push({ ...opts, resumedFrom: opts.threadId, ranOn: threadId });
+        if (opts.prompt.includes('HANG')) {
+          await new Promise((_, reject) => opts.signal.addEventListener('abort', () => reject(new Error('stopped')), { once: true }));
+        }
+        const reported = opts.prompt.includes('LOST') ? undefined : opts.prompt.includes('SWAP') ? 'foreign' : threadId;
+        if (reported) opts.onProgress?.({ threadId: reported });
+        return { answer: LONG + opts.prompt, profile: 'standard', threadId: reported, isComplete: true };
+      },
+    } });
+    let buffer = '';
+    output.on('data', (chunk) => {
+      const lines = (buffer + chunk).split('\n');
+      buffer = lines.pop();
+      for (const line of lines.filter(Boolean)) {
+        const message = JSON.parse(line);
+        pending.get(message.id)?.(message);
+        pending.delete(message.id);
+      }
+    });
+    server.start();
+  };
+  connect();
   t.after(async () => {
     await server.shutdown();
-    await fs.rm(dir, { recursive: true, force: true });
+    // With a custom runner, shutdown does not wait for final reports.
+    await fs.rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 20 });
   });
-
-  const pending = new Map();
-  let buffer = '';
-  output.on('data', (chunk) => {
-    const lines = (buffer + chunk).split('\n');
-    buffer = lines.pop();
-    for (const line of lines.filter(Boolean)) {
-      const message = JSON.parse(line);
-      pending.get(message.id)?.(message);
-      pending.delete(message.id);
-    }
-  });
-  server.start();
+  // A new server shares only the home directory with the previous one.
+  const restart = async (nextChat = chat) => {
+    await server.shutdown();
+    chat = nextChat;
+    connect();
+  };
   let nextId = 0;
   const text = async (name, args) => {
     const { result, error } = await new Promise((resolve) => {
       pending.set(++nextId, resolve);
       input.write(JSON.stringify({
-        jsonrpc: '2.0', id: nextId, method: 'tools/call', params: { name, arguments: args },
+        jsonrpc: '2.0', id: nextId, method: 'tools/call', params: {
+          name, arguments: args,
+          ...(chat && { _meta: { 'x-codex-turn-metadata': JSON.stringify({ thread_id: chat }) } }),
+        },
       }) + '\n');
     });
     if (error) throw new Error(error.message);
@@ -68,7 +87,7 @@ async function harness(t) {
   const run = (name, args) => call(name, { effort: 'low', wait_sec: 10, ...args });
   const batch = async (name, args) => (await call(name, { wait_sec: 10, ...args })).agents;
   const turnOf = word => turns.find(turn => turn.prompt.includes(word));
-  return { dir, turns, text, call, run, batch, turnOf };
+  return { dir, scheme, turns, text, call, run, batch, turnOf, restart };
 }
 
 describe('session continuity over MCP', { timeout: 30_000 }, () => {
@@ -217,4 +236,181 @@ describe('session continuity over MCP', { timeout: 30_000 }, () => {
       assert.ok(!turnOf('REPAIR').resumedFrom);
     });
   }
+
+  const CHAT = '11111111-2222-4333-8444-555555555555';
+  const OTHER = '99999999-8888-4777-8666-555555555555';
+  const team = async (call) => {
+    const { checkpoint, agents } = await call('agent_list', { context: true });
+    return { checkpoint, agents: agents.map(a => [a.id, a.phase, a.turns]) };
+  };
+
+  it('restores the checkpoint, sessions and turns of the same chat after a restart', async t => {
+    const { turns, call, run, batch, turnOf, restart } = await harness(t, CHAT);
+    const writer = await run('agent_start', { ...owner, task: 'BUILD', phase: 'develop', checkpoint: 'API frozen' });
+    const reader = await run('agent_read', { task: 'INSPECT', name: 'Reader', cwd: 'app', phase: 'review' });
+    await run('agent_message', { id: writer.id, message: 'REPAIR', phase: 'fix' });
+    const before = await team(call);
+
+    await restart();
+    assert.deepEqual(await team(call), before);
+    assert.deepEqual(before, {
+      checkpoint: 'API frozen', agents: [[writer.id, 'fix', 2], [reader.id, 'review', 1]],
+    });
+    assert.equal(turns.length, 3);
+
+    const agents = await batch('agent_start', { cwd: 'app', jobs: [
+      { id: writer.id, task: 'AGAIN', effort: 'low', phase: 'integrate' },
+      { id: reader.id, task: 'RECHECK', effort: 'low', phase: 'verify' },
+    ] });
+    assert.deepEqual(agents.map(a => [a.id, a.status]), [[writer.id, 'completed'], [reader.id, 'completed']]);
+    assert.equal(turnOf('AGAIN').resumedFrom, turnOf('BUILD').ranOn);
+    assert.equal(turnOf('RECHECK').resumedFrom, turnOf('INSPECT').ranOn);
+    assert.deepEqual([turnOf('AGAIN').readOnly, turnOf('RECHECK').readOnly], [false, true]);
+
+    // Turns made after one restoration must survive the next one too.
+    await restart();
+    assert.deepEqual((await team(call)).agents, [[writer.id, 'integrate', 3], [reader.id, 'verify', 2]]);
+    assert.equal(turns.length, 5);
+  });
+
+  it('reuses a restored owner by name on the first call after a restart', async t => {
+    const { run, turnOf, restart } = await harness(t, CHAT);
+    const first = await run('agent_start', { ...owner, task: 'BUILD', phase: 'develop' });
+    await restart();
+    const fix = await run('agent_start', { ...owner, task: 'REPAIR', phase: 'fix' });
+    assert.equal(fix.id, first.id);
+    assert.equal(turnOf('REPAIR').resumedFrom, turnOf('BUILD').ranOn);
+  });
+
+  it('does not relaunch interrupted or queued work on restoration', async t => {
+    const { turns, call, run, restart } = await harness(t, CHAT);
+    const done = await run('agent_start', { task: 'BUILD', phase: 'develop' });
+    const { id } = await run('agent_start', { task: 'HANG', phase: 'test', wait_sec: 0 });
+    await run('agent_message', { id, message: 'QUEUED', wait_sec: 0 });
+    while (turns.length < 2) await new Promise(resolve => setImmediate(resolve));
+
+    await restart();
+    const { agents } = await call('agent_list', { context: true });
+    assert.ok(agents.some(a => a.id === done.id));
+    assert.ok(agents.every(a => a.status !== 'running'));
+    await call('agent_wait', { timeout_sec: 1 });
+    assert.equal(turns.length, 2);
+  });
+
+  it('keeps a chat invisible to another chat and to calls without a chat ID', async t => {
+    const { turns, call, run, batch, turnOf, restart } = await harness(t, CHAT);
+    const first = await run('agent_start', { ...owner, task: 'BUILD', phase: 'develop', checkpoint: 'PRIVATE' });
+    for (const [label, chat] of [['OTHER', OTHER], ['NOCHAT', null]]) {
+      await restart(chat);
+      assert.deepEqual(await team(call), { checkpoint: undefined, agents: [] }, label);
+      const launched = turns.length;
+      const [denied] = await batch('agent_start', {
+        cwd: 'app', jobs: [{ id: first.id, task: 'STEAL', effort: 'low', phase: 'fix' }],
+      });
+      assert.equal(denied.status, 'failed', label);
+      await assert.rejects(run('agent_message', { id: first.id, message: 'STEAL' }), undefined, label);
+      assert.equal(turns.length, launched, label);
+      const own = await run('agent_start', { ...owner, task: label, phase: 'fix', checkpoint: label });
+      assert.notEqual(own.id, first.id, label);
+      assert.ok(!turnOf(label).resumedFrom, label);
+    }
+    await restart(CHAT);
+    assert.deepEqual(await team(call), { checkpoint: 'PRIVATE', agents: [[first.id, 'develop', 1]] });
+  });
+
+  const reusable = async call => (await call('agent_list', { context: true })).agents.map(a => [a.id, a.reusable]);
+
+  it('isolates broken records and prevents overlapping CLI sessions after an abrupt exit', async t => {
+    const { dir, scheme, turns, run, call, restart } = await harness(t, CHAT);
+    scheme.sources[0].unusedSetting = 'private-setting';
+    const { id } = await run('agent_start', { task: 'BUILD', apple_build: true });
+    const other = await run('agent_read', { task: 'REVIEW' });
+    const root = path.join(dir, '.orchestration', 'teams', CHAT);
+    const [workspace] = await fs.readdir(root);
+    const file = path.join(root, workspace, `${id}.json`);
+    const saved = await fs.readFile(file, 'utf8');
+    assert.ok(!saved.includes('private-setting'));
+    if (process.platform !== 'win32') assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
+    await fs.writeFile(path.join(root, workspace, `${other.id}.json`), '{');
+    const interrupted = { ...JSON.parse(saved), status: 'running', delivered: false };
+    await fs.writeFile(file, JSON.stringify({ ...interrupted, runnerPid: process.pid }));
+    await restart();
+    assert.deepEqual(await reusable(call), [[id, false]]);
+    await assert.rejects(run('agent_message', { id, message: 'DUPLICATE' }), /still active/);
+    await fs.writeFile(file, JSON.stringify(interrupted));
+    await restart();
+    const { agents } = await call('agent_wait', { timeout_sec: 0 });
+    assert.equal(agents[0].status, 'cut off');
+    assert.equal(turns.length, 2);
+    await restart();
+    assert.deepEqual((await call('agent_wait', { timeout_sec: 0 })).agents, []);
+    await run('agent_message', { id, message: 'CHECK' });
+    assert.equal(turns[2].resumedFrom, turns[0].ranOn);
+    assert.equal(turns[2].appleBuild, false);
+  });
+
+  it('refuses a restored writer after its source, executor or sandbox changed', async t => {
+    const { dir, scheme, turns, call, run, batch, restart } = await harness(t, CHAT);
+    const { id } = await run('agent_start', { ...owner, task: 'BUILD', phase: 'develop' });
+    const original = structuredClone(scheme);
+    const changes = {
+      'source home': () => { scheme.sources[0].home = path.join(dir, 'other'); },
+      'executor off': () => { scheme.subagents.levels[0].executors[0].off = true; },
+      'read-only sandbox': () => { scheme.subagents.sandbox = 'read-only'; },
+    };
+    for (const [label, change] of Object.entries(changes)) {
+      change();
+      await restart();
+      assert.deepEqual(await reusable(call), [[id, false]], label);
+      const [denied] = await batch('agent_start', { jobs: [{ id, task: 'FIX', effort: 'low', phase: 'fix' }] });
+      assert.equal(denied.status, 'failed', label);
+      await assert.rejects(run('agent_start', { id, task: 'FIX', phase: 'fix' }), undefined, label);
+      await assert.rejects(run('agent_message', { id, message: 'FIX' }), undefined, label);
+      assert.deepEqual(await reusable(call), [[id, false]], label);
+      assert.equal(turns.length, 1, label);
+      Object.assign(scheme, structuredClone(original));
+    }
+    // Restoring the settings makes the same session available again.
+    await restart();
+    assert.deepEqual(await reusable(call), [[id, true]]);
+    await run('agent_start', { id, task: 'FIX', phase: 'fix' });
+    assert.equal(turns[1].resumedFrom, turns[0].ranOn);
+  });
+
+  for (const mode of ['live', 'restored']) {
+    it(`never replaces a lost or changed CLI session silently (${mode})`, async t => {
+      const { turns, call, run, turnOf, restart } = await harness(t, CHAT);
+      const kept = await run('agent_start', { task: 'BUILD', phase: 'develop' });
+      const lost = await run('agent_start', { task: 'LOST', phase: 'develop' });
+      if (mode === 'restored') await restart();
+      const swapped = await run('agent_start', { id: kept.id, task: 'SWAP', phase: 'fix' });
+      assert.equal(swapped.status, 'failed');
+      assert.match(swapped.error, /session ID/);
+      const next = await run('agent_start', { id: kept.id, task: 'NEXT', phase: 'fix' });
+      assert.equal(next.status, 'completed');
+      assert.equal(turnOf('NEXT').resumedFrom, turnOf('BUILD').ranOn);
+
+      assert.deepEqual(await reusable(call), [[kept.id, true], [lost.id, false]]);
+      await assert.rejects(run('agent_start', { id: lost.id, task: 'AFTER', phase: 'fix' }), /session ID/);
+      assert.equal(turns.length, 4);
+    });
+  }
+
+  it('does not repeat delivered results after a restart but returns them in full by id', async t => {
+    const { turns, call, run, restart } = await harness(t, CHAT);
+    const seen = await run('agent_start', { task: 'BUILD', phase: 'develop' });
+    const fresh = await run('agent_start', { task: 'PENDING', phase: 'test', wait_sec: 0 });
+    // Listing the result does not mark it as delivered. Shutdown must flush it.
+    while ((await call('agent_list')).agents.some(a => a.status === 'running')) {
+      await new Promise(resolve => setImmediate(resolve));
+    }
+    const waitIds = async () => (await call('agent_wait', { timeout_sec: 5 })).agents.map(a => a.id);
+    await restart();
+    assert.deepEqual(await waitIds(), [fresh.id]);
+    await restart();
+    assert.deepEqual(await waitIds(), []);
+    const { agents } = await call('agent_wait', { ids: [seen.id, fresh.id], full: true });
+    assert.deepEqual(agents.map(a => a.answer), [LONG + 'BUILD', LONG + 'PENDING']);
+    assert.equal(turns.length, 2);
+  });
 });

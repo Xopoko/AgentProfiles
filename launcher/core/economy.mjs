@@ -6,7 +6,7 @@ export function economyTools(tools, mode) {
     agent_start: 'Delegate across phases. Prefer jobs with existing IDs. Same name + new phase can reuse its owner.',
     agent_message: 'Send only changes to an existing session. Queues if busy.',
     agent_wait: 'Wait for pending results or specified ids. Use full with ids for unabridged reports.',
-    agent_list: 'Session status. After compaction use context=true for the team map.',
+    agent_list: 'Session status. After compaction or restart use context=true for the team map.',
     agent_stop: 'Cancel and discard queued messages.',
   };
   for (const tool of tools) {

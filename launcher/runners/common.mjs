@@ -364,7 +364,7 @@ export async function stopChild(ctx, child) {
  * @param {{
  *   onEvent: (ev: any, run: any) => { activity?: string, note?: string } | void,
  *   onStderr?: (chunk: string, run: any) => void,
- *   onProgress?: (info: { activity: string, note?: string, commands: number, files: string[], threadId?: string }) => void,
+ *   onProgress?: (info: { activity?: string, note?: string, commands?: number, files?: string[], threadId?: string, runnerPid?: number }) => void,
  *   signal?: AbortSignal,
  * }} callbacks
  */
@@ -402,6 +402,7 @@ export async function runStreamingProcess(ctx, spec, callbacks) {
     throw new LaunchFailed(err instanceof Error ? err.message : String(err));
   }
 
+  if (child.pid) callbacks.onProgress?.({ runnerPid: child.pid });
   let activity = 'starting';
   let stdoutBuf = '';
 
