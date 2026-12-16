@@ -1,4 +1,4 @@
-import { agentLabel, routerSourceRule } from './catalog.js';
+import { agentLabel, isOwnStrata, routerSourceRule } from './catalog.js';
 import {
   accountReserve, formatResetLabel, modelQuota, quotaPercent, isEstimatedMark, windowLabel,
 } from './format.js';
@@ -35,12 +35,17 @@ export function agentMissing(agentId, catalog) {
   return Boolean(agent && agent.installed === false && agents.some((item) => item?.installed));
 }
 
+// A file written before the rename keeps the switch under autoStartCyberfrost.
+export function startsQwen4(scheme) {
+  return (scheme?.subagents?.autoStartQwen4 ?? scheme?.subagents?.autoStartCyberfrost) === true;
+}
+
 export function executorStatus(
   executor,
   source,
   sourceStatus,
   nowMs = Date.now(),
-  { subagentsEnabled = true, appOff = false, autoStartCyberfrost = false, gateway, statuses, catalog } = {},
+  { subagentsEnabled = true, appOff = false, autoStartQwen4 = false, gateway, statuses, catalog } = {},
 ) {
   if (!executor || typeof executor !== 'object') return state('unavailable', 'Некорректная запись исполнителя');
   if (executor.off) return state('disabled', 'Исполнитель выключен');
@@ -88,8 +93,7 @@ export function executorStatus(
   if (problem?.blocking) return state('blocked', error || problem.label, { problem: code, label: problem.label });
 
   if (source.kind === 'local') {
-    if (autoStartCyberfrost && source.vendor === 'strata' &&
-        (!source.url || /^http:\/\/(127\.0\.0\.1|localhost):8081(\/v1)?\/?$/i.test(source.url.trim())) &&
+    if (autoStartQwen4 && isOwnStrata(source) &&
         (sourceStatus?.ok === false || sourceStatus?.loaded === false)) {
       return state('ready', 'Qwen 4 запустится при получении задачи');
     }

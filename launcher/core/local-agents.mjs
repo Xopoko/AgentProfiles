@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { writeFileAtomic } from './paths.mjs';
 import { withLock } from './scheme.mjs';
 
@@ -8,9 +9,13 @@ export function localRoute(route) {
   return route.sourceConfig?.kind === 'local' || route.sourceConfig?.vendor === 'strata';
 }
 
-export function startsCyberfrost(scheme, source) {
-  return scheme.subagents?.autoStartCyberfrost === true && source?.vendor === 'strata' &&
+export function loopbackStrata(source) {
+  return source?.vendor === 'strata' &&
     (!source.url || /^http:\/\/(127\.0\.0\.1|localhost):8081(\/v1)?\/?$/i.test(source.url.trim()));
+}
+
+export function startsQwen4(scheme, source) {
+  return (scheme.subagents?.autoStartQwen4 ?? scheme.subagents?.autoStartCyberfrost) === true && loopbackStrata(source);
 }
 
 // Shared with the Claude Code mod. Each running local agent owns one entry,
@@ -43,11 +48,10 @@ export async function reserveLocalAgent(ctx, subagents) {
   };
 }
 
-// The installed client serializes starts across processes, verifies the model
-// and refuses to replace a different server on the PC.
-export async function ensureCyberfrost(ctx, signal) {
-  const client = path.join(ctx.home, '.local', 'bin', 'local-model');
-  const result = await ctx.runCommand(client, ['start'], {
+// The same helper serves the launcher and the Claude plugin. It locks across processes.
+export async function ensureQwen4(ctx, signal) {
+  const client = fileURLToPath(new URL('./start-qwen4.py', import.meta.url));
+  const result = await ctx.runCommand('/usr/bin/python3', ['-I', client], {
     env: { HOME: ctx.home, PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',
       ...(ctx.env.SSH_AUTH_SOCK && { SSH_AUTH_SOCK: ctx.env.SSH_AUTH_SOCK }) },
     timeoutMs: 540_000, signal,

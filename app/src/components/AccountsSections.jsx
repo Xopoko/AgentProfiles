@@ -7,7 +7,7 @@ import { AgentGlyph } from './nodes/AgentGlyph.jsx';
 
 const SERVICE_NAMES = { gateway: 'Шлюз лимитов', strata: 'Strata', ollama: 'Ollama' };
 const LEAD_AGENTS = new Set(['claude-code', 'codex']);
-const DISPLAY_ORDER = ['claude-code', 'codex', 'antigravity', 'copilot', 'opencode', 'qwen'];
+const DISPLAY_ORDER = ['claude-code', 'codex', 'antigravity', 'copilot', 'freehand', 'opencode', 'qwen'];
 
 function agoLabel(updatedAt, nowMs) {
   const seconds = Math.max(0, Math.floor((nowMs - updatedAt) / 1000));

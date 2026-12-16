@@ -4,7 +4,7 @@ import { antigravityQuotaGroup, antigravityQuotaWindows, assembleReserveSnapshot
 import { createContext } from './paths.mjs';
 import { smartSnapshot, routeEvidence } from './smart.mjs';
 import { executorNeedsGateway, orchestrationDisabled, planRoute, planningState } from './route.mjs';
-import { startsCyberfrost } from './local-agents.mjs';
+import { startsQwen4 } from './local-agents.mjs';
 import { readUsage } from './scheme.mjs';
 
 const KINDS = Object.freeze({ writers: { readOnly: false }, readOnly: { readOnly: true } });
@@ -58,7 +58,7 @@ function unavailableFrom(scheme, status) {
   const ids = new Set();
   const strataDown = status?.services?.strata?.up === false;
   for (const source of Array.isArray(scheme?.sources) ? scheme.sources : []) {
-    if (source?.kind !== 'local' || startsCyberfrost(scheme, source)) continue;
+    if (source?.kind !== 'local' || startsQwen4(scheme, source)) continue;
     if (status?.sources?.[source.id]?.ok === false || (strataDown && source.vendor === 'strata')) ids.add(source.id);
   }
   return ids;

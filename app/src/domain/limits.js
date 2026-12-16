@@ -80,6 +80,11 @@ export function otherLocalModel(executor, source, reading) {
   if (!executor?.model || executor.agent === 'claude-code' || reading?.ok !== true) return '';
   const want = bareModel(executor.model);
   if (source?.vendor === 'strata') {
+    // FreeHand names the served model (qwen4-35b-a3b), not its family (qwen4).
+    if (executor.agent === 'freehand') {
+      if (reading.model) return bareModel(reading.model) === want ? '' : String(reading.model);
+      if (reading.family && want.startsWith(`${bareModel(reading.family)}-`)) return '';
+    }
     return reading.family && bareModel(reading.family) !== want ? String(reading.model || reading.family) : '';
   }
   if (Array.isArray(reading.models) && reading.models.length) {

@@ -114,6 +114,8 @@ export function agentDisplayName(agent) {
       return 'Codex';
     case 'antigravity':
       return 'Gemini';
+    case 'freehand':
+      return 'FreeHand';
     case 'copilot':
       return 'Copilot';
     case 'claude-code':
@@ -645,7 +647,7 @@ export async function saveOrchestrationReport(ctx, rec) {
       rec.status === 'running'
         ? 'Still running when this file was written.'
         : `The run stopped before ${displayName} finished its turn.`,
-      `Continue with \`${resumeCmd}\`.`,
+      rec.agent === 'freehand' ? 'Resume this agent through AgentProfiles.' : `Continue with \`${resumeCmd}\`.`,
     );
   }
 

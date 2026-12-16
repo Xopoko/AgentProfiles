@@ -232,7 +232,7 @@ type CodexDefaults = { model: string; effort: string }
 type SandboxMode = 'full-access' | 'workspace-write' | 'read-only'
 type RoutingSettings = {
   localLimit?: number
-  autoStartCyberfrost?: boolean
+  autoStartQwen4?: boolean
   fromScheme: boolean
   sources: Map<string, SchemeSource>
   executors: SchemeExecutor[]
@@ -1270,7 +1270,7 @@ type LocalSlot = { release(): Promise<void> }
 async function takeLocalSlot($: EngineInterface, src?: SchemeSource): Promise<LocalSlot> {
   const path = `${orchestrationHome}/local-agents.json`
   const token = crypto.randomUUID()
-  const { localLimit = 2, autoStartCyberfrost } = routingSettings
+  const { localLimit = 2, autoStartQwen4 } = routingSettings
   const update = (op: 'acquire' | 'renew' | 'release') => withUsageLock($, path, async () => {
     let data: unknown
     try { data = JSON.parse(await $.fs.read(path)) }
@@ -1307,11 +1307,10 @@ async function takeLocalSlot($: EngineInterface, src?: SchemeSource): Promise<Lo
     await update('release').catch(() => {})
   }
   try {
-    if (autoStartCyberfrost && src?.vendor === 'strata' &&
+    if (!isWindows && autoStartQwen4 && src?.vendor === 'strata' &&
         serviceBase(src.url || STRATA_URL, true) === 'http://127.0.0.1:8081') {
-      const home = await $.env.get('HOME')
-      if (!home) throw new Error('Не найдена домашняя папка для запуска Local-Model.')
-      const start = await $.process.run([`${home}/.local/bin/local-model`, 'start'], { env: HIDDEN_ENV, timeoutMs: 540_000 })
+      const helper = '/Applications/AgentProfiles.app/Contents/Resources/launcher/core/start-qwen4.py'
+      const start = await $.process.run(['/usr/bin/python3', '-I', helper], { env: HIDDEN_ENV, timeoutMs: 540_000 })
       if (start.exitCode !== 0) throw new Error('Не удалось запустить Qwen 4 на ПК. ' + start.stderr.trim().slice(-400))
     }
     return { release }
@@ -3585,7 +3584,7 @@ async function* ensureStrata(
   const deadline = await $.clock.now() + STRATA_START_TIMEOUT
   yield 'Local · starting Strata'
   signal.throwIfAborted()
-  const start = await $.process.run(['pwsh', '-NoProfile', '-WindowStyle', 'Hidden', '-File', script, 'start', 'strata', 'local-model'], {
+  const start = await $.process.run(['pwsh', '-NoProfile', '-WindowStyle', 'Hidden', '-File', script, 'start', 'strata', 'original'], {
     env: HIDDEN_ENV, timeoutMs: Math.max(1, deadline - await $.clock.now()),
   })
   if (start.exitCode !== 0) throw new Error('Strata failed to start. ' + (start.stderr.trim() || start.stdout.trim()))
@@ -3997,7 +3996,7 @@ let settingsQueue = Promise.resolve()
 
 type ParsedScheme = {
   localLimit?: number
-  autoStartCyberfrost?: boolean
+  autoStartQwen4?: boolean
   sources: Map<string, SchemeSource>
   executors: SchemeExecutor[]
   enabled: boolean
@@ -4103,7 +4102,7 @@ function parseSchemeFile($: EngineInterface, path: string, text: string | undefi
   }
 
   let localLimit = 2
-  let autoStartCyberfrost = false
+  let autoStartQwen4 = false
   let enabled = true
   let writeMode: SandboxMode = 'workspace-write'
   const executors: SchemeExecutor[] = []
@@ -4114,7 +4113,7 @@ function parseSchemeFile($: EngineInterface, path: string, text: string | undefi
     if (typeof sub.localLimit === 'number' && Number.isInteger(sub.localLimit) && sub.localLimit >= 1 && sub.localLimit <= 32) {
       localLimit = sub.localLimit
     }
-    autoStartCyberfrost = sub.autoStartCyberfrost === true
+    autoStartQwen4 = (sub.autoStartQwen4 ?? sub.autoStartCyberfrost) === true
     if (!isOptionalBoolean(sub.enabled)) return fail('Invalid subagents.enabled.')
     if (sub.enabled !== undefined) enabled = sub.enabled
     if (sub.sandbox !== undefined) {
@@ -4230,7 +4229,7 @@ function parseSchemeFile($: EngineInterface, path: string, text: string | undefi
     rules = { guide: raw.rules.guide, models: ruleModels, selection }
   }
 
-  return { sources, executors, enabled, localLimit, autoStartCyberfrost, writeMode, claudeChain: schemeClaudeChain, claudeSource, claudeOff, rules }
+  return { sources, executors, enabled, localLimit, autoStartQwen4, writeMode, claudeChain: schemeClaudeChain, claudeSource, claudeOff, rules }
 }
 
 async function synthesiseEnvScheme($: EngineInterface) {
@@ -4429,7 +4428,7 @@ async function applySettings($: EngineInterface, path: string, text: string | un
     mainAccountIds,
     writeMode,
     localLimit: parsed?.localLimit,
-    autoStartCyberfrost: parsed?.autoStartCyberfrost,
+    autoStartQwen4: parsed?.autoStartQwen4,
     claudeSource: parsed?.claudeSource,
     accountConfigError,
     rules,

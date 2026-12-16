@@ -14,7 +14,7 @@ const providersJson = (...models: { id: string; provider: string }[]) => JSON.st
 })
 const mainThread = '01234567-89ab-cdef-0123-456789abcdef'
 const secondThread = '22222222-2222-2222-2222-222222222222'
-const qwen = { id: 'qwen4', provider: 'strata', wireModel: 'local-model-35b' }
+const qwen = { id: 'qwen4', provider: 'strata', wireModel: 'qwen4-35b-a3b' }
 const conversation = 'ab012345-6789-4abc-8012-3456789abcde'
 const geminiPrompt = (request: ProcessSpawnRequest) => JSON.parse(request.input ?? '').message.content as string
 
@@ -223,7 +223,7 @@ function fixture($: Engine, on: On) {
       supportCalls.push([...e.argv])
       return result(JSON.stringify({ loaded: strataHealth(), ...(localModel ? { model: localModel } : {}) }))
     }
-    if (e.argv[0] === root + '/.local/bin/local-model') {
+    if (e.argv[0] === '/usr/bin/python3') {
       supportCalls.push([...e.argv])
       return result('ready')
     }
@@ -1077,7 +1077,7 @@ check('Strata starts when down and a second local agent queues behind the first'
     expect(f.mutexCloses).toBe(2)
     expect((await first).chunks.some(chunk => chunk.kind === 'thinking' && chunk.text.includes('Local · waiting for Strata'))).toBe(true)
     expect(f.supportCalls.map(argv => argv[0])).toEqual(['curl', 'pwsh', 'curl', 'curl', 'curl'])
-    expect(f.supportCalls[1]).toEqual(['pwsh', '-NoProfile', '-WindowStyle', 'Hidden', '-File', script, 'start', 'strata', 'local-model'])
+    expect(f.supportCalls[1]).toEqual(['pwsh', '-NoProfile', '-WindowStyle', 'Hidden', '-File', script, 'start', 'strata', 'original'])
   } finally {
     release()
     await first
@@ -3464,7 +3464,7 @@ check('native Qwen shares the launcher limit and starts the PC only after admiss
   await f.spawn({}, 'available')
   await f.step(0, 'available')
   expect(f.engineSteps.map(s => s.model)).toEqual(['local'])
-  expect(f.supportCalls).toEqual([[f.root + '/.local/bin/local-model', 'start']])
+  expect(f.supportCalls).toEqual([['/usr/bin/python3', '-I', '/Applications/AgentProfiles.app/Contents/Resources/launcher/core/start-qwen4.py']])
   expect(JSON.parse(f.files.get(file)!)).toEqual({})
 })
 

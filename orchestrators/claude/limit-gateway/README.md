@@ -34,7 +34,7 @@
 {
   "claudeChain": ["claude-fable-5-2", "claude-opus-5-5"],
   "localFallback": false,
-  "local": { "port": 8081, "requiredAlias": "local-model-35b" }
+  "local": { "port": 8081, "requiredAlias": "qwen4-35b-a3b" }
 }
 ```
 

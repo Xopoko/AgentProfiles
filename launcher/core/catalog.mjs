@@ -24,7 +24,12 @@ const AGENT_SPECS = [
   { id: 'opencode', cli: 'opencode' },
   { id: 'qwen', cli: 'qwen' },
   { id: 'antigravity', cli: 'agy' },
+  { id: 'freehand', cli: 'freehand', envOverride: 'CODEX_SUBAGENTS_FREEHAND_BIN' },
 ];
+
+const LOCAL_STRATA_API = /^http:\/\/(?:127\.0\.0\.1|localhost):8081\/v1\/?$/i;
+// `name` or `org/name`; anything else (file paths, URLs) must not reach the catalog.
+const PUBLIC_MODEL_ID = /^[a-z0-9][\w.-]*(?:\/[a-z0-9][\w.-]*)?$/i;
 
 const EFFORT_ORDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 
@@ -130,10 +135,11 @@ function unixFallbacks(ctx, spec) {
 /**
  * Resolve an agent CLI binary path on the current platform.
  * @param {ReturnType<typeof createContext>} ctx
- * @param {'codex' | 'claude-code' | 'copilot' | 'opencode' | 'qwen' | 'antigravity'} agentId
+ * @param {'codex' | 'claude-code' | 'copilot' | 'opencode' | 'qwen' | 'antigravity' | 'freehand'} agentId
  * @returns {Promise<string | null>}
  */
 export async function resolveAgentBinary(ctx, agentId) {
+  if (agentId === 'freehand' && ctx.platform !== 'darwin') return null;
   const spec = AGENT_SPECS.find((s) => s.id === agentId);
   if (!spec) return null;
 
@@ -321,6 +327,20 @@ export async function readCopilotProviders(ctx) {
     byProvider[provider].push(item);
   }
   return byProvider;
+}
+
+/**
+ * Read the freehand model from ~/.freehand/config.json when it points at the local Strata.
+ * Only the public model id and name are returned, never the config path, keys or URL.
+ * @param {ReturnType<typeof createContext>} ctx
+ * @returns {Promise<Array<{ id: string, name: string }>>}
+ */
+async function readFreehandStrataModels(ctx) {
+  const config = await readJsonFile(path.join(ctx.home, '.freehand', 'config.json'));
+  if (config?.provider !== 'openai-chat') return [];
+  if (typeof config.api_base !== 'string' || !LOCAL_STRATA_API.test(config.api_base.trim())) return [];
+  const id = typeof config.model === 'string' ? config.model.trim() : '';
+  return PUBLIC_MODEL_ID.test(id) ? [{ id, name: id === 'qwen4-35b-a3b' ? 'Qwen 4 35B A3B' : humanModelName(id) }] : [];
 }
 
 async function fetchJsonWithTimeout(ctx, url, timeoutMs = 3000) {
@@ -589,6 +609,11 @@ export async function catalog(envOpts = {}) {
 
   if (ollamaModels.length > 0) {
     models.opencode = { ollama: ollamaModels };
+  }
+
+  const freehandModels = await readFreehandStrataModels(ctx);
+  if (freehandModels.length > 0) {
+    models.freehand = { strata: freehandModels };
   }
 
   return {

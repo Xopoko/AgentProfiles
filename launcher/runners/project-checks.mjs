@@ -121,17 +121,18 @@ async function hasDev(root) {
   return !!(stat?.isFile() && (stat.mode & 0o111));
 }
 
-export async function withProjectChecks(ctx, opts, run) {
+export async function withProjectChecks(ctx, opts, run, { readerShell = false } = {}) {
   const reader = opts.readOnly || opts.sandbox === 'read-only';
   if (ctx.platform !== 'darwin' || process.platform !== 'darwin' || !opts.cwd ||
     (!reader && !(opts.sandbox === 'workspace-write' && opts.appleBuild === true))) return run(ctx, opts);
   const root = await fs.realpath(opts.cwd);
   const dev = await hasDev(root);
-  if (!reader && !dev) return run(ctx, opts);
+  if ((!reader || readerShell) && !dev) return run(ctx, opts);
 
   const marker = 'AP_CHECK_' + randomBytes(4).toString('hex');
   const operations = reader
-    ? 'No shell. Allowed: git diff HEAD [-- relative/path], git show HEAD:relative/path' +
+    ? (readerShell ? 'Use the sandboxed shell to read current files. Optional checks: ' : 'No shell. Allowed: ') +
+      'git diff HEAD [-- relative/path], git show HEAD:relative/path' +
       (dev ? ', ./dev check (isolated source copy), ./dev test changed --plan' : '')
     : 'For iOS Simulator use ONLY this request, never Bash or previous logs. Allowed: ./dev test -d UDID Suite1 Suite2 or ./dev ui -d UDID Suite (phone/pad also accepted)';
   const example = reader ? 'git diff HEAD' : './dev test -d phone ExampleTests';

@@ -70,6 +70,13 @@ export const AGENT_META = {
     defaultEfforts: [],
     vendors: ['github', 'strata', 'ollama'],
   },
+  freehand: {
+    id: 'freehand',
+    label: 'FreeHand',
+    family: 'freehand',
+    defaultEfforts: [],
+    vendors: ['strata'],
+  },
   opencode: {
     id: 'opencode',
     label: 'OpenCode',
@@ -86,6 +93,16 @@ export const AGENT_META = {
   },
 };
 
+// FreeHand asks Strata for the model by its server id, past the gateway and Copilot's providers.
+const FREEHAND_MODEL = 'qwen4-35b-a3b';
+const FREEHAND_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+
+// The Strata of this computer. A source without a URL means this address, as in the core.
+export function isOwnStrata(source) {
+  if (source?.kind !== 'local' || source.vendor !== 'strata') return false;
+  return !source.url || /^http:\/\/(127\.0\.0\.1|localhost):8081(\/v1)?\/?$/i.test(String(source.url).trim());
+}
+
 export const KNOWN_MODELS = [
   { id: 'gpt-6.2-sol', label: 'Sol 6.2', vendor: 'openai', efforts: ['low', 'medium', 'high', 'xhigh'] },
   { id: 'gpt-6.2-astra', label: 'Astra 6.2', vendor: 'openai', efforts: ['low', 'medium', 'high', 'xhigh'] },
@@ -98,6 +115,7 @@ export const KNOWN_MODELS = [
   { id: 'gemini-4-neon-medium', label: 'Gemini 4 Neon · med', vendor: 'google', efforts: ['low', 'medium', 'high', 'xhigh'] },
   { id: 'auto', label: 'Auto', vendor: 'other', agents: ['copilot'], efforts: [] },
   { id: 'qwen4', label: 'Qwen 4', vendor: 'local', efforts: [] },
+  { id: FREEHAND_MODEL, label: 'Qwen 4 35B A3B', vendor: 'local', agents: ['freehand'], efforts: [] },
   { id: 'local', label: 'Локальная', vendor: 'local', efforts: [] },
 ];
 
@@ -283,6 +301,8 @@ export function vendorHumanName(vendor) {
 
 export function modelEfforts(modelId, agentId, catalog) {
   if (hasEffortSuffix(modelId)) return [];
+  // The effort belongs to the FreeHand CLI: the same Qwen 4 under other agents has none.
+  if (agentId === 'freehand') return /^qwen4/i.test(modelId || '') ? FREEHAND_EFFORTS : [];
   const fromCat = catalog?.models?.find((m) => m.id === modelId);
   if (Array.isArray(fromCat?.efforts)) return fromCat.efforts;
   const known = KNOWN_MODELS.find((m) => m.id === modelId);
@@ -295,8 +315,9 @@ export function modelEfforts(modelId, agentId, catalog) {
   return [];
 }
 
-// Pairs both routers skip whatever the catalog says: Codex outside a subscription, and Claude
-// Code outside the Claude subscription or a local server, where it would spend the lead's plan.
+// Pairs both routers skip whatever the catalog says: Codex outside a subscription, Claude Code
+// outside the Claude subscription or a local server, where it would spend the lead's plan, and
+// FreeHand outside the Strata of this computer.
 export function routerSourceRule(agentId, source) {
   if (agentId === 'codex' && source?.kind !== undefined && source.kind !== 'subscription') {
     return { ok: false, reason: 'Codex работает только с подпиской OpenAI' };
@@ -304,6 +325,9 @@ export function routerSourceRule(agentId, source) {
   if (agentId === 'claude-code' && source
     && !(source.kind === 'local' || (source.vendor === 'anthropic' && source.kind === 'subscription'))) {
     return { ok: false, reason: 'Claude Code работает только с подпиской Claude или локальным сервером' };
+  }
+  if (agentId === 'freehand' && source && !isOwnStrata(source)) {
+    return { ok: false, reason: 'FreeHand работает только со Strata на http://127.0.0.1:8081' };
   }
   return { ok: true };
 }
@@ -385,6 +409,11 @@ export function checkModelCompatibility(agentId, modelId, source, catalog) {
     }
     return { ok: false, reason: `Copilot не запускает ${modelLabel(modelId, catalog)}` };
   }
+  if (agentId === 'freehand') {
+    // The catalog's list was checked above; without it only the known model is certain.
+    if (byAgent ? mVendor === 'local' && modelId !== 'local' : modelId === FREEHAND_MODEL) return { ok: true };
+    return { ok: false, reason: `FreeHand не запускает ${modelLabel(modelId, catalog)}` };
+  }
   return { ok: true };
 }
 
@@ -420,6 +449,7 @@ const PREFERRED_MODELS = {
   codex: () => 'gpt-6.2-sol',
   antigravity: () => 'gemini-4-neon-high',
   copilot: (source) => source?.kind === 'local' ? 'qwen4' : 'auto',
+  freehand: () => FREEHAND_MODEL,
   'claude-code': (source) => source?.kind === 'local' ? 'local' : 'claude-sonnet-5-5',
 };
 
@@ -433,6 +463,7 @@ export function defaultModelFor(agentId, source, catalog) {
 export function defaultEffortFor(modelId, agentId, catalog) {
   const efforts = modelEfforts(modelId, agentId, catalog);
   if (!efforts.length) return undefined;
+  if (agentId === 'freehand') return 'low';
   if (agentId === 'codex' && efforts.includes('xhigh')) return 'xhigh';
   if (efforts.includes('high')) return 'high';
   return efforts[0];

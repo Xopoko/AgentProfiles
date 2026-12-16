@@ -1,6 +1,7 @@
 .agent-glyph {
   --glyph-claude: light-dark(#a8472a, #fa9168);
   --glyph-copilot: light-dark(#7244b1, #c495ff);
+  --glyph-freehand: light-dark(#0b6e78, #4fc3cf);
   --glyph-qwen: light-dark(#5541cc, #918aff);
   display: inline-grid;
   place-items: center;

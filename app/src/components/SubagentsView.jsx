@@ -3,7 +3,7 @@ import {
   AlertTriangle, ArrowRightLeft, ChevronDown, ChevronRight, GripVertical, Pencil, Plus, RotateCcw, Tags,
 } from 'lucide-react';
 import { TASK_SCOPES, agentLabel, effortName, liveModelLabel, modelLabel, sameModel } from '../domain/catalog.js';
-import { executorStatus } from '../domain/executorStatus.js';
+import { executorStatus, startsQwen4 } from '../domain/executorStatus.js';
 import { formatElapsed, formatShortDateTime, formatTimeHM } from '../domain/format.js';
 import { checkText, quotaView, resetText } from '../domain/limits.js';
 import {
@@ -416,7 +416,7 @@ export function SubagentsView({
     const source = sources.get(executor.source) || null;
     const state = executorStatus(executor, source, status.sources?.[executor.source], nowMs, {
       subagentsEnabled: enabled,
-      autoStartCyberfrost: scheme.subagents?.autoStartCyberfrost,
+      autoStartQwen4: startsQwen4(scheme),
       appOff,
       gateway: status.services?.gateway,
       statuses: status.sources,

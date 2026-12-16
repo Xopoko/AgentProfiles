@@ -1,7 +1,7 @@
 import { blockedReason, checkWriterScope, readDirectories } from '../core/task-access.mjs';
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { localRoute, reserveLocalAgent, startsCyberfrost, ensureCyberfrost } from '../core/local-agents.mjs';
+import { localRoute, reserveLocalAgent, startsQwen4, ensureQwen4 } from '../core/local-agents.mjs';
 import { createContext } from '../core/paths.mjs';
 import { appendMetrics } from '../core/team-metrics.mjs';
 import { bindSession, parentId, sessionIdentity, snapshot, TeamStore } from '../core/team-store.mjs';
@@ -33,6 +33,7 @@ import {
   continuationPrompt,
   saveOrchestrationReport,
 } from './common.mjs';
+import { runFreeHand } from './freehand.mjs';
 import { runCopilot } from './copilot.mjs';
 import { smartSnapshot, smartProfiles } from '../core/smart.mjs';
 import { withProjectChecks } from './project-checks.mjs';
@@ -47,6 +48,7 @@ export {
 export { checkCodexPreRun, clearCodexFeatureCache, probeCodexRateLimits, runCodex } from './codex.mjs';
 export { probeAntigravityExhaustion, runAntigravity } from './antigravity.mjs';
 export { COPILOT_PROMPT_LIMIT, runCopilot } from './copilot.mjs';
+export { runFreeHand } from './freehand.mjs';
 export { runClaudeCode } from './claude-code.mjs';
 
 /**
@@ -87,6 +89,8 @@ export async function runAgentTurn(ctx, route, opts) {
       return await runCodex(ctx, runnerOpts);
     case 'antigravity':
       return await withProjectChecks(ctx, runnerOpts, runAntigravity);
+    case 'freehand':
+      return await withProjectChecks(ctx, runnerOpts, runFreeHand, { readerShell: true });
     case 'copilot':
       return await runCopilot(ctx, runnerOpts);
     case 'claude-code':
@@ -736,9 +740,9 @@ export class AgentManager {
           const live = await this._currentScheme();
           // Also covers migration to Qwen after a cloud provider runs out.
           agent.releaseLocal ??= await reserveLocalAgent(this.ctx, live.subagents);
-          if (startsCyberfrost(live, agent.route.sourceConfig)) {
+          if (startsQwen4(live, agent.route.sourceConfig)) {
             agent.activity = 'Запускаю Qwen 4 на ПК и проверяю SSH-туннель';
-            await ensureCyberfrost(this.ctx, controller.signal);
+            await ensureQwen4(this.ctx, controller.signal);
           }
           controller.signal.throwIfAborted();
         }

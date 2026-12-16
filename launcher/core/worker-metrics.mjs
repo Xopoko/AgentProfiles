@@ -271,6 +271,28 @@ export function createAgyMetrics() {
   };
 }
 
+// FreeHand's summary, including on --resume, covers the whole session.
+export function freeHandUsage(u) {
+  const cached = Math.min(num(u?.cached_tokens), num(u?.input_tokens));
+  return reported({ fresh: num(u?.input_tokens) - cached, cached, output: num(u?.output_tokens) });
+}
+
+export function freeHandPermissions() {
+  const denials = createDenials();
+  let key;
+  return {
+    push(ev) {
+      if (ev.type === 'tool_start') key = ev.name + '\0' + (ev.args?.command || JSON.stringify(ev.args));
+      if (ev.type !== 'tool_end') return;
+      const text = toText(ev.result);
+      if (osDenied(text)) denials.denied(undefined, key);
+      else if (/\[exit 0[,\]]/.test(text)) denials.succeeded(key);
+      key = undefined;
+    },
+    finish: (status) => denials.finish(status),
+  };
+}
+
 // Copilot documents inputTokens as including cache reads and writes.
 const copilotUsage = (u) => {
   const cached = Math.min(num(u?.cacheReadTokens), num(u?.inputTokens));

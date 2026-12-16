@@ -150,6 +150,7 @@
 /* A narrow column wraps the effort instead of cutting it off. */
 .ap-run-table .ap-run-effort-cell { white-space: normal; overflow-wrap: anywhere; }
 .ap-run-table .ap-run-replaced { overflow-wrap: anywhere; }
+.ap-run-agent .agent-glyph { margin-right: 2px; vertical-align: -1px; }
 .ap-run-table :is(.ap-run-basis, .ap-run-facts, .ap-run-denials) { color: var(--text-2); }
 .ap-run-table small[data-tone="warn"] { color: var(--warn); }
 .ap-run-table .ap-run-denials[data-tone="warn"] { color: var(--warn); }

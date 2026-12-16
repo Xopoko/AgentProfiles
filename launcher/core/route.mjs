@@ -5,13 +5,14 @@ import { CLAUDE_MODELS, DEFAULT_STRATA_URL } from './seed.mjs';
 import {
   antigravityQuotaGroup, assembleReserveSnapshot, readReserveSnapshot, resolveReserveAccounts, sourceReserve,
 } from './reserve.mjs';
-import { startsCyberfrost } from './local-agents.mjs';
+import { loopbackStrata, startsQwen4 } from './local-agents.mjs';
 import { selectLocally } from './local-selector.mjs';
 
 export const SUPPORTED_AGENTS = new Set([
   'codex',
   'antigravity',
   'copilot',
+  'freehand',
   'claude-code',
 ]);
 
@@ -195,6 +196,7 @@ function sourceRunsModel(exec, source, model) {
  * Claude inherits the lead login unless it uses the local gateway. Codex requires a subscription.
  */
 function unsupportedSource(exec, source, lead) {
+  if (exec.agent === 'freehand') return source.kind !== 'local' || !loopbackStrata(source);
   if (exec.agent === 'claude-code') {
     return source.kind !== 'local' && (source.vendor !== 'anthropic' || source.kind !== 'subscription' ||
       Boolean(lead?.source && lead.source !== source.id));
@@ -549,6 +551,8 @@ export function withTaskEffort(route, requestedEffort) {
   } else if (executor.agent === 'codex') {
     const supported = route.supportedEfforts;
     effort = rawEffort ? fitEffort(rawEffort, supported) : '';
+  } else if (executor.agent === 'freehand' && /^qwen4/i.test(model)) {
+    effort = fitEffort(rawEffort, ['low', 'medium', 'high', 'xhigh', 'max']) || 'low';
   } else if (executor.agent === 'copilot') {
     const norm = rawEffort ? rawEffort.trim().toLowerCase() : '';
     if (norm === 'ultra') effort = 'max';
@@ -718,6 +722,10 @@ function candidateBlock(candidate, model, state) {
     const until = state.gatewayExhausted?.[claudeLimitKey(model)];
     const mark = activeMark(typeof until === 'number' ? until * 1000 : null, now);
     if (mark) return { reason: 'model-exhausted', ...mark };
+  }
+  if (executor.agent === 'freehand') {
+    const loaded = state.localStatus?.[source.id]?.model;
+    if (!model || (loaded && loaded !== model)) return { reason: 'source-unavailable' };
   }
   if (executor.agent === 'copilot' && isLocalSource(source)) {
     const served = candidate.offered.match(model) || candidate.offered.matchDefault(model);
@@ -1308,7 +1316,7 @@ async function findUnavailableLocalSources(scheme, ctx, opts, localStatus) {
   if (opts.unavailableSources) return new Set(opts.unavailableSources);
   if (opts.skipPreRunProbe || opts.customRunner) return new Set();
   const activeSourceIds = new Set(scheme.subagents?.levels?.flatMap((level) =>
-    level.executors.filter((executor) => !executor.off && (scheme.rules?.selection || executor.agent === 'copilot')).map((executor) => executor.source),
+    level.executors.filter((executor) => !executor.off && (scheme.rules?.selection || ['copilot', 'freehand'].includes(executor.agent))).map((executor) => executor.source),
   ) ?? []);
   const sources = scheme.sources?.filter((s) =>
     !s.off && s.kind === 'local' && ['strata', 'ollama'].includes(s.vendor) && activeSourceIds.has(s.id),
@@ -1347,7 +1355,7 @@ async function findUnavailableLocalSources(scheme, ctx, opts, localStatus) {
     }
     const reading = await checks.get(endpoint);
     if (reading) localStatus[source.id] = reading;
-    else if (!startsCyberfrost(scheme, source)) unavailable.add(source.id);
+    else if (!startsQwen4(scheme, source)) unavailable.add(source.id);
   }));
   return unavailable;
 }

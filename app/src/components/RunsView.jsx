@@ -9,7 +9,7 @@ import { queueExecutors } from '../domain/queue.js';
 import { choiceTags, isAgentChoice, replacedModel } from '../domain/selection.js';
 import { EVENT_KINDS, fallbackText, parseFallback, reasonText } from '../domain/reasons.js';
 import { normalizePermissions, normalizeUsage } from '../domain/normalize.js';
-import { ModelGlyph } from './nodes/AgentGlyph.jsx';
+import { AgentGlyph, ModelGlyph } from './nodes/AgentGlyph.jsx';
 import { counted, denialsOf, formatTokens, isUnlinkedTeam, phaseLabel } from './usageText.js';
 import './RunsView.css';
 
@@ -89,12 +89,17 @@ function routeNames(scheme) {
       (level.executors || []).map((executor) => [executor.id, executor])
     )
   );
-  return { sources, executors };
+  const local = new Set((scheme?.sources || []).filter((source) => source.kind === 'local').map((source) => source.id));
+  return { sources, executors, local };
 }
 
 // A live run reports its card but not always the account; the card's account is the one in use now.
+function sourceOf(run, names) {
+  return run.source || (run.status === 'running' ? names.executors.get(run.executor)?.source : null);
+}
+
 function accountOf(run, names) {
-  const source = run.source || (run.status === 'running' ? names.executors.get(run.executor)?.source : null);
+  const source = sourceOf(run, names);
   return names.sources.get(source) || run.account || source || null;
 }
 
@@ -680,6 +685,10 @@ export function RunsView({
                         </td>
                         <td className="ap-run-source" title={from ? `${account}, переезд с ${from}` : account}>
                           {account}
+                          {/* Several agents share one local server, so the row names the one that ran. */}
+                          {run.agent && names.local.has(sourceOf(run, names)) && (
+                            <small className="ap-run-agent"><AgentGlyph agentId={run.agent} size={12} /> {agentLabel(run.agent, catalog)}</small>
+                          )}
                           {from && <small>переезд с {from}</small>}
                         </td>
                         <td>

@@ -1,13 +1,14 @@
 import React from 'react';
 import { AlertCircle, BookOpen, ChevronRight, Cpu, PanelRightClose, Shield, Sliders } from 'lucide-react';
 import { SANDBOX_MODES } from '../domain/catalog.js';
+import { startsQwen4 } from '../domain/executorStatus.js';
 import { queueExecutors } from '../domain/queue.js';
 
 export function GlobalInspector({ scheme, problems, headingId, onMutate, onSelect, onCollapse }) {
   const enabled = scheme.subagents?.enabled !== false;
   const sandbox = scheme.subagents?.sandbox || 'workspace-write';
   const limit = scheme.subagents?.localLimit ?? 2;
-  const autoStart = scheme.subagents?.autoStartCyberfrost === true;
+  const autoStart = startsQwen4(scheme);
   const economy = scheme.subagents?.economy === true;
   const workspaceWriters = scheme.subagents?.workspaceWriters === true;
   const setLocal = (notice, patch) => onMutate(notice, (draft) => {
@@ -141,10 +142,12 @@ export function GlobalInspector({ scheme, problems, headingId, onMutate, onSelec
             <span id="local-autostart-label">Автозапуск Qwen 4</span>
             <button type="button" className="switch" role="switch" aria-checked={autoStart}
               aria-labelledby="local-autostart-label" aria-describedby="local-autostart-hint" data-testid="local-autostart"
-              onClick={() => setLocal(autoStart ? 'Автозапуск Qwen 4 выключен' : 'Автозапуск Qwen 4 включён',
-                { autoStartCyberfrost: !autoStart })} />
+              onClick={() => onMutate(autoStart ? 'Автозапуск Qwen 4 выключен' : 'Автозапуск Qwen 4 включён', (draft) => {
+                draft.subagents = { ...draft.subagents, autoStartQwen4: !autoStart };
+                delete draft.subagents.autoStartCyberfrost;
+              })} />
           </div>
-          <p id="local-autostart-hint">При получении задачи запускать модель на ПК и подключать SSH-туннель через <code>local-model start</code>.</p>
+          <p id="local-autostart-hint">При получении задачи запускать оригинальную Qwen 4 на ПК и подключать туннель через LocalTunnel.</p>
         </section>
 
         <button

@@ -205,8 +205,8 @@ export function validateScheme(scheme) {
       if (sub.localLimit !== undefined && (!Number.isInteger(sub.localLimit) || sub.localLimit < 1 || sub.localLimit > 32)) {
         problems.push('Лимит локальных субагентов должен быть целым числом от 1 до 32.');
       }
-      if (sub.autoStartCyberfrost !== undefined && typeof sub.autoStartCyberfrost !== 'boolean') {
-        problems.push('Флаг автозапуска Local-Model должен быть логическим значением.');
+      if ([sub.autoStartQwen4, sub.autoStartCyberfrost].some(value => value !== undefined && typeof value !== 'boolean')) {
+        problems.push('Флаг автозапуска Qwen 4 должен быть логическим значением.');
       }
       if (sub.enabled !== undefined && typeof sub.enabled !== 'boolean') {
         problems.push('subagents.enabled должен быть true или false.');

@@ -157,6 +157,9 @@ export function smartProfiles(profiles, snapshot, readOnly, full = false) {
       benchmarks: item.benchmarks, calibration: item.calibration, recent: readOnly ? item.read : item.write,
     })) };
     const { effort, session, timed, tags, ...recent } = stats;
+    // Zero failures/blocks are implicit in the compact MCP profile. Keep full
+    // counters for the inspector and agent_models.
+    for (const field of ['failed', 'blocked', 'checksFailed']) if (recent[field] === 0) delete recent[field];
     if (timed && timed < stats.n - stats.failed - stats.blocked) recent.timed = timed;
     if (session.reused) recent.reused = session.reused.n;
     const outcomes = Object.entries(effort).filter(([level, r]) => level !== 'default' && r.n >= 3)

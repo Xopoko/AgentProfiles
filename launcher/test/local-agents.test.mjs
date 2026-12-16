@@ -24,6 +24,9 @@ async function fixture(t) {
 
 it('enforces one user limit across managers, aliases and read/write tasks; frees slots after completion', async t => {
   const opts = await fixture(t);
+  const direct = 'qwen4-35b-a3b';
+  opts.scheme.subagents.levels[0].executors.push({ id: 'fh', source: 'strata', agent: 'freehand', model: direct });
+  opts.scheme.rules.selection.models.push({ model: direct });
   const gate = Promise.withResolvers();
   let runs = 0;
   const create = () => new AgentManager({ ...opts, customRunner: async () => {
@@ -33,7 +36,7 @@ it('enforces one user limit across managers, aliases and read/write tasks; frees
   } });
   const managers = Array.from({ length: 32 }, create);
   const all = await Promise.allSettled(managers.map((m, i) =>
-    m.start({ task: 'test', read_only: i % 2 === 0, model: i % 2 === 0 ? 'qwen4' : 'local' })));
+    m.start({ task: 'test', read_only: i % 2 === 0, model: [direct, 'qwen4', 'local'][i % 3] })));
   gate.resolve();
   await Promise.all(managers.map(m => m.wait({ timeout_sec: 5 })));
   assert.equal(runs, 2);
@@ -43,7 +46,9 @@ it('enforces one user limit across managers, aliases and read/write tasks; frees
   const file = path.join(opts.home, '.orchestration/local-agents.json');
   assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')), {});
   await fs.writeFile(file, JSON.stringify({ old: Date.now() - 10, active: Date.now() + 5000 }));
-  await assert.rejects(create().start({ task: 'busy' }), /лимит.*\(1\)/);
+  for (const model of ['local', direct]) {
+    await assert.rejects(create().start({ task: 'busy', model, allow_model_fallback: false }), /лимит.*\(1\)/);
+  }
   await fs.writeFile(file, JSON.stringify({ old: Date.now() - 10 }));
   const later = create();
   await later.start({ task: 'retry' });
@@ -59,13 +64,14 @@ it('only wakes the PC on demand and releases capacity on startup failure', async
   opts.fetch = async () => { throw new Error('offline'); };
   opts.missingAgents = [];
   assert.equal((await routeTask({}, opts)).ok, false);
-  Object.assign(opts.scheme.subagents, { localLimit: 1, autoStartCyberfrost: true });
+  Object.assign(opts.scheme.subagents, { localLimit: 1, autoStartQwen4: true });
   assert.equal((await routeTask({}, opts)).executor, 'qwen');
   const events = [];
   const manager = new AgentManager({ ...opts,
     runCommand: async (cmd, args) => {
-      assert.equal(cmd, path.join(opts.home, '.local/bin/local-model'));
-      assert.deepEqual(args, ['start']);
+      assert.equal(cmd, '/usr/bin/python3');
+      assert.equal(args[0], '-I');
+      assert.equal(path.basename(args[1]), 'start-qwen4.py');
       events.push('start');
       return { exitCode: events.length === 1 ? 1 : 0, stderr: 'PC offline' };
     },

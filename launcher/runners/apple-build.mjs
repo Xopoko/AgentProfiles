@@ -37,5 +37,5 @@ export async function prepareAppleBuild(ctx, opts) {
       throw error;
     }
   }
-  return { temp, env: { XCODE_XCCONFIG_FILE: config }, guide: appleBuildGuide(derivedData), cleanup };
+  return { temp, derivedData, env: { XCODE_XCCONFIG_FILE: config }, guide: appleBuildGuide(derivedData), cleanup };
 }

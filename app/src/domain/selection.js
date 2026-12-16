@@ -3,7 +3,7 @@ import {
   defaultModelFor, hasEffortSuffix, inferModelVendor, makeUniqueId, modelEfforts, resolveModelAlias, sameModel,
 } from './catalog.js';
 
-export const RUNNERS = new Set(['claude-code', 'codex', 'antigravity', 'copilot']);
+export const RUNNERS = new Set(['claude-code', 'codex', 'antigravity', 'copilot', 'freehand']);
 export const LEADERS = new Set(['claude-code', 'codex']);
 
 // Gemini encodes effort in the model ID. Changing effort alone is not a fallback.
@@ -210,6 +210,8 @@ export function addBinding(scheme, model, agent, sourceId, tasks) {
   const executor = { id, agent, source: sourceId, model };
   if (tasks !== 'all') executor.tasks = tasks;
   if (agent === 'codex') executor.clean = true;
+  const effort = agent === 'freehand' && defaultEffortFor(model, agent);
+  if (effort) executor.effort = effort;
   if (destination) destination.executors.push(executor);
   else levels.push({ id: makeUniqueId('l' + (levels.length + 1), levels.map((l) => l.id)), executors: [executor] });
   if (scheme.rules?.selection) updateSelection(scheme);
@@ -250,7 +252,7 @@ export function fitExecutor(ex, source, catalog) {
     ex.models = kept.some((id) => sameModel(id, ex.model)) ? kept : [ex.model, ...kept];
   }
   const efforts = modelEfforts(ex.model, ex.agent, catalog);
-  if (hasEffortSuffix(ex.model) || (ex.agent === 'claude-code' && ex.model === 'local')) delete ex.effort;
+  if (hasEffortSuffix(ex.model) || (ex.agent === 'freehand' && !efforts.length) || (ex.agent === 'claude-code' && ex.model === 'local')) delete ex.effort;
   else if (ex.effort && efforts.length && !efforts.includes(ex.effort)) {
     const fitted = defaultEffortFor(ex.model, ex.agent, catalog);
     if (fitted) ex.effort = fitted;
@@ -304,6 +306,8 @@ export function retargetExecutor(draftScheme, executorId, modelId, catalog) {
   }
   const switched = agent !== ex.agent || source.id !== ex.source;
   if (agent === 'codex' && ex.agent !== 'codex') ex.clean = true;
+  // FreeHand starts from its own low effort, and that choice does not follow the card elsewhere.
+  if (agent !== ex.agent && (agent === 'freehand' || ex.agent === 'freehand')) delete ex.effort;
   if (Array.isArray(ex.models)) ex.models = ex.models.map((id) => sameModel(id, ex.model) ? model : id);
   ex.agent = agent;
   ex.source = source.id;
