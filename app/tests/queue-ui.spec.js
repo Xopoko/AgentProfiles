@@ -32,6 +32,31 @@ test('the compact header opens the primary agent and each read/write destination
   expect(await page.evaluate(() => window.__savedCalls)).toHaveLength(0);
 });
 
+test('the queue keeps settings and limits in view at high zoom and counts enabled subagents', async ({ page }) => {
+  const data = structuredClone(fixture);
+  data.scheme.subagents.sandbox = 'workspace-write';
+  savedCard(data.scheme, 'codex-second').bypassPermissions = true;
+  data.scheme.rules.selection = { mode: 'smart', models: [
+    { model: 'gpt-6.2-sol', tags: ['разработка интерфейсов', 'проверка изменений', 'документация'] },
+  ] };
+  await installFakeApi(page, data);
+  await open(page);
+  const row = card(page, 'codex-second');
+  const count = page.locator('.sa-column-name');
+  await expect(count).toContainText('Включено 7 из 7');
+  for (const width of [1100, 880, 733]) {
+    await page.setViewportSize({ width, height: 780 });
+    await expect(row.locator('.sa-access')).toBeVisible();
+    await expect(row.getByRole('meter').first()).toBeVisible();
+    expect(await page.locator('.sa-main').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
+  await row.getByRole('button', { name: /Настройки субагента/ }).click();
+  await expect(page.getByTestId('inspector')).toBeVisible();
+  await row.getByRole('switch').click();
+  await expect(count).toContainText('Включено 6 из 7');
+  expect(await shownOrder(page)).toEqual(STORED);
+});
+
 test('the headline says who takes over, and a guessed reset reads as a check', async ({ page }) => {
   const guess = { executor: 'codex-second', reason: 'source-exhausted', model: 'gpt-6.2-sol', resetsAt: '2026-12-11T12:30:00.000Z', estimated: true };
   const plan = {

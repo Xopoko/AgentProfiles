@@ -185,7 +185,9 @@ function QueueRow({
 }) {
   const { executor, source, quota, role, follower } = card;
   const name = liveModelLabel(executor.model, catalog, card.reading);
+  const agent = agentLabel(executor.agent, catalog);
   const account = sourceName(source);
+  const via = agent === account ? agent : `${agent} · ${account}`;
   const scope = TASK_SCOPES.find((item) => item.id === executor.tasks && item.id !== 'all');
   const details = [executor.effort && `рассуждение: ${effortName(executor.effort)}`, scope?.label.toLowerCase()]
     .filter(Boolean).join(' · ');
@@ -228,11 +230,13 @@ function QueueRow({
           }
         }}
       >
-        <GripVertical size={17} aria-hidden="true" />
+        <GripVertical size={16} aria-hidden="true" />
+        <span className="sa-rank" aria-hidden="true">{index + 1}</span>
       </button>
-      <span className="sa-rank" aria-hidden="true">{index + 1}</span>
       <div className="sa-identity">
-        <ModelGlyph modelId={executor.model} agentId={executor.agent} size={30} catalog={catalog} />
+        <span className="sa-mark">
+          <ModelGlyph modelId={executor.model} agentId={executor.agent} size={26} catalog={catalog} />
+        </span>
         <div className="sa-names">
           <div className="sa-title">
             <button
@@ -248,22 +252,17 @@ function QueueRow({
               <strong>{name}</strong>
               <ChevronDown size={15} aria-hidden="true" />
             </button>
+            {card.fullAccess && (
+              <span className="sa-access" title="Любые файлы и команды без запросов, в том числе вне проекта">
+                <ShieldAlert size={14} aria-hidden="true" /> Полный доступ
+              </span>
+            )}
           </div>
-          <button
-            type="button"
-            className="sa-open"
-            aria-pressed={selected}
-            aria-label={`Настройки субагента ${name} · ${agentLabel(executor.agent, catalog)} · ${account}`}
-            onClick={() => onSelect(executor.id)}
-            onKeyDown={altStep}
-          >
-            <AgentGlyph agentId={executor.agent} size={13} />
-            <span className="sa-via">
-              {agentLabel(executor.agent, catalog)} · {account}
-              {details && <span className="sa-details"> · {details}</span>}
-            </span>
-            <ChevronRight size={14} className="sa-open-mark" aria-hidden="true" />
-          </button>
+          <span className="sa-via" title={[`${agent} · ${account}`, details].filter(Boolean).join(' · ')}>
+            {via}
+            {executor.effort && <span className="sa-details"> · effort {executor.effort}</span>}
+            {scope && <span className="sa-details"> · {scope.label.toLowerCase()}</span>}
+          </span>
         </div>
       </div>
       <div className="sa-limits">
@@ -273,11 +272,6 @@ function QueueRow({
         {role && <span className="sa-pill" data-tone={role.tone} title={role.title}>{role.label}</span>}
         {role?.note && <span className="sa-role-note">{role.note}</span>}
         {role?.title && !role.note && <span className="sa-sr">{role.title}</span>}
-        {card.fullAccess && (
-          <span className="sa-access" title="Любые файлы и команды без запросов, в том числе вне проекта">
-            <ShieldAlert size={13} aria-hidden="true" /> Полный доступ
-          </span>
-        )}
         {running > 0 && (
           <span className="sa-running-count" title="Активные запуски субагента">
             {running > 1 ? `В работе · ${running}` : 'В работе'}
@@ -293,6 +287,17 @@ function QueueRow({
         title={off ? 'Включить субагента' : 'Выключить субагента'}
         onClick={() => onToggle(executor.id, !off)}
       />
+      <button
+        type="button"
+        className="sa-open"
+        aria-pressed={selected}
+        aria-label={`Настройки субагента ${name} · ${agent} · ${account}`}
+        title="Настройки субагента"
+        onClick={() => onSelect(executor.id)}
+        onKeyDown={altStep}
+      >
+        <ChevronRight size={17} aria-hidden="true" />
+      </button>
       {showTags && (
         <button
           type="button"
@@ -302,8 +307,10 @@ function QueueRow({
           onClick={() => onEditTags(executor.id)}
         >
           {tags.length ? <>
-            {tags.slice(0, 5).map((tag) => <span className="ap-tag match" key={tag}><span>{tag}</span></span>)}
-            {tags.length > 5 && <span>+{tags.length - 5}</span>}
+            <span className="sa-tag-strip">
+              {tags.slice(0, 5).map((tag) => <span className="ap-tag" key={tag}><span>{tag}</span></span>)}
+              {tags.length > 5 && <span>+{tags.length - 5}</span>}
+            </span>
             <Pencil size={14} aria-hidden="true" />
           </> : <><Tags size={15} aria-hidden="true" /> Добавить теги</>}
         </button>
@@ -742,39 +749,50 @@ export function SubagentsView({
         </section>
 
         {cards.length ? (
-          <ol
-            ref={listRef}
-            className={`sa-queue${drag ? ' is-sorting' : ''}`}
-            aria-label="Очередь субагентов"
-            data-testid="queue"
-            onPointerMove={pointerMove}
-            onPointerUp={pointerUp}
-            onPointerCancel={() => setDrag(null)}
-            onKeyDown={(event) => {
-              if (event.key === 'Escape' && drag) setDrag(null);
-            }}
-          >
-            {cards.map((card, index) => (
-              <QueueRow
-                key={card.key}
-                card={card}
-                index={index}
-                catalog={catalog}
-                mode={mode}
-                selected={selectedCard === card.executor.id}
-                dragging={drag?.id === card.executor.id}
-                running={runningBy.get(card.executor.id) || 0}
-                picking={picker?.id === card.executor.id}
-                onPickModel={openPicker}
-                onEditTags={editTags}
-                onSelect={(id) => onSelect(selectedCard === id ? null : { type: 'executor', id })}
-                onToggle={(id, off) => onMutate(off ? 'Субагент выключен' : 'Субагент включён', (draft) => setCardOff(draft, id, off))}
-                onStep={step}
-                onMoveTo={moveTo}
-                onGrab={grab}
-              />
-            ))}
-          </ol>
+          <div className="sa-list">
+            <div className="sa-columns">
+              <span aria-hidden="true">№</span>
+              <span className="sa-column-name">
+                Субагенты
+                {enabled && <span>Включено {cards.filter((card) => card.executor.off !== true).length} из {cards.length}</span>}
+              </span>
+              <span className="sa-column-quota">Остаток лимита <span>Сброс</span></span>
+              <span className="sa-column-status">Статус</span>
+            </div>
+            <ol
+              ref={listRef}
+              className={`sa-queue${drag ? ' is-sorting' : ''}`}
+              aria-label="Очередь субагентов"
+              data-testid="queue"
+              onPointerMove={pointerMove}
+              onPointerUp={pointerUp}
+              onPointerCancel={() => setDrag(null)}
+              onKeyDown={(event) => {
+                if (event.key === 'Escape' && drag) setDrag(null);
+              }}
+            >
+              {cards.map((card, index) => (
+                <QueueRow
+                  key={card.key}
+                  card={card}
+                  index={index}
+                  catalog={catalog}
+                  mode={mode}
+                  selected={selectedCard === card.executor.id}
+                  dragging={drag?.id === card.executor.id}
+                  running={runningBy.get(card.executor.id) || 0}
+                  picking={picker?.id === card.executor.id}
+                  onPickModel={openPicker}
+                  onEditTags={editTags}
+                  onSelect={(id) => onSelect(selectedCard === id ? null : { type: 'executor', id })}
+                  onToggle={(id, off) => onMutate(off ? 'Субагент выключен' : 'Субагент включён', (draft) => setCardOff(draft, id, off))}
+                  onStep={step}
+                  onMoveTo={moveTo}
+                  onGrab={grab}
+                />
+              ))}
+            </ol>
+          </div>
         ) : (
           <div className="sa-empty-queue">
             <p>Очередь пуста.</p>
