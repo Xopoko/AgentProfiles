@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Minus, Plus, X } from 'lucide-react';
 import { modelLabel, sameModel } from '../domain/catalog.js';
+import { routeMode } from '../domain/queue.js';
 import { buildProfiles, suggestedTags, updateModelProfile } from '../domain/selection.js';
 import './ModelNotes.css';
 
@@ -93,7 +94,7 @@ export function ModelNotes({ scheme, catalog, model, onMutate }) {
   const profile = profiles.find((item) => sameModel(item.model, model)) || { model, tags: [], strong: '', avoid: '', executors: [] };
   const name = modelLabel(model, catalog);
   const selection = scheme.rules?.selection;
-  const byTags = selection?.mode === 'lead' || selection?.mode === 'local';
+  const byTags = routeMode(scheme) !== 'priority';
   const tags = profile.tags;
   const canAdd = tags.length < MAX_TAGS;
   const used = new Set(tags.map(tagKey));
@@ -180,12 +181,13 @@ export function ModelNotes({ scheme, catalog, model, onMutate }) {
   const keepFocus = (event) => event.preventDefault();
 
   const { left } = planTags(tags, parseTags(value));
-  let hint = profile.executors.length > 1 ? `Общие для всех карточек ${name}.` : 'Ведущий сверяет с ними поручение.';
+  let hint = profile.executors.length > 1 ? `Общие для всех карточек ${name}.` : 'Primary Agent сверяет с ними поручение.';
   if (selection?.mode === 'local') hint = 'Локальная модель сверяет с ними поручение.';
+  if (selection?.mode === 'smart') hint = 'Primary Agent учитывает их вместе с измерениями и историей.';
   if (left.some((tag) => tag.length > MAX_TAG_LENGTH)) hint = `Тег длиннее ${MAX_TAG_LENGTH} символов — сократите.`;
   else if (left.length) hint = `Можно до ${MAX_TAGS} тегов. Сверх лимита — ${left.length}.`;
   else if (value.trim()) hint = 'Enter — добавить, Esc — отменить. Можно через запятую.';
-  else if (!byTags) hint = selection ? 'Теги работают в режиме «По тегам».' : 'Первый новый тег включит выбор по тегам.';
+  else if (!byTags) hint = selection ? 'В режиме «По порядку» теги не учитываются.' : 'Первый новый тег включит выбор по тегам.';
 
   return (
     <section className="mn" aria-labelledby="mn-title">

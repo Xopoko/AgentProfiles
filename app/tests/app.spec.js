@@ -293,7 +293,7 @@ test('a save the lead agent did not receive is reported', async ({ page }) => {
   });
   await open(page);
   await card(page, 'agy').getByRole('switch').click();
-  await expect(page.getByTestId('toast')).toContainText('ведущий агент не получил настройки: Claude Code не отвечает');
+  await expect(page.getByTestId('toast')).toContainText('Primary Agent не получил настройки: Claude Code не отвечает');
 });
 
 test('serializes overlapping saves using the version returned by the first write', async ({ page }) => {

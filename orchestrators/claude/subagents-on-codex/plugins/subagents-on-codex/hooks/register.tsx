@@ -94,7 +94,7 @@ type SchemeRules = {
   selection?: SchemeSelection
 }
 
-type SelectionMode = 'lead' | 'priority' | 'local'
+type SelectionMode = 'lead' | 'smart' | 'priority' | 'local'
 type ModelPreference = { model: string; tags: string[]; strong?: string; avoid?: string }
 type SchemeSelection = {
   mode: SelectionMode
@@ -3895,6 +3895,10 @@ function activePreferences(selection: SchemeSelection, executors: readonly Schem
 
 const LEAD_SELECTION_INSTRUCTION = 'Choose a subagent model by the meaning of its task, using the user-defined tags and, when provided, the strengths and limitations. Tags are hints and do not need to appear verbatim in the task. For equally suitable models, prefer the earlier entry. If none fits, omit the model tag and use the configured default. When you choose automatically, begin the subagent prompt with `[route-model: <id>]`. You may append `[route-tags: tag1, tag2]` using listed tags and `[route-reason: <one short factual reason>]`. Use `[model: <id>]` for an explicitly requested model only. The router checks permissions, compatibility and quota independently.'
 
+// `smart` picks models as `lead` does and also tells the main agent what to keep for itself.
+const isLeadChoice = (mode: SelectionDecision['mode']) => mode === 'lead' || mode === 'smart'
+const PRIMARY_AGENT_INSTRUCTION = 'You are the Primary Agent and remain responsible for the result. Keep key decisions and complex edits yourself. Delegate bounded work whose result you can verify, and check it before relying on it. Before delegating, weigh the cost of a mistake and how easily you would notice it; the higher the risk, the stronger the model you choose, or do the work yourself.'
+
 const composeGuide = (): string | undefined => {
   const active = enabledExecutors(routingSettings)
   const rules = routingSettings.rules
@@ -3917,7 +3921,8 @@ const composeGuide = (): string | undefined => {
     const parts = ['# Subagents in this session', syntax]
     if (rules.guide?.trim()) parts.push(rules.guide.trim())
     if (rules.selection) {
-      if (rules.selection.mode === 'lead') {
+      if (isLeadChoice(rules.selection.mode)) {
+        if (rules.selection.mode === 'smart') parts.push(PRIMARY_AGENT_INSTRUCTION)
         parts.push(LEAD_SELECTION_INSTRUCTION)
         const available = activePreferences(rules.selection, active.filter(exec => !isAccountExhausted(exec.source, routingSettings) &&
           (exec.agent !== 'antigravity' || agyExhaustedUntil(exec.model) <= Date.now()) &&
@@ -4199,7 +4204,7 @@ function parseSchemeFile($: EngineInterface, path: string, text: string | undefi
     let selection: SchemeSelection | undefined
     if (raw.rules.selection !== undefined) {
       const parsed = raw.rules.selection
-      if (!isSettingsObject(parsed) || (parsed.mode !== 'lead' && parsed.mode !== 'priority' && parsed.mode !== 'local') ||
+      if (!isSettingsObject(parsed) || (parsed.mode !== 'lead' && parsed.mode !== 'smart' && parsed.mode !== 'priority' && parsed.mode !== 'local') ||
           !isOptionalBoolean(parsed.useNotes) || !isOptionalString(parsed.fallback) || !Array.isArray(parsed.models)) {
         return fail('Invalid rules.selection.')
       }
@@ -5064,7 +5069,7 @@ export const register: Register = on => {
               const storedTags = {
                 ...currentTask,
                 model: currentTask.model ?? (stored.mode === 'explicit' ? stored.requestedModel : undefined),
-                routeModel: currentTask.routeModel ?? (stored.mode === 'lead' && stored.reason !== 'no-match' && stored.reason !== 'model-not-on-scheme' ? stored.requestedModel : undefined),
+                routeModel: currentTask.routeModel ?? (isLeadChoice(stored.mode) && stored.reason !== 'no-match' && stored.reason !== 'model-not-on-scheme' ? stored.requestedModel : undefined),
                 routeTags: currentTask.routeTags ?? stored.tags,
                 routeReason: currentTask.routeReason ?? stored.reason,
               }

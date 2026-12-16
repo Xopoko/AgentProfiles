@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Accept `rules.selection.mode: "smart"`: models are chosen as in `lead`, with short Primary Agent guidance on responsibility, delegation and risk.
+
 ## 0.22.1 — 2026-12-13
 
 - Close the report of an agent that runs in the Claude Code loop when its turn ends. Such an agent hands its result back through a tool call, so its last step left the report running, and History later counted the run as interrupted. The report now keeps the hand-back its spawner got or the structured result as JSON, and ends completed, cut off after an interrupt, or failed with the refusal or API error as the reason. A resumed agent's report reopens before its first request. An agent the mod lost to a reload is restored from its report first, unless routing is off.

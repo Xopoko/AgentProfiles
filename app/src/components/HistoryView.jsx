@@ -27,7 +27,7 @@ function HistoryEmpty({ days, pending, error }) {
       {pending ? <p>Загружаю историю…</p> : (
         <div>
           <p className="hv-nothing-title">За {days} {pluralRu(days, 'день', 'дня', 'дней')} запусков не было</p>
-          <p>Здесь появятся задачи, которые ведущий агент отдаёт субагентам.</p>
+          <p>Здесь появятся задачи, которые Primary Agent отдаёт субагентам.</p>
         </div>
       )}
     </div>

@@ -51,7 +51,7 @@ export function ModelDialog({ dialog, scheme, catalog, onCancel, onAdd, onTag })
         {tagging ? (
           <label className="field"><span>Новый тег</span>
             <input data-autofocus="" value={input} onChange={(e) => setInput(e.target.value)} maxLength={64} placeholder="Например, разбор ошибок" />
-            <small>{duplicate ? 'Такой тег уже есть' : tags.length >= 32 ? 'У модели уже 32 тега' : !scheme.rules?.selection ? 'Первый тег включает выбор ведущим агентом.' : ''}</small>
+            <small>{duplicate ? 'Такой тег уже есть' : tags.length >= 32 ? 'У модели уже 32 тега' : !scheme.rules?.selection ? 'Первый тег включит режим «По тегам»: модель выберет Primary Agent.' : ''}</small>
           </label>
         ) : <>
           <label className="field"><span>Модель</span>

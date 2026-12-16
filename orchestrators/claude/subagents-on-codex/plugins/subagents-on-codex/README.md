@@ -229,6 +229,8 @@ Without `rules.selection`, the mod follows the existing level and model rules. I
 
 An explicit `[model: <id>]` with model selection enabled restricts a new subagent to that model. When an account is unavailable, the mod tries other eligible accounts for the model before considering alternatives allowed by the selection mode. A positive subscription reserve stops new subagents from using an account when a quota window reaches the threshold or current usage cannot be verified. Codex homes signed into the same account share the highest configured reserve. The report records the requested model, selected account and fallback reasons as available.
 
+`smart` mode selects models exactly as `lead` does and adds Primary Agent guidance: Claude stays responsible for the result, keeps key decisions and complex edits, and delegates verifiable work after weighing the risk. The mod gives Claude no Codex model statistics.
+
 ## Environment variables
 
 When a valid `scheme.json` is present, it takes precedence over the routing variables below; `CODEX_SUBAGENTS=off`, `ORCHESTRATION_HOME`, debug, binary paths and progress interval still apply.

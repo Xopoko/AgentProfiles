@@ -155,6 +155,13 @@
 
 .sa-mode-gap { color: var(--warn); }
 
+.sa-factors summary { width: fit-content; border-radius: 5px; color: var(--text-2); cursor: pointer; }
+.sa-factors summary:hover { color: var(--text); }
+.sa-factors dl { display: grid; gap: 3px; margin: 6px 0 0; }
+.sa-factors dl > div { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 12px; }
+.sa-factors dt { color: var(--text-2); font-weight: 530; }
+.sa-factors dd { margin: 0; }
+
 .sa-notes {
   display: inline-flex;
   flex: none;
@@ -518,3 +525,14 @@
 @media (max-width: 1360px) {
   .sa-card { grid-template-columns: 28px 26px minmax(200px, 1.2fr) minmax(180px, 1fr) 136px 36px; }
 }
+
+.ms { margin: 0 16px 16px; padding: 12px 0; border-top: 1px solid var(--line); font-size: 12px; font-variant-numeric: tabular-nums; }
+.ms summary { cursor: pointer; color: var(--text); font-weight: 600; }
+.ms-group { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 3px; margin-top: 12px; }
+.ms small, .ms p { width: 100%; color: var(--text-2); font-size: 11px; line-height: 1.45; }
+.ms p { margin: 6px 0 0; }
+.ms table { width: 100%; border-collapse: collapse; margin-top: 12px; text-align: right; }
+.ms caption, .ms th:first-child, .ms td:first-child { text-align: left; }
+.ms caption { font-weight: 600; margin-bottom: 4px; }
+.ms th { font-size: 11px; color: var(--text-2); font-weight: 500; }
+.ms td { padding: 3px 0; border-top: 1px solid var(--line); }

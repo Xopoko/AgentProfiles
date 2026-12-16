@@ -156,8 +156,35 @@ describe('economy jobs batches', { timeout: 30_000 }, () => {
     });
   });
 
-  it('treats a job model as a recommendation unless fallback is explicitly disabled', async t => {
+  it('keeps the smart prefix stable and counts a continued reader once per applied effort', async t => {
+    const { scheme, manager, call, request } = await harness(t);
+    scheme.rules.selection.mode = 'smart';
+    const init = await request('initialize', {});
+    assert.match(init.instructions, /Primary Agent/);
+    const before = await request('tools/list', {});
+    assert.match(before.tools.find(tool => tool.name === 'agent_read').description, /Smart/);
+    const first = await call('agent_read', { jobs: [{
+      task: 'private detail', model: TERRA, matched_tags: ['search', 'bad'], effort: 'medium', selection_reason: 'private reason',
+    }] });
+    const { id } = first.agents[0];
+    assert.equal(first.next, undefined);
+    assert.equal(manager.agents.get(id).routingSelection.mode, 'smart');
+    await call('agent_read', { jobs: [{ id, task: 'private follow-up', effort: 'low' }] });
+    const readers = await call('agent_models', { read_only: true });
+    const stats = readers.models.find(p => p.model === TERRA).routes[0].recent;
+    assert.equal(stats.n, 2);
+    assert.equal(stats.effort.medium.n, 1);
+    assert.equal(stats.effort.low.n, 1);
+    assert.equal(stats.session.reused.n, 1);
+    assert.equal(stats.tags.search.n, 1);
+    assert.doesNotMatch(JSON.stringify(readers), /private|bad/);
+    assert.ok((await call('agent_models', {})).models.every(p => !p.routes[0].recent.n));
+    assert.deepEqual(await request('tools/list', {}), before);
+  });
+
+  for (const mode of ['lead', 'smart']) it(`${mode} allows fallback unless explicitly disabled`, async t => {
     const { scheme, turns, call } = await harness(t);
+    scheme.rules.selection.mode = mode;
     scheme.subagents.levels[0].executors[1].off = true;
     const job = { effort: 'low', model: TERRA };
     const { agents } = await call('agent_read', { wait_sec: 10, jobs: [

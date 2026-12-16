@@ -3,6 +3,7 @@ import {
   applyQueueOrder, deleteCard, duplicateCard, moveCardTo, queueOrder, routeMode, setCardOff, setRouteMode, stepCard,
 } from '../src/domain/queue.js';
 import { cardRoles, routeSummary } from '../src/domain/routeView.js';
+import { choiceTags, updateModelProfile, updateSelection } from '../src/domain/selection.js';
 
 const card = (id, model, extra = {}) => ({ id, agent: 'codex', source: 'openai-' + id, model, ...extra });
 
@@ -81,6 +82,25 @@ test('choosing a mode keeps tags and restores a saved auto-selection', () => {
   setRouteMode(levelsOnly, 'local');
   expect(levelsOnly.rules.selection.mode).toBe('local');
   expect(levelsOnly.rules.selection.models.find((profile) => profile.model === 'gemini').tags).toEqual(['поиск']);
+});
+
+test('smart mode shares the tag profiles and the fallback and stays on after edits', () => {
+  const file = scheme({ mode: 'lead', fallback: 'astra', models: [{ model: 'astra', tags: ['код'] }] });
+  setRouteMode(file, 'smart');
+  updateModelProfile(file, 'gemini', { tags: ['поиск'] });
+  setCardOff(file, 'agy', true);
+  applyQueueOrder(file, ['opus', 'second', 'main', 'agy']);
+  updateSelection(file);
+  expect(routeMode(file)).toBe('smart');
+  expect(file.rules.selection.fallback).toBe('claude-opus-5-5');
+  const tags = Object.fromEntries(file.rules.selection.models.map((profile) => [profile.model, profile.tags]));
+  expect(tags).toMatchObject({ astra: ['код'], gemini: ['поиск'] });
+  setRouteMode(file, 'lead');
+  expect(file.rules.selection.models.find((profile) => profile.model === 'astra').tags).toEqual(['код']);
+
+  expect(choiceTags({ mode: 'smart', matchedTags: ['код'] })).toEqual(['код']);
+  expect(choiceTags({ mode: 'smart', tags: ['поиск'] })).toEqual(['поиск']);
+  expect(choiceTags(null)).toEqual([]);
 });
 
 test('an edit keeps unknown level keys and cards without an id', () => {

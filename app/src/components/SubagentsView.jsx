@@ -11,12 +11,13 @@ import {
 } from '../domain/queue.js';
 import { cardRoles, routeSummary } from '../domain/routeView.js';
 import { appEnabled } from '../domain/appSwitch.js';
-import { buildProfiles, replacedModel, retargetExecutor } from '../domain/selection.js';
+import { buildProfiles, choiceTags, isAgentChoice, replacedModel, retargetExecutor } from '../domain/selection.js';
 import { radioKey } from './ExecutorInspector.jsx';
 import { InspectorPanel } from './InspectorPanel.jsx';
 import { LimitBars } from './LimitBars.jsx';
 import { ModelNotes } from './ModelNotes.jsx';
 import { ModelPicker } from './ModelPicker.jsx';
+import { ModelStats } from './ModelStats.jsx';
 import { AgentGlyph, ModelGlyph } from './nodes/AgentGlyph.jsx';
 import './SubagentsView.css';
 
@@ -24,7 +25,12 @@ const MODES = [
   {
     id: 'lead',
     label: 'По тегам',
-    hint: 'Ведущий сопоставляет задачу с тегами. Если несколько моделей подходят одинаково или выбранная недоступна, решает порядок карточек.',
+    hint: 'Primary Agent сопоставляет задачу с тегами. Если несколько моделей подходят одинаково или выбранная недоступна, решает порядок карточек.',
+  },
+  {
+    id: 'smart',
+    label: 'Интеллектуальный',
+    hint: 'Primary Agent сам выбирает модель и effort под каждую задачу. Если он не назвал модель или выбранная недоступна, решает порядок карточек.',
   },
   {
     id: 'local',
@@ -36,6 +42,15 @@ const MODES = [
     label: 'По порядку',
     hint: 'Задачу берёт верхняя карточка. Когда у неё кончается лимит, берёт следующая.',
   },
+];
+
+const SMART_FACTORS = [
+  ['Теги', 'для каких задач подходит модель, её сильные стороны и ограничения'],
+  ['Измерения', 'бенчмарки для той же модели и CLI'],
+  ['История', 'сбои, блокировки и время для чтения и записи'],
+  ['Переиспользование', 'для связанных задач предпочтительно продолжать сессию'],
+  ['Проверка', 'чем выше риск задачи, тем строже проверка результата'],
+  ['Экономия', 'из подходящих вариантов выбирается менее затратный'],
 ];
 
 const EVENT_LABELS = { reset: 'Сброс', limit: 'Лимит', fallback: 'Переезд' };
@@ -57,7 +72,8 @@ function modeGap(mode, scheme, status, profiles) {
   }
   const notes = scheme.rules?.selection?.useNotes !== false;
   const told = profiles.some((profile) => profile.available && (profile.tags.length || (notes && (profile.strong || profile.avoid))));
-  return told ? '' : 'Тегов нет ни у одной модели в активной очереди. Добавьте их под названием модели.';
+  if (told) return '';
+  return `Тегов нет ни у одной модели в активной очереди. ${mode === 'smart' ? 'С ними выбор точнее: добавьте' : 'Добавьте'} их под названием модели.`;
 }
 
 // What a running report says about the subagent: the core reports how long it has been quiet.
@@ -267,9 +283,14 @@ function QueueRow({
   );
 }
 
+// Why the model was chosen: smart mode rests on the reason, the tag mode on its tags.
+function choiceBasis({ selection }) {
+  const tags = choiceTags(selection).join(' · ');
+  return selection.mode === 'smart' ? selection.reason || tags : tags || selection.reason;
+}
+
 function RecentChoices({ runs, catalog, onOpenRun }) {
-  const choices = runs.filter((run) => run.selection?.mode === 'lead' && run.status !== 'running'
-    && (run.selection.tags?.length || run.selection.reason)).slice(0, 3);
+  const choices = runs.filter((run) => isAgentChoice(run.selection) && run.status !== 'running' && choiceBasis(run)).slice(0, 3);
   if (!choices.length) return null;
   return (
     <section className="ap-section sa-rail-section" aria-labelledby="sa-choices">
@@ -282,7 +303,7 @@ function RecentChoices({ runs, catalog, onOpenRun }) {
               <span>
                 <strong>{modelLabel(run.model, catalog)}</strong>
                 <small>{run.task}</small>
-                <small className="sa-basis">{replacedModel(run) ? 'Замена по очереди' : run.selection.tags?.join(' · ') || run.selection.reason}</small>
+                <small className="sa-basis">{replacedModel(run) ? 'Замена по очереди' : choiceBasis(run)}</small>
               </span>
               <ChevronRight size={15} aria-hidden="true" />
             </button>
@@ -385,7 +406,7 @@ export function SubagentsView({
   const runningBy = new Map();
   for (const run of status.running || []) if (run.executor) runningBy.set(run.executor, (runningBy.get(run.executor) || 0) + 1);
   const resetOf = (value, estimated = false) => (estimated ? checkText : resetText)(value, nowMs);
-  // Rules by model reach the lead only in «По порядку»; the tag modes replace them.
+  // Rules by model reach the Primary Agent only in «По порядку»; the other modes replace them.
   const ruleCount = (scheme.rules?.models || []).filter((rule) => typeof rule?.model === 'string' && rule.model).length;
 
   const shown = drag ? drag.order : order;
@@ -423,7 +444,7 @@ export function SubagentsView({
       const profile = card.profile;
       const notes = scheme.rules.selection.useNotes !== false && (profile?.strong || profile?.avoid);
       if (profile?.tags.length || notes) roles.set(card.executor.id, {
-        kind: 'candidate', tone: 'muted', label: profile.tags.length ? 'По тегам' : 'По заметкам',
+        kind: 'candidate', tone: 'muted', label: mode === 'smart' ? 'На выбор' : profile.tags.length ? 'По тегам' : 'По заметкам',
         title: 'Может получить подходящую задачу независимо от места в очереди',
       });
     }
@@ -445,8 +466,8 @@ export function SubagentsView({
   let hint = MODES.find((item) => item.id === mode).hint;
   if (mode === 'priority' && ruleCount) {
     hint += leftover
-      ? ' Правила по моделям сейчас не доходят до ведущего: нажмите «По порядку», чтобы их включить.'
-      : ` Ведущий может сам назвать модель по правилам в «Указаниях ведущему» (${ruleCount}).`;
+      ? ' Правила по моделям сейчас не доходят до Primary Agent: нажмите «По порядку», чтобы их включить.'
+      : ` Primary Agent может сам назвать модель по правилам в «Указаниях для Primary Agent» (${ruleCount}).`;
   }
 
   // Focus follows the keyboard user: back to the card or lead a closed panel belonged to.
@@ -524,14 +545,24 @@ export function SubagentsView({
     onMutate(text ? `Порядок изменён: ${text}` : 'Порядок изменён', (draft) => applyQueueOrder(draft, ids));
   }
 
+  function restoreGrip(id) {
+    requestAnimationFrame(() => {
+      // Moving the focused DOM node can drop focus. Never take it back
+      // after the user has already moved on to a different control.
+      if (document.activeElement === document.body) {
+        listRef.current?.querySelector(`[data-card="${CSS.escape(id)}"] .sa-grip`)?.focus();
+      }
+    });
+  }
+
   function step(id, direction) {
     commit(stepCard(order, id, direction), id);
-    requestAnimationFrame(() => listRef.current?.querySelector(`[data-card="${CSS.escape(id)}"] .sa-grip`)?.focus());
+    restoreGrip(id);
   }
 
   function moveTo(id, start) {
     commit(moveCardTo(order, id, start ? 0 : order.length), id);
-    requestAnimationFrame(() => listRef.current?.querySelector(`[data-card="${CSS.escape(id)}"] .sa-grip`)?.focus());
+    restoreGrip(id);
   }
 
   function grab(event, id) {
@@ -594,7 +625,7 @@ export function SubagentsView({
               onClick={() => onSelect({ type: 'orchestrator', id: lead.id })}
             >
               <AgentGlyph agentId={lead.agent} size={17} />
-              <span>Ведущий — {lead.name}{lead.chain.length ? ': ' : ''}<strong>{lead.chain.join(' → ')}</strong></span>
+              <span>Primary Agent — {lead.name}{lead.chain.length ? ': ' : ''}<strong>{lead.chain.join(' → ')}</strong></span>
               <ChevronRight size={16} aria-hidden="true" />
             </button>
           )) : (
@@ -604,7 +635,7 @@ export function SubagentsView({
               data-lead={scheme.orchestrators?.[0]?.id}
               onClick={() => onSelect({ type: 'orchestrator', id: scheme.orchestrators?.[0]?.id })}
             >
-              <span>Ведущий агент выключен</span>
+              <span>Primary Agent выключен</span>
               <ChevronRight size={16} aria-hidden="true" />
             </button>
           )}
@@ -640,6 +671,14 @@ export function SubagentsView({
           <div className="sa-mode-hint">
             <p>{hint}</p>
             {gap && <p className="sa-mode-gap">{gap}</p>}
+            {mode === 'smart' && (
+              <details className="sa-factors">
+                <summary>Что учитывает Primary Agent</summary>
+                <dl>
+                  {SMART_FACTORS.map(([name, text]) => <div key={name}><dt>{name}</dt><dd>{text}</dd></div>)}
+                </dl>
+              </details>
+            )}
           </div>
           {mode !== 'priority' && (
             <label className="sa-notes">
@@ -735,7 +774,10 @@ export function SubagentsView({
           onCollapse={closePanel}
           onEscape={closePanel}
           renderExecutorExtra={(executor) => (
-            <ModelNotes key={executor.model} scheme={scheme} catalog={catalog} model={executor.model} onMutate={onMutate} />
+            <>
+              <ModelNotes key={executor.model} scheme={scheme} catalog={catalog} model={executor.model} onMutate={onMutate} />
+              {mode === 'smart' && <ModelStats data={routePreview?.smart?.[executor.id]} />}
+            </>
           )}
           executorRole={selectedCard ? roles.get(selectedCard) || null : null}
           executorRunning={selectedCard ? runningBy.get(selectedCard) || 0 : 0}
@@ -753,7 +795,7 @@ export function SubagentsView({
               error={statusError}
               onOpenRun={onOpenRun}
             />
-            {mode === 'lead' && <RecentChoices runs={runs || []} catalog={catalog} onOpenRun={onOpenRun} />}
+            {(mode === 'lead' || mode === 'smart') && <RecentChoices runs={runs || []} catalog={catalog} onOpenRun={onOpenRun} />}
             <EventList events={events || []} executors={executorsById} sources={sources} catalog={catalog} />
           </div>
         </aside>

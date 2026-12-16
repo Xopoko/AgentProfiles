@@ -7,7 +7,7 @@ const isObject = (value) => Boolean(value) && typeof value === 'object' && !Arra
 // Псевдоним (opus) и id из каталога — одна модель, как в маршрутизаторе.
 const modelKey = (model) => resolveModelAlias(String(model ?? '')).toLowerCase();
 
-export const MODES = ['lead', 'local', 'priority'];
+export const MODES = ['lead', 'smart', 'local', 'priority'];
 
 export function queueExecutors(scheme) {
   const list = [];
@@ -26,7 +26,7 @@ export function isRouted(scheme, executor) {
 
 export function routeMode(scheme) {
   const mode = scheme?.rules?.selection?.mode;
-  return mode === 'lead' || mode === 'local' ? mode : 'priority';
+  return MODES.includes(mode) ? mode : 'priority';
 }
 
 // Автовыбор сначала берёт модель (по умолчанию, затем по приоритету),

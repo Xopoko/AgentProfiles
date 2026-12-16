@@ -72,7 +72,8 @@ export function exhaustedReset(quota) {
 export function previewError(preview) {
   if (!preview) return '';
   if (preview.error) return String(preview.error);
-  const failed = [preview.writers, preview.readOnly].find((plan) => !plan || plan.reason === 'error');
+  if (!preview.writers || !preview.readOnly) return 'нет ответа';
+  const failed = [preview.writers, preview.readOnly].find((plan) => plan.reason === 'error');
   return failed ? String(failed?.error || 'нет ответа') : '';
 }
 
@@ -118,6 +119,11 @@ const DEFAULTS = {
   readOnly: { kind: 'taker', tone: 'accent', label: 'Для чтения', title: 'По умолчанию для задач на чтение' },
 };
 
+const SMART_DEFAULTS = {
+  ...DEFAULTS,
+  all: { ...DEFAULTS.all, title: 'Возьмёт задачу, если Primary Agent не выбрал модель или выбранная недоступна' },
+};
+
 /**
  * The role of every card in the queue: who takes the next task, who comes next, who is
  * skipped and why. cards: [{ executor, source, state, quota }] in queue order.
@@ -127,7 +133,7 @@ export function cardRoles(cards, { preview, enabled = true, resetOf = () => '', 
   const roles = new Map();
   if (!enabled) return roles;
   const local = (card) => localProblem(card, { readOnlyAccess });
-  const takes = mode === 'priority' ? TAKES : DEFAULTS;
+  const takes = mode === 'priority' ? TAKES : mode === 'smart' ? SMART_DEFAULTS : DEFAULTS;
 
   // Without a core preview (tests, an old main process) the first ready card stands in.
   if (preview === undefined) {
@@ -272,9 +278,9 @@ export function routeSummary(cards, roles, {
   });
   // A switched-off app routes nothing: no taker, no next card, no skipped ones.
   if (appOff) return { ...say('warn', APP_OFF_ROUTE), warnings: [] };
-  if (!enabled) return say('warn', 'Субагенты выключены: поручения выполняет сам ведущий агент.');
+  if (!enabled) return say('warn', 'Субагенты выключены: поручения выполняет сам Primary Agent.');
   if (!cards.length) return say('default', 'Добавьте первую карточку: агент, модель и аккаунт.');
-  if (!leads.length) return say('warn', 'Поручения раздавать некому: ведущий агент выключен.');
+  if (!leads.length) return say('warn', 'Поручения раздавать некому: Primary Agent выключен.');
   const gaps = leadGaps(leads, services);
   if (gaps.size === leads.length) return say('warn', [...gaps.values()].join(' '));
   if (statusPending) return say('default', 'Проверяю лимиты аккаунтов…', { pending: true });
@@ -303,7 +309,7 @@ export function routeSummary(cards, roles, {
   const usable = pending ? previousPreview : preview;
   const lines = [];
   const byTags = mode !== 'priority';
-  const standard = byTags ? 'Если теги не подошли —' : 'Задачи берёт';
+  const standard = mode === 'smart' ? 'Если Primary Agent не выбрал модель —' : byTags ? 'Если теги не подошли —' : 'Задачи берёт';
   if (usable) {
     const writer = usable.writers.ok ? byId.get(usable.writers.executor) : null;
     const reader = usable.readOnly.ok ? byId.get(usable.readOnly.executor) : null;

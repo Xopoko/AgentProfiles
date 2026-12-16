@@ -6,7 +6,7 @@ import {
 import { agentLabel, effortLabel, modelLabel, sameModel } from '../domain/catalog.js';
 import { formatClock, formatShortDate, formatShortDateTime, formatTimeHM, shortFolderName } from '../domain/format.js';
 import { queueExecutors } from '../domain/queue.js';
-import { replacedModel } from '../domain/selection.js';
+import { choiceTags, isAgentChoice, replacedModel } from '../domain/selection.js';
 import { EVENT_KINDS, fallbackText, parseFallback, reasonText } from '../domain/reasons.js';
 import { normalizePermissions, normalizeUsage } from '../domain/normalize.js';
 import { ModelGlyph } from './nodes/AgentGlyph.jsx';
@@ -35,12 +35,13 @@ const STATUS_LABELS = {
   cutOff: 'Прервано',
   abandoned: 'Прервался',
   stale: 'Статус не обновлён',
-  native: 'Передано ведущему агенту',
+  native: 'Передано Primary Agent',
   other: 'Статус неизвестен',
 };
 
 const SELECTION_LABELS = {
-  lead: 'Выбрал ведущий агент',
+  lead: 'Выбрал Primary Agent',
+  smart: 'Модель и effort выбрал Primary Agent',
   local: 'Выбрала локальная модель',
   priority: 'Выбор по порядку',
   explicit: 'Модель указана в поручении',
@@ -118,19 +119,22 @@ function movedFrom(run, names, catalog) {
   return card.model && card.model !== run.model ? modelLabel(card.model, catalog) : null;
 }
 
-// What the lead based its choice on. The tags describe the model it proposed, so a run that
-// went to another model also says which one was replaced and why.
+// What the Primary Agent based its choice on. The tags and the reason describe the model it
+// proposed, so a run that went to another model also says which one was replaced and why.
 function leadChoice(run, catalog) {
   const { selection } = run;
-  if (selection?.mode !== 'lead') return null;
-  const tags = selection.tags || [];
+  if (!isAgentChoice(selection)) return null;
+  const smart = selection.mode === 'smart';
+  const tags = choiceTags(selection);
   const reason = reasonText(selection.reason);
   const proposed = replacedModel(run);
   const replaced = proposed && modelLabel(proposed, catalog);
   const left = replaced && (run.events || []).find((event) =>
     (event.kind === 'skipped' || event.kind === 'fallback') && event.reason && sameModel(event.model, proposed));
   return {
-    basis: tags.length ? `По тегам · ${tags.join(', ')}` : reason && `Выбор ведущего · ${reason}`,
+    smart,
+    basis: smart ? ['Интеллектуальный', reason, tags.join(', ')].filter(Boolean).join(' · ')
+      : tags.length ? `По тегам · ${tags.join(', ')}` : reason && `Выбор Primary Agent · ${reason}`,
     title: [tags.join(', '), reason].filter(Boolean).join('\n'),
     replaced,
     cause: left ? reasonText(left.reason) : replaced ? fallbackText(run.fallback) : '',
@@ -354,6 +358,10 @@ function EffortTurn({ turn, index, showModel, catalog }) {
         <strong>{index ? `Продолжение ${index}` : 'Первое обращение'}</strong>
         <time dateTime={turn.at || undefined}>{formatShortDate(turn.at)}, {timeLabel(turn.at)}</time>
       </div>
+      {turn.status && <p>{[turn.reused && 'Продолжение сессии',
+        turn.status === 'unavailable' ? 'Исполнитель недоступен' : STATUS_LABELS[turn.status],
+        Number.isFinite(turn.ms) && `${(turn.ms / 1000).toFixed(1)} с`,
+      ].filter(Boolean).join(' · ')}</p>}
       {turn.phase && <p>Этап — {phaseLabel(turn.phase)}</p>}
       <p>Выбрано — {effortText(turn.requested)}</p>
       {chosen && turn.applied === null && <p data-tone="warn">Не поддерживается</p>}
@@ -403,7 +411,7 @@ function RunDetails({ runs, run, teams, onPick, onNavigate, onClose, names, cata
   const requested = selection?.requestedModel && selection.requestedModel !== run.model
     && (!lead || !run.model || lead.replaced) ? selection.requestedModel : null;
   const mode = SELECTION_LABELS[selection?.mode];
-  const tags = selection?.tags || [];
+  const tags = choiceTags(selection);
   const hasSelection = mode || selection?.reason || tags.length > 0;
   const ScopeIcon = run.readOnly ? Eye : PencilLine;
   const summary = typeof run.summary === 'string' ? run.summary.trim() : '';
@@ -473,14 +481,17 @@ function RunDetails({ runs, run, teams, onPick, onNavigate, onClose, names, cata
             )}
             {requested && (
               <p className="ap-run-note">
-                {selection.mode === 'explicit' ? 'Запрошена' : 'Изначально предложена'} {modelLabel(requested, catalog)}
+                {lead?.smart ? 'Primary Agent выбрал' : selection.mode === 'explicit' ? 'Запрошена' : 'Изначально предложена'} {modelLabel(requested, catalog)}
               </p>
             )}
+            {lead?.smart && !requested && <p className="ap-run-note">{mode}</p>}
             {lead?.replaced && (
               <p className="ap-run-note" data-tone="warn">Модель заменена{lead.cause && `: ${lowerFirst(lead.cause)}`}</p>
             )}
             {lead && tags.length > 0 && (
-              <p className="ap-run-note">{lead.replaced ? 'Теги предложенной модели' : 'Ведущий агент выбрал по тегам'}</p>
+              <p className="ap-run-note">
+                {lead.replaced ? 'Теги предложенной модели' : lead.smart ? 'Совпавшие теги' : 'Primary Agent выбрал по тегам'}
+              </p>
             )}
             {tags.length > 0 && (
               <ul className="ap-run-tags" aria-label="Учтённые теги">
@@ -488,7 +499,7 @@ function RunDetails({ runs, run, teams, onPick, onNavigate, onClose, names, cata
               </ul>
             )}
             {selection?.reason ? <p className="ap-run-note">{reasonText(selection.reason)}</p>
-              : mode && !(lead && tags.length) && <p className="ap-run-note">{mode}</p>}
+              : mode && !lead?.smart && !(lead && tags.length) &&<p className="ap-run-note">{mode}</p>}
           </section>
         )}
         <RunUsage {...{ run, teams, names, catalog }} />

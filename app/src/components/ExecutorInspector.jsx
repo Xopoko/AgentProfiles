@@ -53,7 +53,7 @@ function cardState(role, { off, routing, appOff, position }) {
   if (role) return role;
   if (off) return { tone: 'muted', label: 'Выключена', title: 'Карточка пропускается, место в очереди сохраняется' };
   if (appOff) return { tone: 'muted', label: 'AgentProfiles выключен', title: 'Агенты работают со своими встроенными средствами' };
-  if (!routing) return { tone: 'muted', label: 'Субагенты выключены', title: 'Поручения выполняет сам ведущий агент' };
+  if (!routing) return { tone: 'muted', label: 'Субагенты выключены', title: 'Поручения выполняет сам Primary Agent' };
   return { tone: 'muted', label: `${position}-я в очереди · в запасе` };
 }
 

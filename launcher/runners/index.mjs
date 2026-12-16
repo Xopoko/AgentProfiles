@@ -8,6 +8,7 @@ import { bindSession, parentId, sessionIdentity, snapshot, TeamStore } from '../
 import {
   ORCHESTRATION_DISABLED_MESSAGE,
   assignedSelectionModels,
+  primaryChooses,
   buildOrchestratorGuidance,
   loadRoutingModelData,
   offeredModelsForExecutor,
@@ -33,6 +34,7 @@ import {
   saveOrchestrationReport,
 } from './common.mjs';
 import { runCopilot } from './copilot.mjs';
+import { smartSnapshot, smartProfiles } from '../core/smart.mjs';
 import { withProjectChecks } from './project-checks.mjs';
 
 export {
@@ -307,15 +309,25 @@ export class AgentManager {
     if (orchestrationDisabled(scheme)) {
       return { scheme, modelData: {}, ...buildOrchestratorGuidance(scheme) };
     }
-    // Clients cache tool descriptions, so these lists depend only on the scheme.
-    if (includeChoices && scheme.rules?.selection?.mode === 'lead' && scheme.subagents?.enabled !== false) {
+    // Keep the tool prefix stable across turns. agent_models fetches fresh evidence.
+    if (includeChoices && primaryChooses(scheme.rules?.selection?.mode) && scheme.subagents?.enabled !== false) {
+      const smart = scheme.rules.selection.mode === 'smart';
+      if (smart) {
+        const key = JSON.stringify(scheme);
+        if (this.smartKey !== key) {
+          this.smartKey = key;
+          this.smartData = smartSnapshot(this.ctx, scheme);
+        }
+      }
+      const data = smart && await this.smartData;
+      const choices = readOnly => {
+        const models = assignedSelectionModels(scheme, { readOnly });
+        return smart ? smartProfiles(models, data, readOnly) : models;
+      };
       return {
         scheme,
         ...buildOrchestratorGuidance(scheme),
-        choices: {
-          agent_read: assignedSelectionModels(scheme, { readOnly: true }),
-          agent_start: assignedSelectionModels(scheme, { readOnly: false }),
-        },
+        choices: { agent_read: choices(true), agent_start: choices(false) },
       };
     }
     const modelData = await loadRoutingModelData(scheme, this.ctx, {
@@ -392,7 +404,7 @@ export class AgentManager {
     const taggedChoice = scheme.rules?.selection && tagged.model;
     // A cached lead recommendation must not turn into an explicit model pin
     // after switching to queue order or local selection.
-    const staleRecommendation = scheme.rules?.selection?.mode !== 'lead'
+    const staleRecommendation = !primaryChooses(scheme.rules?.selection?.mode)
       && params.allow_model_fallback === true && (params.matched_tags || params.selection_reason);
     const requestedModel = taggedChoice || (staleRecommendation ? undefined : paramModel) || tagged.model;
     const parent = this.store?.parent ?? parentId(parentThreadId) ?? parentId(this.ctx.env.CODEX_THREAD_ID);
@@ -615,7 +627,21 @@ export class AgentManager {
         return;
       }
 
+      const turn = agent.effortTurns.at(-1);
+      const checksBefore = agent.checks?.length ?? 0;
       const outcome = await this._runTurnWithMigration(agent, currentMessage, isFollowUp);
+      if (agent.schemeSnapshot.rules?.selection?.mode === 'smart' && !agent.stoppedByUser && !outcome.cutOff) {
+        const applied = agent.effortTurns.at(-1);
+        const checks = agent.checks?.slice(checksBefore) ?? [];
+        // Migration replaces the turn. Do not charge time or checks from
+        // the first attempt to the model that took over.
+        agent.effortTurns[agent.effortTurns.length - 1] = {
+          ...applied, agent: agent.route.agent, source: agent.route.source,
+          status: outcome.unavailable ? 'unavailable' : outcome.ok ? 'completed' : outcome.blocked ? 'blocked' : 'failed',
+          ...(turn === applied && { ms: this.ctx.now() - Date.parse(turn.at) }),
+          ...(turn === applied && checks.length && { checksPassed: checks.every(c => c.exitCode === 0) }),
+        };
+      }
 
       if (agent.stoppedByUser) {
         agent.status = 'cut off';
@@ -896,7 +922,7 @@ export class AgentManager {
       );
       return {
         ok: false,
-        cutOff: false,
+        cutOff: false, unavailable: true,
         error: disabled
           ? [error, ORCHESTRATION_DISABLED_MESSAGE].filter(Boolean).join(' ')
           : error || next.error || `Source ${failedSource} exhausted and no fallback executors remain.`,
@@ -1162,7 +1188,8 @@ export class AgentManager {
 
   // One reminder per batch. Never dispatch work merely because a phase ended.
   nextStep(items) {
-    if (items.some(x => x.status === 'running')) return;
+    if (items.some(x => x.status === 'running' ||
+        this.agents.get(x.id)?.schemeSnapshot.rules?.selection?.mode === 'smart')) return;
     const ready = items.filter(x => x.status === 'completed' && this.agents.get(x.id)?.threadId);
     if (!ready.length || (this.agents.size < 2 && !ready.some(x => x.phase))) return;
     const phase = ready.at(-1).phase;

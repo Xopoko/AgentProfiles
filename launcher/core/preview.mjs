@@ -2,7 +2,8 @@
 // task. The window shows it on the queue; nothing is started, probed or spent.
 import { antigravityQuotaGroup, antigravityQuotaWindows, assembleReserveSnapshot, resolveReserveAccounts } from './reserve.mjs';
 import { createContext } from './paths.mjs';
-import { planRoute, planningState } from './route.mjs';
+import { smartSnapshot, routeEvidence } from './smart.mjs';
+import { executorNeedsGateway, orchestrationDisabled, planRoute, planningState } from './route.mjs';
 import { startsCyberfrost } from './local-agents.mjs';
 import { readUsage } from './scheme.mjs';
 
@@ -162,5 +163,16 @@ export async function previewRoutes(scheme, opts = {}) {
       return [kind, { ok: false, reason: 'error', error: String(err?.message || err), skipped: [] }];
     }
   }));
-  return { at: new Date(now).toISOString(), ...Object.fromEntries(entries) };
+  const result = { at: new Date(now).toISOString(), ...Object.fromEntries(entries) };
+  if (scheme.rules?.selection?.mode === 'smart' && !orchestrationDisabled(scheme) && scheme.subagents?.enabled !== false) {
+    const data = await smartSnapshot(ctx, scheme);
+    result.smart = Object.fromEntries((scheme.subagents?.levels ?? []).flatMap(level =>
+      (level.executors ?? []).filter(card => !card.off).map(card => {
+        const tags = scheme.rules.selection.models?.find(p => p.model === card.model)?.tags;
+        const source = scheme.sources?.find(s => s.id === card.source);
+        const route = executorNeedsGateway(card, source) ? { ...card, model: 'local' } : card;
+        return [card.id, routeEvidence(data, route, tags)];
+      })));
+  }
+  return result;
 }

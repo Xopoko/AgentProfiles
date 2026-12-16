@@ -148,40 +148,40 @@ export function validateScheme(scheme) {
       const orchIds = new Set();
       for (const orch of scheme.orchestrators) {
         if (!isPlainObject(orch) || !isNonEmptyString(orch.id)) {
-          problems.push('У каждого оркестратора должен быть непустой id.');
+          problems.push('У каждого Primary Agent должен быть непустой id.');
           continue;
         }
         const id = orch.id.trim();
         if (orchIds.has(id)) {
-          problems.push(`Повторяющийся id оркестратора: ${id}.`);
+          problems.push(`Повторяющийся id Primary Agent: ${id}.`);
         }
         orchIds.add(id);
 
         if (!isNonEmptyString(orch.agent)) {
-          problems.push(`У оркестратора ${id} не задан agent.`);
+          problems.push(`У Primary Agent ${id} не задан agent.`);
         }
         if (!isNonEmptyString(orch.source)) {
-          problems.push(`У оркестратора ${id} не задан source.`);
+          problems.push(`У Primary Agent ${id} не задан source.`);
         } else if (sourceIds.size > 0 && !sourceIds.has(orch.source.trim())) {
-          problems.push(`Оркестратор ${id} ссылается на неизвестный источник ${orch.source}.`);
+          problems.push(`Primary Agent ${id} ссылается на неизвестный источник ${orch.source}.`);
         }
         if (orch.off !== undefined && typeof orch.off !== 'boolean') {
-          problems.push(`Флаг off у оркестратора ${id} должен быть true или false.`);
+          problems.push(`Флаг off у Primary Agent ${id} должен быть true или false.`);
         }
         if (orch.models !== undefined) {
           if (!Array.isArray(orch.models)) {
-            problems.push(`Поле models у оркестратора ${id} должно быть списком.`);
+            problems.push(`Поле models у Primary Agent ${id} должно быть списком.`);
           } else {
             for (const entry of orch.models) {
               if (!isPlainObject(entry) || !isNonEmptyString(entry.model)) {
-                problems.push(`Некорректная запись модели у оркестратора ${id}.`);
+                problems.push(`Некорректная запись модели у Primary Agent ${id}.`);
                 continue;
               }
               if (entry.effort !== undefined && (!isNonEmptyString(entry.effort) || !EFFORTS.has(entry.effort))) {
-                problems.push(`Неизвестный effort у оркестратора ${id} (${entry.model}).`);
+                problems.push(`Неизвестный effort у Primary Agent ${id} (${entry.model}).`);
               }
               if (entry.off !== undefined && typeof entry.off !== 'boolean') {
-                problems.push(`Флаг off у модели ${entry.model} оркестратора ${id} должен быть true или false.`);
+                problems.push(`Флаг off у модели ${entry.model} Primary Agent ${id} должен быть true или false.`);
               }
             }
           }
@@ -292,7 +292,7 @@ export function validateScheme(scheme) {
       for (const key of ['selection', 'savedSelection']) {
         const selection = scheme.rules[key];
         if (selection === undefined) continue;
-        if (!isPlainObject(selection) || !['lead', 'priority', 'local'].includes(selection.mode) ||
+        if (!isPlainObject(selection) || !['lead', 'smart', 'priority', 'local'].includes(selection.mode) ||
             !Array.isArray(selection.models) ||
             (selection.useNotes !== undefined && typeof selection.useNotes !== 'boolean') ||
             (selection.fallback !== undefined && !isNonEmptyString(selection.fallback))) {

@@ -44,7 +44,7 @@ test('a chat shows its spend by performer, reuse, phases and denials', async ({ 
   const chat = card(page);
   await expect(chat.locator('.tu-total')).toHaveText(/^400\sтыс\. новых токенов2,5\sмлн из кэша$/);
   const legend = chat.getByRole('list', { name: 'Расход по исполнителям' }).getByRole('listitem');
-  await expect(legend).toHaveText([/Opus 5\.5ведущий120\sтыс\.$/, /Sol 6\.2×3240\sтыс\.$/, /Gemini 4 Neon×240\sтыс\.$/]);
+  await expect(legend).toHaveText([/Opus 5\.5Primary Agent120\sтыс\.$/, /Sol 6\.2×3240\sтыс\.$/, /Gemini 4 Neon×240\sтыс\.$/]);
   await expect(chat.locator('.tu-bar .is-unknown')).toHaveCount(0);
   await expect(chat.locator('.tu-facts > span')).toHaveText([
     '5 субагентов', 'повторно 2 из 5 сессий, 3 продолжения', 'этапы: разработка 3, ревью 2',
@@ -157,7 +157,7 @@ test('the scope of the figures is named and a session group never poses as a cha
     recentRuns: [run(0, { usage: null }), run(1, { parentThreadId: id, usage: null })],
   });
   await expect(page.getByTestId('team-usage')).toContainText(
-    'Ведущий — за весь чат, включая сжатие контекста. Субагенты — за выбранный период.');
+    'Primary Agent — за весь чат, включая сжатие контекста. Субагенты — за выбранный период.');
   await expect(card(page, id)).toContainText('без привязки к чату');
   await expect(card(page)).not.toContainText('без привязки к чату');
   for (const i of [0, 1]) {

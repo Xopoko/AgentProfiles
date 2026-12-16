@@ -3,12 +3,12 @@ import { AlertCircle, Plus, Trash2, X } from 'lucide-react';
 import { EFFORTS, modelLabel } from '../domain/catalog.js';
 import { DraftTextarea } from './ModelNotes.jsx';
 
-const TAG_MODES = { lead: 'По тегам', local: 'Локальной моделью' };
+const TAG_MODES = { lead: 'По тегам', smart: 'Интеллектуальный', local: 'Локальной моделью' };
 
 export function RulesInspector({ rules, catalog, headingId, onClose, onMutate }) {
   const modelList = catalog?.models || [];
   const rows = rules?.models || [];
-  // While a choice by tags is stored, even one switched to order, the lead never reads these rules.
+  // While a choice by tags is stored, even one switched to order, the Primary Agent never reads these rules.
   const tagMode = TAG_MODES[rules?.selection?.mode];
   const leftover = Boolean(rules?.selection) && !tagMode;
 
@@ -27,7 +27,7 @@ export function RulesInspector({ rules, catalog, headingId, onClose, onMutate })
   return (
     <div className="insp-body">
       <div className="panel-head">
-        <h2 id={headingId}>Указания ведущему</h2>
+        <h2 id={headingId}>Указания для Primary Agent</h2>
         <button type="button" className="icon-btn" onClick={onClose} aria-label="Закрыть инспектор">
           <X size={15} />
         </button>
@@ -73,7 +73,7 @@ export function RulesInspector({ rules, catalog, headingId, onClose, onMutate })
               <AlertCircle size={15} />
               <span>
                 {tagMode
-                  ? `Сейчас не действуют: в режиме «${tagMode}» ведущий выбирает модель по тегам. Правила снова заработают в режиме «По порядку».`
+                  ? `Сейчас не действуют: в режиме «${tagMode}» модель выбирается без них. Правила снова заработают в режиме «По порядку».`
                   : 'Сейчас не действуют: остались настройки выбора по тегам. Нажмите «По порядку» в «Субагентах», и правила снова заработают.'}
               </span>
             </div>

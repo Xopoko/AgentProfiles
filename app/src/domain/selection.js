@@ -15,6 +15,15 @@ export function replacedModel(run) {
   return sameModel(base(proposed), base(actual)) ? null : proposed;
 }
 
+// In both modes the Primary Agent names the model itself.
+export const isAgentChoice = (selection) => selection?.mode === 'lead' || selection?.mode === 'smart';
+
+// Reports keep the matched tags under `tags`, a live run may still call them `matchedTags`.
+export function choiceTags(selection) {
+  const list = [selection?.matchedTags, selection?.tags].find((tags) => Array.isArray(tags) && tags.length) || [];
+  return list.filter((tag) => typeof tag === 'string' && tag);
+}
+
 export function suggestedTags(id) {
   if (/astra/i.test(id)) return ['код', 'отладка', 'рефакторинг', 'тесты'];
   if (/opus/i.test(id)) return ['архитектура', 'отладка', 'рефакторинг', 'сложная разработка', 'анализ рисков', 'миграции', 'тестирование'];

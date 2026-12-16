@@ -2959,8 +2959,8 @@ function preferenceScheme(f: Fixture, mode = 'lead') {
 
 const routingFrom = (report: string) => JSON.parse(/^- Routing: (.*)$/m.exec(report)?.[1] ?? '{}')
 
-check('lead matching uses free tags and notes but account failover keeps the chosen model', async ($, f) => {
-  const scheme = preferenceScheme(f)
+for (const mode of ['lead', 'smart']) check(`${mode} matching uses free tags and notes but account failover keeps the chosen model`, async ($, f) => {
+  const scheme = preferenceScheme(f, mode)
   f.put(schemePath(f), JSON.stringify(scheme))
   f.rpcHandler = home => ({
     rateLimits: { primary: { usedPercent: home.endsWith('/second') ? 100 : 30, resetsAt: Math.floor(Date.now() / 1000) + 3600 } },
@@ -2970,13 +2970,14 @@ check('lead matching uses free tags and notes but account failover keeps the cho
   expect(guide).toContain('[route-model: <id>]')
   expect(guide).toContain('режиссура')
   expect(guide).toContain('Сцены и диалоги')
+  expect(guide?.includes('You are the Primary Agent')).toBe(mode === 'smart')
   await f.spawn({ prompt: '[route-model: gpt-6.3-astra] [route-tags: код, чужой] [route-reason: Исправление фильтра]\nfix filter' })
   await f.step()
   expect(f.calls[0]?.env?.CODEX_HOME).toBe(scheme.sources[1]?.home)
   expect(option(f.calls[0]!.argv, '-m')).toBe('gpt-6.3-astra')
   expect(f.calls[0]?.input).not.toContain('route-reason')
   const { selection, events } = routingFrom(f.report())
-  expect(selection).toEqual({ mode: 'lead', requestedModel: 'gpt-6.3-astra', tags: ['код'], reason: 'Исправление фильтра' })
+  expect(selection).toEqual({ mode, requestedModel: 'gpt-6.3-astra', tags: ['код'], reason: 'Исправление фильтра' })
   expect(events.map(({ kind, source, reason }: { kind: string; source: string; reason?: string }) => [kind, source, reason])).toEqual([
     ['skipped', 'openai-second', 'source-exhausted'], ['assigned', 'openai-main', undefined],
   ])

@@ -14,7 +14,7 @@ const CACHE_LIMIT = 10_000;
 export const REPORT_HEADER_BYTES = 8192;
 
 const TERMINAL_STATUSES = new Set(['completed', 'blocked', 'failed', 'cutOff']);
-const SELECTION_MODES = new Set(['lead', 'priority', 'local', 'explicit']);
+const SELECTION_MODES = new Set(['lead', 'smart', 'priority', 'local', 'explicit']);
 const ROUTING_EVENT_KINDS = new Set(['assigned', 'skipped', 'fallback', 'failed']);
 
 const toIso = (ms) => Number.isFinite(ms) ? new Date(ms).toISOString() : null;
@@ -35,6 +35,11 @@ function parseEffortTurns(raw) {
       at, requested: reportText(turn.requested, 32), applied: reportText(turn.applied, 32),
       model: reportText(turn.model),
       ...(PHASES.includes(turn.phase) && { phase: turn.phase }),
+      ...(['completed', 'failed', 'blocked', 'unavailable'].includes(turn.status) && {
+        status: turn.status, agent: reportText(turn.agent), source: reportText(turn.source),
+        ...(Number.isSafeInteger(turn.ms) && turn.ms >= 0 && turn.ms <= MAX_SANE_DURATION_MS && { ms: turn.ms }),
+        ...(typeof turn.checksPassed === 'boolean' && { checksPassed: turn.checksPassed }),
+      }),
       ...(typeof turn.reused === 'boolean' && { reused: turn.reused }),
     }];
   });
@@ -42,14 +47,14 @@ function parseEffortTurns(raw) {
 
 // Long conversations can grow past the normal header buffer. Extend only
 // headers containing turn history, stopping before large tasks and answers.
-export async function readReportHeader(fh, buf) {
+export async function readReportHeader(fh, buf, limit = 4 * 1024 * 1024) {
   let { bytesRead } = await fh.read(buf, 0, buf.length, 0);
   const first = buf.toString('utf8', 0, bytesRead);
   if (bytesRead < buf.length || !first.includes('- Effort turns:') || first.includes('\n## Task')) {
     return { headerText: first, bytesRead };
   }
   const chunks = [Buffer.from(buf)];
-  while (bytesRead < 4 * 1024 * 1024) {
+  while (bytesRead < limit) {
     const { bytesRead: n } = await fh.read(buf, 0, buf.length, bytesRead);
     if (!n) break;
     chunks.push(Buffer.from(buf.subarray(0, n)));

@@ -1,6 +1,6 @@
 // One wording for every reason the routers give, wherever the window shows it: the queue,
 // the panel, events and History. `label` is the short badge, `text` the plain sentence.
-// Words: аккаунт, карточка, ведущий, сброс, переезд, личный резерв.
+// Words: аккаунт, карточка, Primary Agent, сброс, переезд, личный резерв.
 
 export const REASONS = {
   'source-exhausted': { rank: 1, tone: 'danger', limit: true, label: 'Лимит исчерпан', text: 'Кончился лимит аккаунта' },

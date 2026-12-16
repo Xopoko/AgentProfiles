@@ -72,8 +72,8 @@ export function GlobalInspector({ scheme, problems, headingId, onMutate, onSelec
           </div>
           <p id="routing-hint">
             {enabled
-              ? 'Поручения ведущего агента берут карточки из очереди «Субагенты».'
-              : 'Поручения выполняет сам ведущий агент.'}
+              ? 'Поручения Primary Agent берут карточки из очереди «Субагенты».'
+              : 'Поручения выполняет сам Primary Agent.'}
           </p>
           <div className="switch-row settings-economy">
             <span id="economy-label">Экономия токенов</span>
@@ -82,7 +82,7 @@ export function GlobalInspector({ scheme, problems, headingId, onMutate, onSelec
               onClick={() => setLocal(economy ? 'Экономия токенов выключена' : 'Экономия токенов включена',
                 { economy: !economy })} />
           </div>
-          <p id="economy-hint">Короткие ответы, полный отчёт — по запросу. Ведущий агент может продолжить диалог. Claude по умолчанию использует базовые инструменты.</p>
+          <p id="economy-hint">Короткие ответы, полный отчёт — по запросу. Primary Agent может продолжить диалог. Claude по умолчанию использует базовые инструменты.</p>
         </section>
 
         <fieldset className="settings-access">
@@ -136,7 +136,7 @@ export function GlobalInspector({ scheme, problems, headingId, onMutate, onSelec
               {Array.from({ length: 32 }, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}
             </select>
           </div>
-          <p id="local-limit-hint">Лимит общий для всех чатов. Если все места заняты, ведущий получит отказ с указанием лимита.</p>
+          <p id="local-limit-hint">Лимит общий для всех чатов. Если все места заняты, Primary Agent получит отказ с указанием лимита.</p>
           <div className="switch-row">
             <span id="local-autostart-label">Автозапуск Qwen 4</span>
             <button type="button" className="switch" role="switch" aria-checked={autoStart}
@@ -154,7 +154,7 @@ export function GlobalInspector({ scheme, problems, headingId, onMutate, onSelec
           onClick={() => onSelect({ type: 'rules' })}
         >
           <BookOpen size={19} aria-hidden="true" />
-          <span>Указания ведущему</span>
+          <span>Указания для Primary Agent</span>
           <span className="settings-count">{scheme.rules?.models?.length || 0}</span>
           <ChevronRight size={16} aria-hidden="true" />
         </button>

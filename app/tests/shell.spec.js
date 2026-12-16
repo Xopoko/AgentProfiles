@@ -46,7 +46,7 @@ test('open settings make the section inert, keep focus in the panel and close on
   await expect(main).toHaveAttribute('inert', '');
 
   await drawer.getByTestId('rules-card').click();
-  await expect(drawer.getByRole('heading', { name: 'Указания ведущему' })).toBeFocused();
+  await expect(drawer.getByRole('heading', { name: 'Указания для Primary Agent' })).toBeFocused();
   await drawer.getByRole('button', { name: 'Закрыть инспектор' }).click();
   await expect(drawer.getByTestId('rules-card')).toBeFocused();
 
@@ -70,7 +70,7 @@ test('a failed save is announced and retried from the top bar, and so is a lead 
 
   await state.click();
   await expect(state).toHaveText('Не применено');
-  await expect(page.getByTestId('toast')).toContainText('Сохранено, но ведущий агент не получил настройки: Claude Code не отвечает');
+  await expect(page.getByTestId('toast')).toContainText('Сохранено, но Primary Agent не получил настройки: Claude Code не отвечает');
   await expect(page.getByTestId('toast')).not.toContainText('Схема сохранена');
 
   await state.click();

@@ -83,6 +83,8 @@ test('Home and End move a card to the ends; arrows, Home and End pick a mode', a
   await expect(page.getByTestId('toast')).toContainText('Правила по моделям (2) в этом режиме не действуют');
   await expect(page.locator('.sa-mode-gap')).toContainText('Тегов нет ни у одной модели');
   await page.keyboard.press('ArrowDown');
+  await expect(page.getByRole('radio', { name: 'Интеллектуальный' })).toHaveAttribute('aria-checked', 'true');
+  await page.keyboard.press('ArrowDown');
   await expect(page.getByRole('radio', { name: 'Локальной моделью' })).toHaveAttribute('aria-checked', 'true');
   await expect.poll(() => lastSaved(page).then((scheme) => scheme?.rules.selection?.mode)).toBe('local');
 });
@@ -93,10 +95,10 @@ test('order mode tells about rules by model and frees rules a tag choice left bl
   await installFakeApi(page, data);
   await open(page);
   const hint = page.locator('.sa-mode-hint');
-  await expect(hint).toContainText('Правила по моделям сейчас не доходят до ведущего');
+  await expect(hint).toContainText('Правила по моделям сейчас не доходят до Primary Agent');
   await page.getByRole('radio', { name: 'По порядку' }).click();
   await expect.poll(() => lastSaved(page).then((scheme) => scheme && 'selection' in scheme.rules)).toBe(false);
-  await expect(hint).toContainText('Ведущий может сам назвать модель по правилам в «Указаниях ведущему» (2).');
+  await expect(hint).toContainText('Primary Agent может сам назвать модель по правилам в «Указаниях для Primary Agent» (2).');
 });
 
 test('the new card dialog opens on the model field and gives focus back when cancelled', async ({ page }) => {

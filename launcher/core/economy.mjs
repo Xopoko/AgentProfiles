@@ -9,6 +9,10 @@ export function economyTools(tools, mode) {
     agent_list: 'Session status. After compaction or restart use context=true for the team map.',
     agent_stop: 'Cancel and discard queued messages.',
   };
+  if (mode === 'smart') {
+    descriptions.agent_start = 'Delegate bounded edits. Reuse the owner by id for follow-ups.';
+    descriptions.agent_models = 'Live refresh or detailed evidence by tag and effort. Skip normal lookups.';
+  }
   for (const tool of tools) {
     tool.description = descriptions[tool.name];
     const props = tool.inputSchema.properties;
@@ -16,7 +20,7 @@ export function economyTools(tools, mode) {
       if (!['effort', 'read_dirs', 'apple_build', 'checkpoint'].includes(name)) delete prop.description;
     }
     if (tool.name === 'agent_read' || tool.name === 'agent_start') {
-      if (mode !== 'lead') {
+      if (mode !== 'lead' && mode !== 'smart') {
         delete props.matched_tags;
         delete props.selection_reason;
         delete props.alternative_models;

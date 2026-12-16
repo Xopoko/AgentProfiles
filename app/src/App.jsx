@@ -539,7 +539,7 @@ export default function App() {
           }
           if (res.applyError) {
             applyError = applyReason(res.applyError);
-            showToast(`Сохранено, но ведущий агент не получил настройки: ${applyError}`, { tone: 'error' });
+            showToast(`Сохранено, но Primary Agent не получил настройки: ${applyError}`, { tone: 'error' });
           }
         }
         if (sent !== schemeRef.current) continue;

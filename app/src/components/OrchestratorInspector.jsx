@@ -92,7 +92,7 @@ export function OrchestratorInspector({ orchestrator, sources, catalog, headingI
             <select
               value={orchestrator.source || ''}
               onChange={(e) =>
-                updateOrch('Аккаунт ведущего изменён', (o) => {
+                updateOrch('Аккаунт Primary Agent изменён', (o) => {
                   o.source = e.target.value;
                 })
               }

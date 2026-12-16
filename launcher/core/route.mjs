@@ -750,10 +750,14 @@ function legacyBlock(candidate, model, usage, now, state, skipped) {
   return true;
 }
 
+export function primaryChooses(mode) {
+  return mode === 'lead' || mode === 'smart';
+}
+
 function selectionMetadata({ selection, task, requestedModel, rules, plan }) {
   if (plan?.metadata) return plan.metadata;
   let mode = selection?.mode ?? 'explicit';
-  if (requestedModel && !task.localChoice && !(mode === 'lead' && task.allowModelFallback === true)) {
+  if (requestedModel && !task.localChoice && !(primaryChooses(mode) && task.allowModelFallback === true)) {
     mode = 'explicit';
   }
   const local = task.localChoice;
@@ -763,11 +767,11 @@ function selectionMetadata({ selection, task, requestedModel, rules, plan }) {
   const rule = rules.find((r) => modelKey(r.model) === modelKey(chosen));
   const canonicalTags = new Map((Array.isArray(rule?.tags) ? rule.tags : [])
     .filter((tag) => typeof tag === 'string').map((tag) => [tag.toLowerCase(), tag]));
-  const rawTags = local ? local.model ? local.tags : [] : mode === 'lead' ? task.matchedTags : [];
+  const rawTags = local ? local.model ? local.tags : [] : primaryChooses(mode) ? task.matchedTags : [];
   const tags = Array.isArray(rawTags)
     ? [...new Set(rawTags.filter((tag) => typeof tag === 'string').map((tag) => canonicalTags.get(tag.trim().toLowerCase())).filter(Boolean))].slice(0, 8)
     : [];
-  const suppliedReason = local?.reason ?? (mode === 'lead' && automatic ? task.selectionReason : undefined);
+  const suppliedReason = local?.reason ?? (primaryChooses(mode) && automatic ? task.selectionReason : undefined);
   const reason = optionalText(suppliedReason)?.replace(/[\r\n\u2028\u2029\u0000-\u001f]/g, ' ').slice(0, 180);
   return {
     mode,
@@ -780,7 +784,7 @@ function selectionMetadata({ selection, task, requestedModel, rules, plan }) {
 function planSelectionRoute({ eligible, skipped, selection, task, envState, now, usage, tried, requestedModel, requestedEffort }) {
   const rules = selectionRules(selection);
   const plan = envState.selectionPlan;
-  const recommended = !plan && selection?.mode === 'lead' && task.allowModelFallback === true;
+  const recommended = !plan && primaryChooses(selection?.mode) && task.allowModelFallback === true;
   const suggestion = recommended ? findSelectionRule(rules, eligible, requestedModel) : undefined;
   const metadata = selectionMetadata({
     selection, task, requestedModel: suggestion?.model ?? requestedModel, rules, plan,
@@ -906,12 +910,19 @@ function selectionProfiles(scheme, task, state, accepts = () => true) {
   const selection = scheme.rules?.selection;
   const { eligible } = collectRouteCandidates(scheme, task, state);
   const rules = selectionRules(selection);
-  return rules
-    .filter((rule) => eligible.some((candidate) => {
-      const matched = candidate.offered.matchDefault(rule.model);
-      return matched && accepts(candidate, matched.model);
-    }))
-    .map((rule) => selectionProfile(rule, selection.useNotes !== false));
+  return rules.flatMap(rule => {
+    const routes = eligible.flatMap(candidate => {
+      const { executor, source, offered } = candidate;
+      const matched = offered.matchDefault(rule.model);
+      if (!matched || !accepts(candidate, matched.model)) return [];
+      const model = executorNeedsGateway(executor, source) ? GATEWAY_LOCAL_MODEL : matched.model;
+      return [{ agent: executor.agent, source: source.id, model }];
+    });
+    if (!routes.length) return [];
+    const profile = selectionProfile(rule, selection.useNotes !== false);
+    if (selection.mode === 'smart') profile.routes = routes;
+    return [profile];
+  });
 }
 
 export function availableSelectionModels(scheme, task, state) {
@@ -1427,7 +1438,11 @@ export async function readSelectionCatalog(task = {}, opts = {}) {
     return { enabled: scheme.subagents?.enabled !== false, mode: selection?.mode ?? 'legacy', models: [] };
   }
   const state = await planningState(scheme, ctx, opts);
-  const models = availableSelectionModels(scheme, task, state);
+  let models = availableSelectionModels(scheme, task, state);
+  if (selection.mode === 'smart') {
+    const { smartSnapshot, smartProfiles } = await import('./smart.mjs');
+    models = smartProfiles(models, await smartSnapshot(ctx, scheme), task.readOnly === true, true);
+  }
   const fallback = models.find((profile) => modelKey(profile.model) === modelKey(selection.fallback))?.model;
   return { enabled: true, mode: selection.mode, models, ...(fallback ? { fallback } : {}) };
 }
@@ -1577,6 +1592,24 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
     const when = typeof r.when === 'string' && r.when.trim() ? ` — ${r.when.trim()}` : '';
     return `- \`${r.model}\`${eff}${when}`;
   });
+
+  if (selection?.mode === 'smart') {
+    return {
+      instructions: [
+        'You are the Primary Agent. Own the outcome. Infer intent from context, distinguish examples from requirements, resolve material ambiguity. Personally design, implement novel or high-risk parts and integrate.',
+        'Throughout complex work delegate bounded, verifiable pieces (heavy reading, routine edits, tests) when savings exceed briefing and review costs. Keep working in parallel. Verify proportionally to risk. Never equate completion with correctness.',
+        'Use agent_read for inspection, agent_start for edits or mixed jobs (read_only=true for readers). Batch jobs with shared cwd, wait_sec=300 or 0 to work concurrently. Wait only for pending IDs.',
+        'Prefer compatible owners. Reuse id with delta + effort, checkpoint decisions and constraints. After restart/compaction use agent_list(context=true). Ask for short evidence, skip repeated reads.',
+        'Minimize Primary usage (brief, reads, retries, verification). Choose model by tags, comparable benchmarks and same-access history. Counts reflect operations, times depend on task mix. Sparse data: prefer notes then priority.',
+        'Reselect lowest reliable effort per turn: low lookup, medium bounded changes, high for uncertainty, higher only if justified. LMHX=low/medium/high/xhigh. Local effort fixed. Honor explicit choices.',
+        'Supply matched_tags, brief selection_reason, allow_model_fallback=true for suggestions (default in jobs). Pin explicit requests with allow_model_fallback=false. No routine agent_models lookup.',
+        'Pass exact read_dirs for external reads. Set apple_build on trusted Xcode/Swift writer turns. Resolve blockers before retrying.',
+        guide,
+      ].filter(Boolean).join('\n'),
+      startToolDescription: 'Delegate bounded edits. Retain key work and integration.',
+      offeredModelRules,
+    };
+  }
 
   if (scheme.subagents?.economy === true) {
     return {

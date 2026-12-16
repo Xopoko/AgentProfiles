@@ -317,7 +317,7 @@ test('a choice by tags shows its basis and a replaced model in the row and the d
 
   const details = page.getByTestId('run-inspector');
   await row(0).click();
-  await expect(details).toContainText('Ведущий агент выбрал по тегам');
+  await expect(details).toContainText('Primary Agent выбрал по тегам');
   await expect(details.getByRole('list', { name: 'Учтённые теги' }).getByRole('listitem')).toHaveText(tags);
   await expect(details).toContainText('Починить фильтр');
   await expect(details).not.toContainText('Модель заменена');

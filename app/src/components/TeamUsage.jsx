@@ -21,7 +21,7 @@ function coverageNote({ usage, count, measured, incompleteUsage }) {
 
 function teamParts(team, catalog) {
   const lead = {
-    key: 'lead', name: nameOf(team.model, catalog), role: 'ведущий', color: LEAD_COLOR,
+    key: 'lead', name: nameOf(team.model, catalog), role: 'Primary Agent', color: LEAD_COLOR,
     usage: team.usage, note: '',
   };
   const workers = team.workers.map((worker, i) => ({
@@ -180,7 +180,7 @@ export function TeamUsage({ teams = [], catalog }) {
         <h2>Расход команд по чатам</h2>
         <span className="hv-count">{teams.length}</span>
       </header>
-      <p className="tu-scope">Ведущий — за весь чат, включая сжатие контекста. Субагенты — за выбранный период.</p>
+      <p className="tu-scope">Primary Agent — за весь чат, включая сжатие контекста. Субагенты — за выбранный период.</p>
       <div className="hv-card">
         <ul>
           {(all ? teams : teams.slice(0, FIRST_TEAMS)).map((team) => <Team key={team.id} team={team} catalog={catalog} />)}

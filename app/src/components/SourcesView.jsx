@@ -22,7 +22,7 @@ const SOURCE_GROUPS = [
 const groupOf = (source) => (SOURCE_GROUPS.some((group) => group.kind === source.kind) ? source.kind : 'other');
 // Problems that do not stop the account from taking tasks.
 const QUIET_PROBLEMS = new Set(['usage-not-reported', 'no-usage-yet']);
-const RESET_HINT = 'Когда лимит кончится у всех аккаунтов Codex, подходящих для задачи, Claude Code потратит кредит сброса этого аккаунта. Ведущий Codex кредиты не тратит.';
+const RESET_HINT = 'Когда лимит кончится у всех аккаунтов Codex, подходящих для задачи, Claude Code потратит кредит сброса этого аккаунта. Если Primary Agent — Codex, кредиты не тратятся.';
 
 function sourceName(source) {
   return source.name || source.id;
@@ -366,7 +366,7 @@ export function AccountDetails({ row, rows, scheme, catalog, now, onMutate, onNa
                     <AgentGlyph agentId={lead.agent} size={19} />
                     <span>
                       {agentLabel(lead.agent, catalog)}
-                      <small>{lead.off ? 'Ведущий · выключен' : 'Ведущий'}</small>
+                      <small>{lead.off ? 'Primary Agent · выключен' : 'Primary Agent'}</small>
                     </span>
                     <ChevronRight size={15} aria-hidden="true" />
                   </button>

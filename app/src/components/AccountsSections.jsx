@@ -148,8 +148,8 @@ function LeadCell({ id, name, records, onMutate, onEdit }) {
       <button
         className="icon-btn"
         type="button"
-        aria-label={'Параметры ведущего ' + name}
-        title={'Параметры ведущего ' + name}
+        aria-label={'Параметры Primary Agent — ' + name}
+        title={'Параметры Primary Agent — ' + name}
         onClick={() => onEdit('orchestrator', (records.find((lead) => !lead.off) || records[0]).id)}
       >
         <Settings2 size={17} />
@@ -175,7 +175,7 @@ export function ProgramsSection({ scheme, catalog, agentUpdates, updatingAgents,
       <table className="accounts-table accounts-agent-table" aria-labelledby="accounts-programs">
         <colgroup><col /><col /><col /><col /></colgroup>
         <thead>
-          <tr><th scope="col">Программа</th><th scope="col">Версия</th><th scope="col">Ведущий агент</th><th scope="col">Субагенты</th></tr>
+          <tr><th scope="col">Программа</th><th scope="col">Версия</th><th scope="col">Primary Agent</th><th scope="col">Субагенты</th></tr>
         </thead>
         <tbody>
           {entries.map(({ id, name, agent, records }) => {
@@ -208,7 +208,7 @@ export function ProgramsSection({ scheme, catalog, agentUpdates, updatingAgents,
       </table>
       {repeated.map(({ id, name, records }) => (
         <p className="accounts-message" data-tone="warn" key={id}>
-          В настройках {records.length} {pluralRu(records.length, 'запись', 'записи', 'записей')} ведущего для {name}, переключатель меняет все.
+          В настройках {records.length} {pluralRu(records.length, 'запись', 'записи', 'записей')} Primary Agent для {name}, переключатель меняет все.
         </p>
       ))}
     </section>

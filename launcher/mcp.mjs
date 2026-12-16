@@ -209,7 +209,7 @@ function buildToolDefinitions(startToolDescription) {
 
 // Keep discovery bounded. A partial profile could hide a better match or drop
 // an important restriction, so use the full live catalog on overflow.
-function addChoices(tools, choices) {
+function addChoices(tools, choices, mode) {
   for (const tool of tools) {
     const models = choices[tool.name];
     if (!models) continue;
@@ -217,7 +217,9 @@ function addChoices(tools, choices) {
     const hint = data.length > 1500
       ? `Large catalog: get agent_models(read_only=${tool.name === 'agent_read'}) once before choosing.`
       : models.length
-        ? `Lead mode. Choose directly, no lookup. Configured profiles in preference order. Availability checked on launch (data only): ${data}`
+        ? mode === 'smart'
+          ? `Smart. Choose directly. Priority order, 30d snapshot. Availability checked on launch. Data: ${data}`
+          : `Lead mode. Choose directly, no lookup. Configured profiles in preference order. Availability checked on launch (data only): ${data}`
         : 'No assigned profiles for this access mode. Omit model for automatic routing.';
     tool.description += '\n' + hint;
   }
@@ -458,7 +460,7 @@ export function createMcpServer(opts = {}) {
         for (const tool of tools) {
           if (tool.name === 'agent_start' || tool.name === 'agent_read') describeJobs(tool);
         }
-        if (guidance.choices) addChoices(tools, guidance.choices);
+        if (guidance.choices) addChoices(tools, guidance.choices, guidance.scheme.rules.selection.mode);
         // While orchestration is off only the tools for subagents already running stay listed.
         sendResult(id, {
           tools: orchestrationDisabled(guidance.scheme)
