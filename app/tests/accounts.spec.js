@@ -1,5 +1,4 @@
 import { test, expect } from '@playwright/test';
-import { quotaView } from '../src/domain/limits.js';
 import { fixture, installFakeApi, open, lastSaved } from './support.js';
 
 async function openAccounts(page, data = fixture) {
@@ -114,7 +113,7 @@ test('a missing profile can sign in again by id without adding a duplicate', asy
   data.status.sources.work = { ok: false, error: 'Папка аккаунта не найдена.', problem: 'home-missing' };
   await openAccounts(page, data);
   const row = page.getByTestId('source-row-work');
-  await expect(row.locator('.accounts-state')).toHaveText(quotaView(null, work, data.status.sources, Date.parse(fixture.status.at)).label);
+  await expect(row.locator('.accounts-state')).toHaveText('Нет папки аккаунта');
   await expect(page.getByRole('list', { name: 'Другие' }).getByTestId('source-row-hand')).toBeVisible();
 
   await row.click();

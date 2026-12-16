@@ -1,3 +1,4 @@
+import { t } from '../i18n/index.js';
 import React, { useId } from 'react';
 import { accountStatus } from '../domain/format.js';
 import { queueExecutors } from '../domain/queue.js';
@@ -62,7 +63,7 @@ export function InspectorPanel({
     <aside
       className="inspector"
       aria-labelledby={entity?.type === 'source' ? undefined : headingId}
-      aria-label={entity?.type === 'source' ? 'Инспектор' : undefined}
+      aria-label={entity?.type === 'source' ? t('app.inspector') : undefined}
       data-testid="inspector"
       onKeyDown={onEscape ? keyDown : undefined}
     >

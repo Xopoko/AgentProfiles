@@ -1,22 +1,23 @@
+import { t, navigationKey } from '../i18n/index.js';
 import React, { useRef } from 'react';
 import { Check, History, ListOrdered, Redo2, RotateCw, Settings2, Undo2 } from 'lucide-react';
 import './TopBar.css';
 
 const VIEWS = [
-  { id: 'subagents', label: 'Субагенты', Icon: ListOrdered },
-  { id: 'history', label: 'История', Icon: History },
+  { id: 'subagents', get label() { return t('app.subagents'); }, Icon: ListOrdered },
+  { id: 'history', get label() { return t('app.history'); }, Icon: History },
 ];
 
 // What the window did with the settings file. Errors are announced where they
 // happen; this line is not a live region.
 const SAVE_STATES = {
-  saving: { label: 'Сохраняю…' },
-  saved: { label: 'Сохранено' },
-  unwritten: { label: 'Не записано', hint: 'Настройки ещё не записаны в файл' },
-  fixed: { label: 'Файл с ошибками', hint: 'Файл прочитан с исправлениями' },
-  readonly: { label: 'Только просмотр', hint: 'Файл настроек нельзя перезаписать' },
-  error: { label: 'Не сохранено', retry: true },
-  unapplied: { label: 'Не применено', retry: true },
+  saving: { get label() { return t('app.saving'); } },
+  saved: { get label() { return t('app.saved'); } },
+  unwritten: { get label() { return t('app.unwritten'); }, get hint() { return t('app.notWritten'); } },
+  fixed: { get label() { return t('app.fixed'); }, get hint() { return t('app.corrected'); } },
+  readonly: { get label() { return t('app.viewOnly'); }, get hint() { return t('app.noOverwrite'); } },
+  error: { get label() { return t('app.notSaved'); }, retry: true },
+  unapplied: { get label() { return t('app.notApplied'); }, retry: true },
 };
 
 function SaveState({ saveState, saveError, savedTo, onRetrySave }) {
@@ -26,15 +27,15 @@ function SaveState({ saveState, saveError, savedTo, onRetrySave }) {
   if (state.retry && onRetrySave) {
     const reason = saveError || state.label;
     return (
-      <button type="button" className={className} title={`${reason}\nНажмите, чтобы повторить`}
-        aria-label={`${state.label}: ${reason}. Повторить`} onClick={onRetrySave} data-testid="save-state">
+      <button type="button" className={className} title={`${reason}\n${t('app.clickRetry')}`}
+        aria-label={t('app.retryDetails', { state: state.label, reason })} onClick={onRetrySave} data-testid="save-state">
         <i aria-hidden="true" />
         <span>{state.label}</span>
         <RotateCw size={15} aria-hidden="true" />
       </button>
     );
   }
-  const hint = saveState === 'saved' ? (savedTo ? `Записано в ${savedTo}` : state.label) : saveError || state.hint || state.label;
+  const hint = saveState === 'saved' ? (savedTo ? t('app.savedTo', { path: savedTo }) : state.label) : saveError || state.hint || state.label;
   return (
     <div className={className} title={hint} data-testid="save-state">
       {saveState === 'saved' ? <Check size={18} strokeWidth={2} aria-hidden="true" /> : <i aria-hidden="true" />}
@@ -45,8 +46,8 @@ function SaveState({ saveState, saveError, savedTo, onRetrySave }) {
 
 function AppSwitch({ on, onToggle, blocked }) {
   const hint = blocked || (on
-    ? 'Выключить AgentProfiles и вернуть штатные средства Claude и Codex'
-    : 'Включить AgentProfiles и восстановить очередь');
+    ? t('app.turnOff')
+    : t('app.turnOn'));
   return (
     <span className="topbar-app" data-on={on ? 'true' : 'false'}>
       <button
@@ -60,7 +61,7 @@ function AppSwitch({ on, onToggle, blocked }) {
         onClick={onToggle}
         data-testid="app-switch"
       />
-      {!on && <span className="topbar-app-off" aria-hidden="true">Выключен</span>}
+      {!on && <span className="topbar-app-off" aria-hidden="true">{t('app.off')}</span>}
     </span>
   );
 }
@@ -91,7 +92,7 @@ export function TopBar({
 
   const handleTabKey = (event, index) => {
     let next;
-    switch (event.key) {
+    switch (navigationKey(event.key)) {
       case 'ArrowLeft': next = (index - 1 + VIEWS.length) % VIEWS.length; break;
       case 'ArrowRight': next = (index + 1) % VIEWS.length; break;
       case 'Home': next = 0; break;
@@ -116,7 +117,7 @@ export function TopBar({
         <AppSwitch on={appOn} onToggle={onToggleApp} blocked={appBlocked} />
       </div>
 
-      <nav ref={tabsRef} className="topbar-tabs" role="tablist" aria-label="Разделы">
+      <nav ref={tabsRef} className="topbar-tabs" role="tablist" aria-label={t('app.sections')}>
         {VIEWS.map(({ id, label, Icon }, index) => (
           <button
             key={id}
@@ -131,17 +132,17 @@ export function TopBar({
           >
             <Icon size={18} strokeWidth={1.85} aria-hidden="true" />
             <span>{label}</span>
-            {id === 'subagents' && runningCount > 0 && <small title="Субагентов в работе"><i className="ap-dot" />{runningCount}</small>}
+            {id === 'subagents' && runningCount > 0 && <small title={t('app.running')}><i className="ap-dot" />{runningCount}</small>}
           </button>
         ))}
       </nav>
 
       <div className="topbar-controls">
         <button type="button" className={`btn topbar-refresh${refreshing ? ' is-spinning' : ''}`}
-          title={refreshHint || 'Обновить все данные'} aria-busy={refreshing}
+          title={refreshHint || t('app.refreshAll')} aria-busy={refreshing}
           aria-disabled={refreshing || undefined} disabled={!onRefresh} onClick={onRefresh}>
           <RotateCw size={16} aria-hidden="true" />
-          {refreshing ? 'Обновляю…' : 'Обновить'}
+          {refreshing ? t('app.refreshing') : t('app.refresh')}
         </button>
         <SaveState saveState={saveState} saveError={saveError} savedTo={savedTo} onRetrySave={onRetrySave} />
 
@@ -151,8 +152,8 @@ export function TopBar({
             className="icon-btn"
             disabled={!canUndo}
             onClick={onUndo}
-            title="Отменить (Ctrl+Z)"
-            aria-label="Отменить"
+            title={`${t('app.undo')} (Ctrl+Z)`}
+            aria-label={t('app.undo')}
           >
             <Undo2 size={19} aria-hidden="true" />
           </button>
@@ -161,8 +162,8 @@ export function TopBar({
             className="icon-btn"
             disabled={!canRedo}
             onClick={onRedo}
-            title="Повторить (Ctrl+Shift+Z)"
-            aria-label="Повторить"
+            title={`${t('app.redo')} (Ctrl+Shift+Z)`}
+            aria-label={t('app.redo')}
           >
             <Redo2 size={19} aria-hidden="true" />
           </button>
@@ -171,8 +172,8 @@ export function TopBar({
           type="button"
           className="icon-btn"
           onClick={onOpenSettings}
-          title="Настройки"
-          aria-label="Настройки"
+          title={t('app.settings')}
+          aria-label={t('app.settings')}
           aria-expanded={settingsOpen}
           data-testid="open-settings"
         >

@@ -22,6 +22,7 @@ import { quotaView } from '../domain/limits.js';
 import { queueOrder } from '../domain/queue.js';
 import { appEnabled } from '../domain/appSwitch.js';
 import { dropMovedAccess } from '../domain/access.js';
+import { navigationKey, t } from '../i18n/index.js';
 import { FullAccess } from './FullAccess.jsx';
 import { LimitBars } from './LimitBars.jsx';
 import { ModelPicker } from './ModelPicker.jsx';
@@ -39,35 +40,35 @@ function takesAnyModel(executor, src) {
 // radio to pick, or -1 for any other key.
 export function radioKey(event, index, count) {
   const keys = { ArrowLeft: index - 1, ArrowUp: index - 1, ArrowRight: index + 1, ArrowDown: index + 1, Home: 0, End: count - 1 };
-  if (!(event.key in keys) || count < 1) return -1;
+  const key = navigationKey(event.key);
+  if (!(key in keys) || count < 1) return -1;
   event.preventDefault();
-  return (keys[event.key] + count) % count;
+  return (keys[key] + count) % count;
 }
 
 const TASK_HINTS = {
-  all: 'Берёт любые поручения',
-  writers: 'Только поручения, которые меняют файлы',
-  'read-only': 'Только поручения без правок: поиск, обзор, проверка',
+  get all() { return t('editor.taskHintAll'); },
+  get writers() { return t('editor.taskHintWriters'); },
+  get 'read-only'() { return t('editor.taskHintReadOnly'); },
 };
 
 // What the top of the panel says when the queue gave the card no role.
 function cardState(role, { off, routing, appOff, position }) {
   if (role) return role;
-  if (off) return { tone: 'muted', label: 'Выключен', title: 'Субагент пропускается, место в очереди сохраняется' };
-  if (appOff) return { tone: 'muted', label: 'AgentProfiles выключен', title: 'Агенты работают со своими встроенными средствами' };
-  if (!routing) return { tone: 'muted', label: 'Субагенты выключены', title: 'Поручения выполняет сам Primary Agent' };
-  return { tone: 'muted', label: `${position}-й в очереди · в запасе` };
+  if (off) return { tone: 'muted', label: t('editor.stateOff'), title: t('editor.stateOffWhy') };
+  if (appOff) return { tone: 'muted', label: t('editor.stateAppOff'), title: t('editor.stateAppOffWhy') };
+  if (!routing) return { tone: 'muted', label: t('editor.stateRoutingOff'), title: t('editor.stateRoutingOffWhy') };
+  return { tone: 'muted', label: t('editor.statePosition', { position }) };
 }
 
 function accountName(source) {
-  return source ? source.name || source.id : 'нет аккаунта';
+  return source ? source.name || source.id : t('editor.noAccount');
 }
 
 function retargetNote(result, sources, catalog) {
-  if (!result.switched) return '';
   const source = sources.find((s) => s.id === result.source);
   const title = executorDisplayTitle({ agent: result.agent }, source, catalog);
-  return `${modelLabel(result.model, catalog)} запускает ${agentLabel(result.agent, catalog)} — субагент переведён на ${title}`;
+  return t('editor.retargetNote', { model: modelLabel(result.model, catalog), agent: agentLabel(result.agent, catalog), title });
 }
 
 export function ExecutorInspector({
@@ -89,7 +90,8 @@ export function ExecutorInspector({
 }) {
   const uid = useId();
   const headingRef = useRef(null);
-  const [note, setNote] = useState('');
+  // Data, not text: the note follows a language switch while it is shown.
+  const [note, setNote] = useState(null);
   const [picker, setPicker] = useState(null);
   const [moreOpen, setMoreOpen] = useState(false);
   const src = sources.find((s) => s.id === executor.source) || null;
@@ -119,6 +121,8 @@ export function ExecutorInspector({
     position: queueOrder(scheme).findIndex((e) => e.id === executor.id) + 1,
   });
 
+  const noteText = note?.noModels ? t('editor.noModels') : note?.result ? retargetNote(note.result, sources, catalog) : '';
+
   // The panel opens on its heading, so the keyboard lands in the card that was opened.
   useEffect(() => {
     headingRef.current?.focus({ preventScroll: true });
@@ -146,14 +150,14 @@ export function ExecutorInspector({
     const keep = Boolean(executor.model) && checkModelCompatibility(nextAgent, executor.model, nextSrc, catalog).ok;
     const nextModel = keep ? executor.model : defaultModelFor(nextAgent, nextSrc, catalog);
     if (!nextModel) {
-      setNote('Нет доступных моделей для этого аккаунта. Проверьте вход и обновите список моделей.');
+      setNote({ noModels: true });
       return;
     }
     const nextEffort = keep ? executor.effort : defaultEffortFor(nextModel, nextAgent, catalog);
     const label = keep || !nextModel
-      ? `Агент: ${agentLabel(nextAgent, catalog)}`
-      : `Агент: ${agentLabel(nextAgent, catalog)}, модель: ${modelLabel(nextModel, catalog)}`;
-    setNote('');
+      ? t('editor.changedAgent', { agent: agentLabel(nextAgent, catalog) })
+      : t('editor.changedAgentModel', { agent: agentLabel(nextAgent, catalog), model: modelLabel(nextModel, catalog) });
+    setNote(null);
     updateExecutor(label, (ex) => {
       ex.agent = nextAgent;
       if (nextSrc) ex.source = nextSrc.id;
@@ -170,11 +174,11 @@ export function ExecutorInspector({
   const handleSourceChange = (nextSourceId) => {
     const nextSrc = sources.find((s) => s.id === nextSourceId) || null;
     if (executor.agent === 'codex' && !defaultModelFor('codex', nextSrc, catalog)) {
-      setNote('Нет доступных моделей для этого аккаунта. Проверьте вход и обновите список моделей.');
+      setNote({ noModels: true });
       return;
     }
-    setNote('');
-    updateExecutor(`Аккаунт: ${nextSrc?.name || nextSourceId}`, (ex) => {
+    setNote(null);
+    updateExecutor(t('editor.changedAccount', { name: nextSrc?.name || nextSourceId }), (ex) => {
       ex.source = nextSourceId;
       fitExecutor(ex, nextSrc, catalog);
       dropMovedAccess(ex, executor);
@@ -182,7 +186,7 @@ export function ExecutorInspector({
   };
 
   const openPicker = (anchor) => {
-    setPicker((current) => (current ? null : { anchor, error: '' }));
+    setPicker((current) => (current ? null : { anchor, failedModel: '' }));
   };
 
   const closePicker = (restoreFocus) => {
@@ -195,18 +199,18 @@ export function ExecutorInspector({
   const pickModel = (model) => {
     const result = retargetExecutor(structuredClone(scheme), executor.id, model, catalog);
     if (!result.ok) {
-      setPicker((current) => current && { ...current, error: `Ни один агент из схемы не запускает «${model}».` });
+      setPicker((current) => current && { ...current, failedModel: model });
       return;
     }
     closePicker(true);
-    setNote(retargetNote(result, sources, catalog));
+    setNote(result.switched ? { result } : null);
     if (result.model === executor.model && !result.switched) return;
     const label = modelLabel(result.model, catalog);
     const agent = agentLabel(result.agent, catalog);
     const target = sources.find((s) => s.id === result.source);
     const message = result.switched
-      ? `${label} запускает ${agent}: субагент перешёл на ${agent} · ${accountName(target)}`
-      : `Модель: ${label}`;
+      ? t('editor.changedModelMoved', { model: label, agent, account: accountName(target) })
+      : t('editor.changedModel', { model: label });
     onMutate(message, (draft) => {
       retargetExecutor(draft, executor.id, model, catalog);
     });
@@ -215,7 +219,7 @@ export function ExecutorInspector({
   const pickScope = (id) => {
     if (id === scope) return;
     const item = TASK_SCOPES.find((t) => t.id === id);
-    updateExecutor(`Задачи: ${item.label.toLowerCase()}`, (ex) => {
+    updateExecutor(t('editor.changedTasks', { scope: item.label.toLowerCase() }), (ex) => {
       if (id === 'all') delete ex.tasks;
       else ex.tasks = id;
     });
@@ -236,7 +240,7 @@ export function ExecutorInspector({
     const asWithout = anyModel
       ? next.length === compatModels.length
       : next.length === 1 && next[0] === executor.model;
-    updateExecutor('Другие модели субагента обновлены', (ex) => {
+    updateExecutor(t('editor.changedModels'), (ex) => {
       if (next.length === 0 || asWithout) {
         delete ex.models;
       } else {
@@ -250,7 +254,7 @@ export function ExecutorInspector({
       <div className="panel-head">
         <ModelGlyph modelId={executor.model} agentId={executor.agent} size={22} catalog={catalog} />
         <h2 id={headingId} ref={headingRef} tabIndex={-1} title={executor.id}>{modelName}</h2>
-        <button type="button" className="icon-btn" onClick={onClose} aria-label="Закрыть настройки субагента">
+        <button type="button" className="icon-btn" onClick={onClose} aria-label={t('editor.closeSettings')}>
           <X size={15} />
         </button>
       </div>
@@ -261,7 +265,7 @@ export function ExecutorInspector({
             <div className="insp-state" id={`${uid}-state`}>
               <span className="insp-state-row">
                 <span className="insp-pill" data-tone={state.tone}>{state.label}</span>
-                {running > 0 && <span className="insp-running">{running > 1 ? `В работе · ${running}` : 'В работе'}</span>}
+                {running > 0 && <span className="insp-running">{running > 1 ? t('editor.runningMany', { count: running }) : t('editor.running')}</span>}
               </span>
               {state.title && <p className="insp-state-why">{state.title}</p>}
             </div>
@@ -270,11 +274,11 @@ export function ExecutorInspector({
               className="switch"
               role="switch"
               aria-checked={!isOff}
-              aria-label="Субагент берёт задачи"
+              aria-label={t('editor.takesTasks')}
               aria-describedby={`${uid}-state`}
-              title={isOff ? 'Включить субагента' : 'Выключить субагента'}
+              title={isOff ? t('editor.turnOn') : t('editor.turnOff')}
               onClick={() =>
-                updateExecutor(isOff ? 'Субагент включён' : 'Субагент выключен', (ex) => {
+                updateExecutor(isOff ? t('editor.turnedOn') : t('editor.turnedOff'), (ex) => {
                   if (isOff) delete ex.off;
                   else ex.off = true;
                 })
@@ -284,15 +288,15 @@ export function ExecutorInspector({
         </div>
 
         <section className="insp-section insp-fields" aria-labelledby={`${uid}-run`}>
-          <h3 className="insp-title" id={`${uid}-run`}>Что запускает</h3>
+          <h3 className="insp-title" id={`${uid}-run`}>{t('editor.runTitle')}</h3>
           <div className="field">
-            <span>Модель</span>
+            <span>{t('editor.model')}</span>
             <button
               type="button"
               className="insp-model"
               aria-haspopup="dialog"
               aria-expanded={Boolean(picker)}
-              aria-label={`Модель: ${modelName}. Сменить`}
+              aria-label={t('editor.modelChange', { model: modelName })}
               title={executor.model}
               onClick={(event) => openPicker(event.currentTarget)}
             >
@@ -301,25 +305,26 @@ export function ExecutorInspector({
               <ChevronDown size={15} aria-hidden="true" />
             </button>
           </div>
-          {note && (
+          {noteText && (
             <div className="notice insp-note" role="status" data-testid="executor-retarget-note">
               <AlertCircle size={15} />
-              <span>{note}</span>
+              <span>{noteText}</span>
             </div>
           )}
 
           <label className="field">
-            <span>Агент</span>
+            <span>{t('editor.agent')}</span>
             <select value={executor.agent || ''} onChange={(e) => handleAgentChange(e.target.value)}>
               {!agentList.some((a) => a.id === executor.agent) && (
                 <option value={executor.agent || ''} disabled>
-                  {executor.agent ? `Агент не найден: ${executor.agent}` : 'Агент не выбран'}
+                  {executor.agent ? t('editor.agentNotFound', { id: executor.agent }) : t('editor.agentNotSelected')}
                 </option>
               )}
               {agentList.map((a) => (
                 <option key={a.id} value={a.id} disabled={!RUNNERS.has(a.id)}>
-                  {a.name}
-                  {!RUNNERS.has(a.id) ? ' (не поддерживается)' : !a.installed && catalogKnown ? ' (не установлен)' : ''}
+                  {!RUNNERS.has(a.id)
+                    ? t('editor.nameUnsupported', { name: a.name })
+                    : !a.installed && catalogKnown ? t('editor.nameNotInstalled', { name: a.name }) : a.name}
                 </option>
               ))}
             </select>
@@ -329,25 +334,24 @@ export function ExecutorInspector({
               <AlertCircle size={15} />
               <span>
                 {!RUNNERS.has(executor.agent)
-                  ? 'Очередь пропускает этого агента. Выберите другой.'
-                  : 'Этот агент не работает с выбранным аккаунтом.'}
+                  ? t('editor.agentSkipped')
+                  : t('editor.agentAccountMismatch')}
               </span>
             </div>
           )}
 
           <div className="insp-account">
             <label className="field">
-              <span>Аккаунт</span>
+              <span>{t('editor.account')}</span>
               <select value={executor.source || ''} onChange={(e) => handleSourceChange(e.target.value)}>
                 {!src && (
                   <option value={executor.source || ''} disabled>
-                    {executor.source ? `Аккаунт не найден: ${executor.source}` : 'Аккаунт не выбран'}
+                    {executor.source ? t('editor.accountNotFound', { id: executor.source }) : t('editor.accountNotSelected')}
                   </option>
                 )}
                 {sourceList.map((s) => (
                   <option key={s.id} value={s.id}>
-                    {s.name}
-                    {s.off ? ' (выключен)' : ''}
+                    {s.off ? t('editor.nameOff', { name: s.name }) : s.name}
                   </option>
                 ))}
               </select>
@@ -361,24 +365,24 @@ export function ExecutorInspector({
               disabled={!src}
               onClick={() => onSelect?.({ type: 'source', id: executor.source })}
             >
-              Настройки аккаунта
+              {t('editor.accountSettings')}
             </button>
           </div>
 
           {showEffort && (
             <label className="field">
-              <span>Рассуждение (effort)</span>
+              <span>{t('editor.effort')}</span>
               <select
                 value={executor.effort || ''}
                 onChange={(e) => {
                   const val = e.target.value;
-                  updateExecutor(`Рассуждение: ${val ? effortLabel(val).toLowerCase() : 'по умолчанию'}`, (ex) => {
+                  updateExecutor(t('editor.changedEffort', { effort: val ? effortLabel(val).toLowerCase() : t('editor.effortDefaultInline') }), (ex) => {
                     if (val) ex.effort = val;
                     else delete ex.effort;
                   });
                 }}
               >
-                <option value="">По умолчанию</option>
+                <option value="">{t('editor.effortDefault')}</option>
                 {(efforts.length ? efforts : EFFORTS).map((ef) => (
                   <option key={ef} value={ef}>
                     {effortLabel(ef)}
@@ -390,7 +394,7 @@ export function ExecutorInspector({
         </section>
 
         <section className="insp-section" aria-labelledby={`${uid}-tasks`}>
-          <h3 className="insp-title" id={`${uid}-tasks`}>Задачи</h3>
+          <h3 className="insp-title" id={`${uid}-tasks`}>{t('editor.tasks')}</h3>
           <div
             className="seg-inline"
             role="radiogroup"
@@ -419,7 +423,7 @@ export function ExecutorInspector({
           sandbox={scheme.subagents?.sandbox}
           codexLead={(scheme.orchestrators || []).some((lead) => lead?.agent === 'codex' && lead.off !== true)}
           title={`${modelName} · ${executorDisplayTitle(executor, src, catalog)}`}
-          onChange={(on) => updateExecutor(on ? 'Полный доступ субагента включён' : 'Полный доступ субагента снят', (ex) => {
+          onChange={(on) => updateExecutor(on ? t('editor.accessOn') : t('editor.accessOff'), (ex) => {
             if (on) ex.bypassPermissions = true;
             else delete ex.bypassPermissions;
           })}
@@ -435,25 +439,25 @@ export function ExecutorInspector({
             aria-controls={`${uid}-more`}
             onClick={() => setMoreOpen((open) => !open)}
           >
-            Дополнительно
+            {t('editor.more')}
             <ChevronDown size={16} aria-hidden="true" />
           </button>
           <div className="insp-more-body" id={`${uid}-more`} hidden={!moreOpen}>
             {executor.agent === 'codex' && (
               <div className="switch-row">
                 <div>
-                  <div className="row-label">Чистый профиль</div>
-                  <div className="row-hint">Без личных MCP и скиллов</div>
+                  <div className="row-label">{t('editor.cleanProfile')}</div>
+                  <div className="row-hint">{t('editor.cleanProfileHint')}</div>
                 </div>
                 <button
                   type="button"
                   className="switch sm"
                   role="switch"
                   aria-checked={executor.clean !== false}
-                  aria-label="Чистый профиль Codex"
+                  aria-label={t('editor.cleanProfileCodex')}
                   onClick={() =>
                     updateExecutor(
-                      executor.clean !== false ? 'Чистый профиль выключен' : 'Чистый профиль включён',
+                      executor.clean !== false ? t('editor.cleanOff') : t('editor.cleanOn'),
                       (ex) => {
                         ex.clean = ex.clean === false;
                       }
@@ -465,17 +469,17 @@ export function ExecutorInspector({
 
             <div className="insp-more-row">
               <div className="field-row">
-                <div className="row-label">Какие ещё модели берёт</div>
+                <div className="row-label">{t('editor.otherModels')}</div>
                 <button
                   type="button"
                   className="link-btn insp-link"
                   onClick={() =>
                     updateExecutor(
                       allAllowed
-                        ? 'Другие модели: выбор вручную'
+                        ? t('editor.changedModelsManual')
                         : anyModel
-                          ? 'Другие модели: все модели агента'
-                          : 'Другие модели: только своя',
+                          ? t('editor.changedModelsAll')
+                          : t('editor.changedModelsOwn'),
                       (ex) => {
                         if (allAllowed) ex.models = [executor.model || compatModels[0]?.id].filter(Boolean);
                         else delete ex.models;
@@ -483,15 +487,15 @@ export function ExecutorInspector({
                     )
                   }
                 >
-                  {allAllowed ? (anyModel ? 'выбрать вручную' : 'добавить модели') : anyModel ? 'все модели агента' : 'только своя'}
+                  {allAllowed ? (anyModel ? t('editor.modelsManual') : t('editor.modelsAdd')) : anyModel ? t('editor.modelsAll') : t('editor.modelsOwn')}
                 </button>
               </div>
               <p className="row-hint">
                 {!allAllowed
-                  ? 'Если для поручения выбрана одна из отмеченных моделей, субагент запустит её.'
+                  ? t('editor.modelsListedHint')
                   : anyModel
-                    ? 'Если для поручения выбрана другая модель этого агента, субагент запустит и её.'
-                    : 'Только свою модель. Поручение для другой модели возьмёт другой субагент.'}
+                    ? t('editor.modelsAnyHint')
+                    : t('editor.modelsOwnHint')}
               </p>
               {!allAllowed && (
                 <div className="check-chips">
@@ -513,7 +517,7 @@ export function ExecutorInspector({
             </div>
 
             <div className="insp-more-row">
-              <div className="row-label">ID субагента</div>
+              <div className="row-label">{t('editor.subagentId')}</div>
               <code className="insp-card-id">{executor.id}</code>
             </div>
           </div>
@@ -523,11 +527,11 @@ export function ExecutorInspector({
       <div className="insp-foot">
         <button type="button" className="btn btn-sm" onClick={onDuplicate}>
           <Copy size={13} />
-          Дублировать
+          {t('editor.duplicate')}
         </button>
         <button type="button" className="btn btn-sm btn-danger-ghost" onClick={onDelete}>
           <Trash2 size={13} />
-          Удалить
+          {t('editor.delete')}
         </button>
       </div>
 
@@ -537,7 +541,7 @@ export function ExecutorInspector({
           scheme={scheme}
           executor={executor}
           catalog={catalog}
-          error={picker.error}
+          error={picker.failedModel ? t('editor.noAgentForModel', { model: picker.failedModel }) : ''}
           onPick={pickModel}
           onClose={closePicker}
         />

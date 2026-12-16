@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { t, locale, subscribeLanguage } from './i18n/index.js';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { AlertCircle, FolderOpen, Info, PowerOff, RefreshCw, TriangleAlert } from 'lucide-react';
 import './components/Profiles.css';
 import './components/Dialog.css';
@@ -18,7 +19,7 @@ import { TopBar } from './components/TopBar.jsx';
 import { Toast } from './components/Toast.jsx';
 import { normalizeCatalog, normalizeHistory, normalizeStatus, withAccountModels } from './domain/normalize.js';
 import { usePageVisible } from './hooks/usePageVisible.js';
-import { APP_OFF_TOAST, APP_ON_TOAST, appEnabled, setAppEnabled } from './domain/appSwitch.js';
+import { appOffToast, appOnToast, appEnabled, setAppEnabled } from './domain/appSwitch.js';
 import { joinHistory, useHistoryPages } from './hooks/useHistoryPages.js';
 
 const SAVE_DEBOUNCE_MS = 400;
@@ -30,7 +31,7 @@ const UNDO_LIMIT = 50;
 const STATUS_STALE_MS = 2 * 60_000;
 
 // The last line of a CLI's output says why an update failed.
-const lastLine = (text) => String(text || '').trim().split(/\r?\n/).filter(Boolean).pop()?.slice(0, 160) || 'неизвестная ошибка';
+const lastLine = (text) => String(text || '').trim().split(/\r?\n/).filter(Boolean).pop()?.slice(0, 160) || t('app.unknownError');
 const clone = (obj) => structuredClone(obj);
 const isObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const baseName = (file) => String(file || '').split(/[\\/]/).pop();
@@ -46,28 +47,28 @@ const VIEW_OF = {
 
 // A file the window must not overwrite. A newer version's file is never replaced from here.
 const READ_ONLY = {
-  unreadable: { text: 'Файл настроек не читается.', showProblem: true },
-  'unknown-version': { text: 'Файл настроек записан в незнакомом формате.', showProblem: true },
-  'newer-version': { text: 'Файл настроек записан более новой версией приложения.', keep: true },
+  unreadable: { get text() { return t('app.unreadable'); }, showProblem: true },
+  'unknown-version': { get text() { return t('app.unknownVersion'); }, showProblem: true },
+  'newer-version': { get text() { return t('app.newVersion'); }, keep: true },
 };
 
 function problemText(problem) {
   if (typeof problem === 'string') return problem;
   if (!isObject(problem) || !problem.message) return '';
-  return problem.line ? `${problem.message} (строка ${problem.line})` : String(problem.message);
+  return problem.line ? t('app.line', { message: problem.message, line: problem.line }) : String(problem.message);
 }
 
 function readOnlyText({ reason, kept }) {
   const known = READ_ONLY[reason];
-  if (!known) return 'Файл настроек нельзя перезаписать.';
-  const shown = kept ? 'последние рабочие настройки' : 'начальные настройки';
+  if (!known) return t('app.cantWrite');
+  const shown = kept ? t('app.lastGood') : t('app.initial');
   return known.keep
-    ? `${known.text} Окно показывает ${shown} и ничего не сохраняет: обновите приложение.`
-    : `${known.text} Окно показывает ${shown} и ничего не сохраняет, пока вы не замените файл.`;
+    ? t('app.needUpdate', { reason: known.text, shown })
+    : t('app.needReplace', { reason: known.text, shown });
 }
 
 function blockedText(reason) {
-  return READ_ONLY[reason]?.keep ? 'Окно ничего не сохраняет: файл записан более новой версией.' : 'Окно ничего не сохраняет, пока вы не замените файл.';
+  return READ_ONLY[reason]?.keep ? t('app.blockedNew') : t('app.blocked');
 }
 
 function loadedState(loaded) {
@@ -120,6 +121,7 @@ function sanitize(data) {
 }
 
 export default function App() {
+  const language = useSyncExternalStore(subscribeLanguage, locale);
   const api = window.api;
   const visible = usePageVisible();
 
@@ -145,6 +147,7 @@ export default function App() {
   const [statusUpdatedAt, setStatusUpdatedAt] = useState(null);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshHint, setRefreshHint] = useState('');
+  useEffect(() => setRefreshHint(''), [language]);
   const [statusLoading, setStatusLoading] = useState(false);
   const [statusError, setStatusError] = useState(null);
 
@@ -255,7 +258,7 @@ export default function App() {
         return raw;
       } catch (err) {
         if (request !== statusRequest.current) return false;
-        setStatusError(err?.message || 'Ошибка чтения состояния');
+        setStatusError(err?.message || t('app.statusError'));
         return false;
       } finally {
         if (!background) setStatusLoading(false);
@@ -285,7 +288,7 @@ export default function App() {
         }
         return true;
       } catch (err) {
-        if (!updateEvents && request === historyRequest.current) setStatsError(err?.message || 'Ошибка чтения истории');
+        if (!updateEvents && request === historyRequest.current) setStatsError(err?.message || t('app.historyError'));
         return false;
       } finally {
         if (!updateEvents && request === historyRequest.current) {
@@ -316,13 +319,13 @@ export default function App() {
     async (agentId, name) => {
       if (!api?.updateAgent) return;
       setUpdatingAgents((prev) => new Set(prev).add(agentId));
-      announce(`Обновляю ${name}…`);
+      announce(t('app.updating', { name }));
       try {
         const res = await api.updateAgent(agentId);
-        if (res?.ok) showToast(`${name} обновлён`);
-        else showToast(`${name} не обновился: ${lastLine(res?.error)}`, { tone: 'error' });
+        if (res?.ok) showToast(t('app.updated', { name }));
+        else showToast(t('app.updateError', { name, error: lastLine(res?.error) }), { tone: 'error' });
       } catch (err) {
-        showToast(`${name} не обновился: ${lastLine(err?.message || err)}`, { tone: 'error' });
+        showToast(t('app.updateError', { name, error: lastLine(err?.message || err) }), { tone: 'error' });
       } finally {
         await refreshCatalog(true);
         setUpdatingAgents((prev) => {
@@ -337,7 +340,7 @@ export default function App() {
 
   const bootstrap = useCallback(async () => {
     if (!api?.scheme?.load) {
-      setBootError('Мост приложения (window.api) недоступен.');
+      setBootError(t('app.bridge'));
       setLoading(false);
       return;
     }
@@ -352,7 +355,7 @@ export default function App() {
       refreshCatalog(false);
       refreshStatus(false, { background: true });
     } catch (err) {
-      setBootError(err?.message || 'Не удалось загрузить настройки.');
+      setBootError(err?.message || t('app.loadError'));
       setLoading(false);
     }
   }, [api, acceptScheme, refreshCatalog, refreshStatus]);
@@ -424,7 +427,7 @@ export default function App() {
     if (loaded.etag === previous) return !loaded.readOnlyReason;
     if (keepWorkingScheme(loaded)) return false;
     acceptScheme(loaded);
-    if (notify) showToast('Настройки изменили снаружи — показаны новые');
+    if (notify) showToast(t('app.external'));
     return !loaded.readOnlyReason;
   }, [api, acceptScheme, keepWorkingScheme, showToast]);
 
@@ -432,18 +435,18 @@ export default function App() {
     if (refreshingRef.current) return;
     refreshingRef.current = true;
     setRefreshing(true);
-    announce('Обновляю данные…');
+    announce(t('app.refreshingData'));
     const [settingsOk, snapshot, catalogOk, historyOk, eventsOk] = await Promise.all([
       refreshScheme(), refreshStatus(true), refreshCatalog(true),
       loadHistory(view === 'history' ? statsDays : 7),
       loadHistory(1, { updateEvents: true }),
     ].map((read) => read.catch(() => false)));
     const failed = [];
-    if (!settingsOk) failed.push('настройки');
-    if (!catalogOk) failed.push('каталог и версии агентов');
-    if (!historyOk) failed.push('история');
-    if (!eventsOk) failed.push('события');
-    if (!snapshot) failed.push('состояние и лимиты');
+    if (!settingsOk) failed.push(t('app.settingsPart'));
+    if (!catalogOk) failed.push(t('app.catalogPart'));
+    if (!historyOk) failed.push(t('app.historyPart'));
+    if (!eventsOk) failed.push(t('app.eventsPart'));
+    if (!snapshot) failed.push(t('app.statusPart'));
     if (snapshot) {
       for (const source of schemeRef.current.sources) {
         if (source.off) continue;
@@ -452,8 +455,8 @@ export default function App() {
       }
     }
     const message = failed.length
-      ? `Не удалось обновить: ${failed.join(', ')}`
-      : `Данные обновлены в ${new Date().toLocaleTimeString('ru-RU')}`;
+      ? t('app.refreshFailed', { parts: failed.join(', ') })
+      : t('app.refreshed', { time: new Date().toLocaleTimeString(locale()) });
     refreshingRef.current = false;
     setRefreshing(false);
     setRefreshHint(message);
@@ -534,18 +537,18 @@ export default function App() {
             force = false;
             readOnlyRef.current = null;
             setReadOnly(null);
-            showToast(res.backup ? `Файл настроек заменён. Старый сохранён рядом: ${baseName(res.backup)}` : 'Файл настроек заменён');
+            showToast(res.backup ? t('app.backup', { file: baseName(res.backup) }) : t('app.replaced'));
           }
           if (res.applyError) {
             applyError = applyReason(res.applyError);
-            showToast(`Сохранено, но Primary Agent не получил настройки: ${applyError}`, { tone: 'error' });
+            showToast(t('app.applyError', { error: applyError }), { tone: 'error' });
           }
         }
         if (sent !== schemeRef.current) continue;
         if (res?.status !== 200) {
           const list = res?.problems || [];
           setProblems(list);
-          throw new Error(problemText(list[0]) || res?.error || 'Не удалось сохранить настройки');
+          throw new Error(problemText(list[0]) || res?.error || t('app.saveError'));
         }
         dirtyRef.current = false;
         setProblems([]);
@@ -555,10 +558,10 @@ export default function App() {
       return true;
     };
     savingRef.current = write().catch((err) => {
-      const msg = err?.message || 'Не удалось сохранить настройки';
+      const msg = err?.message || t('app.saveError');
       setSaveError(msg);
       setSaveState(readOnlyRef.current ? 'readonly' : 'error');
-      showToast(msg, { tone: 'error', spoken: `Не сохранено: ${msg}` });
+      showToast(msg, { tone: 'error', spoken: t('app.unsaved', { error: msg }) });
       return false;
     }).finally(() => { savingRef.current = null; });
     return savingRef.current;
@@ -590,12 +593,12 @@ export default function App() {
       flushSave().then((saved) => {
         closing = false;
         if (saved === 'conflict' || (saved === true && conflictRef.current)) {
-          if (!window.confirm('Файл настроек изменили снаружи, и ваши правки не записались. Закрыть окно без них?')) return;
+          if (!window.confirm(t('app.confirmDiscard'))) return;
           conflictRef.current = false;
           window.close();
         } else if (saved === true) {
           if (!dirtyRef.current) window.close();
-        } else if (dirtyRef.current && window.confirm('Не удалось сохранить настройки. Закрыть окно без сохранения?')) {
+        } else if (dirtyRef.current && window.confirm(t('app.confirmClose'))) {
           dirtyRef.current = false;
           window.close();
         }
@@ -643,13 +646,13 @@ export default function App() {
     schemeRef.current = next;
     setScheme(next);
     setConflict(null);
-    showToast(on ? APP_ON_TOAST : APP_OFF_TOAST, { canUndo: true });
+    showToast(on ? appOnToast() : appOffToast(), { canUndo: true });
     dirtyRef.current = true;
     setSaveState('saving');
     flushSave();
   }, [flushSave, setConflict, setStacks, showToast]);
 
-  const handleUndo = useCallback((message = 'Отменено') => {
+  const handleUndo = useCallback((message = t('app.undone')) => {
     const stack = undoRef.current;
     if (!stack.length) return;
     const previous = stack[stack.length - 1];
@@ -671,7 +674,7 @@ export default function App() {
     schemeRef.current = restored;
     setScheme(restored);
     setConflict(null);
-    showToast('Повторено');
+    showToast(t('app.redone'));
     scheduleSave();
   }, [scheduleSave, setConflict, setStacks, showToast]);
 
@@ -696,8 +699,8 @@ export default function App() {
     };
     const timer = setTimeout(() => {
       api.routePreview(scheme)
-        .then((next) => accept(next || { error: 'ядро не ответило' }))
-        .catch((err) => accept({ error: err?.message || 'ядро не ответило' }));
+        .then((next) => accept(next || { error: t('app.noResponse') }))
+        .catch((err) => accept({ error: err?.message || t('app.noResponse') }));
     }, 120);
     return () => {
       current = false;
@@ -723,20 +726,20 @@ export default function App() {
       const loaded = await api.scheme.load();
       if (!keepWorkingScheme(loaded)) acceptScheme(loaded, { recoverable });
     } catch (err) {
-      showToast(`Не удалось прочитать файл настроек: ${err?.message || err}`, { tone: 'error' });
+      showToast(t('app.readError', { error: err?.message || err }), { tone: 'error' });
     }
   }, [api, acceptScheme, keepWorkingScheme, showToast]);
 
   const revealScheme = useCallback(async () => {
     try {
-      if (!(await api.scheme.reveal())) showToast('Папки с настройками ещё нет', { tone: 'error' });
+      if (!(await api.scheme.reveal())) showToast(t('app.noFolder'), { tone: 'error' });
     } catch (err) {
-      showToast(`Не удалось открыть папку: ${err?.message || err}`, { tone: 'error' });
+      showToast(t('app.folderError', { error: err?.message || err }), { tone: 'error' });
     }
   }, [api, showToast]);
 
   const replaceFile = () => {
-    if (!window.confirm('Заменить файл настроек тем, что показано в окне? Копия старого файла останется рядом.')) return;
+    if (!window.confirm(t('app.replacePrompt'))) return;
     dirtyRef.current = true;
     flushSave({ force: true });
   };
@@ -768,7 +771,7 @@ export default function App() {
     setDialog(dialog?.fromAgent ? { kind: 'model', sourceId: id } : null);
     if (!dialog?.fromAgent) navigate('accounts', id);
     if (signedIn) {
-      showToast('Вход выполнен');
+      showToast(t('app.signedIn'));
       refreshStatus(true, { background: true });
       refreshCatalog(false);
     }
@@ -778,7 +781,7 @@ export default function App() {
       && schemeRef.current.sources.find((s) => s.kind === fields.kind && s.vendor === fields.vendor);
     if (shared) return openSource(shared.id, true);
     let id;
-    mutateScheme(`Добавлен аккаунт «${fields.name}»`, (draft) => {
+    mutateScheme(t('app.addedAccount', { name: fields.name }), (draft) => {
       // Deleted logins may still have usage marks keyed by their old id.
       const base = fields.home ? 'openai-' + crypto.randomUUID() : fields.kind === 'api' ? 'api-' + fields.vendor : fields.vendor;
       id = makeUniqueId(base, draft.sources.map((s) => s.id));
@@ -789,7 +792,7 @@ export default function App() {
   const loadModels = useCallback(async (id) => {
     // A new account can still be waiting for the debounced save. The main process
     // only reads connections from the saved scheme, never from renderer input.
-    if (await flushSave() !== true) return { error: 'Не удалось сохранить аккаунт. Проверьте настройки.' };
+    if (await flushSave() !== true) return { error: t('app.accountSaveError') };
     return api.accounts.models(id, etagRef.current);
   }, [api, flushSave]);
   const closeAccounts = () => {
@@ -798,18 +801,18 @@ export default function App() {
   };
   const duplicateExecutor = (id) => {
     let copy;
-    mutateScheme('Субагент скопирован', (draft) => {
+    mutateScheme(t('app.copied'), (draft) => {
       copy = duplicateCard(draft, id);
       return queueOrder(draft);
     });
     if (copy) setSelected({ type: 'executor', id: copy });
   };
   const deleteExecutor = (id) => {
-    mutateScheme('Субагент удалён', (draft) => deleteCard(draft, id));
+    mutateScheme(t('app.deleted'), (draft) => deleteCard(draft, id));
     setSelected(null);
   };
   const deleteSource = (id) => {
-    mutateScheme('Аккаунт удалён', (draft) => {
+    mutateScheme(t('app.accountRemoved'), (draft) => {
       draft.sources = draft.sources.filter((source) => source.id !== id);
     });
     setSettings(null);
@@ -845,15 +848,15 @@ export default function App() {
     wasOn.current = appOn;
   }, [appOn, refreshCatalog, refreshStatus]);
 
-  const appBlocked = !scheme ? 'Настройки ещё не загружены'
-    : readOnly ? 'Файл настроек нельзя перезаписать' : '';
+  const appBlocked = !scheme ? t('app.notLoaded')
+    : readOnly ? t('app.noOverwrite') : '';
 
   const viewError = ({ error, reset }) => (
     <div className="state-center">
       <div className="error-box" role="alert" data-testid="view-error">
         <AlertCircle size={22} aria-hidden="true" />
-        <h1>Раздел не открылся</h1>
-        <p>Ошибка: {error?.message || String(error)}</p>
+        <h1>{t('app.sectionError')}</h1>
+        <p>{t('app.error', { error: error?.message || String(error) })}</p>
         {problems.length > 0 && (
           <ul className="error-box-list">
             {problems.slice(0, 4).map((problem, index) => <li key={index}>{problemText(problem)}</li>)}
@@ -862,12 +865,12 @@ export default function App() {
         <div className="error-box-actions">
           <button type="button" className="btn btn-primary" onClick={() => rereadScheme().then(reset)}>
             <RefreshCw size={14} aria-hidden="true" />
-            Перечитать файл
+            {t('app.reloadFile')}
           </button>
           {api?.scheme?.reveal && (
             <button type="button" className="btn" onClick={revealScheme}>
               <FolderOpen size={14} aria-hidden="true" />
-              Открыть папку
+              {t('app.openFolder')}
             </button>
           )}
         </div>
@@ -903,7 +906,7 @@ export default function App() {
       <main className="app-main" inert={settings && scheme ? true : undefined}>
         {loading ? (
           <div className="state-center">
-            <div className="skeleton-board" aria-label="Загрузка настроек">
+            <div className="skeleton-board" aria-label={t('app.loading')}>
               <div className="skel skel-top" />
               <div className="skel skel-lane" />
               <div className="skel skel-lane" />
@@ -913,11 +916,11 @@ export default function App() {
           <div className="state-center">
             <div className="error-box">
               <AlertCircle size={22} />
-              <h1>Не удалось открыть настройки</h1>
+              <h1>{t('app.openError')}</h1>
               <p>{bootError}</p>
               <button type="button" className="btn btn-primary" onClick={bootstrap}>
                 <RefreshCw size={14} />
-                Повторить
+                {t('app.retry')}
               </button>
             </div>
           </div>
@@ -928,11 +931,11 @@ export default function App() {
                 <PowerOff size={17} aria-hidden="true" />
                 <div className="app-banner-text">
                   {saveState === 'error' || saveState === 'unapplied' ? (
-                    <span role="alert">Не удалось полностью выключить AgentProfiles. Повторите сохранение.</span>
+                    <span role="alert">{t('app.offFailed')}</span>
                   ) : (
                     <>
-                      <span>Claude и Codex используют встроенные средства.</span>
-                      <small>Очередь и настройки сохранены. Открытым сессиям может понадобиться перезапуск.</small>
+                      <span>{t('app.native')}</span>
+                      <small>{t('app.offSaved')}</small>
                     </>
                   )}
                 </div>
@@ -948,28 +951,28 @@ export default function App() {
                 {api?.scheme?.reveal && (
                   <button type="button" className="btn btn-sm" onClick={revealScheme}>
                     <FolderOpen size={14} aria-hidden="true" />
-                    Открыть папку
+                    {t('app.openFolder')}
                   </button>
                 )}
-                <button type="button" className="btn btn-sm" onClick={rereadScheme}>Перечитать</button>
+                <button type="button" className="btn btn-sm" onClick={rereadScheme}>{t('app.reload')}</button>
                 {!READ_ONLY[readOnly.reason]?.keep && (
-                  <button type="button" className="btn btn-sm" onClick={replaceFile}>Заменить файл</button>
+                  <button type="button" className="btn btn-sm" onClick={replaceFile}>{t('app.replace')}</button>
                 )}
               </div>
             )}
             {conflictAt && (
               <div className="app-banner" role="alert" data-testid="conflict-banner">
                 <TriangleAlert size={17} aria-hidden="true" />
-                <span>Файл настроек изменили снаружи в {formatTimeHM(conflictAt)}: показаны новые настройки, ваши правки не записаны.</span>
-                <button type="button" className="btn btn-sm" onClick={() => handleUndo('Ваши правки возвращены')}>Вернуть мои правки</button>
-                <button type="button" className="btn btn-sm" onClick={() => setConflict(null)}>Оставить новые</button>
+                <span>{t('app.conflict', { time: formatTimeHM(conflictAt) })}</span>
+                <button type="button" className="btn btn-sm" onClick={() => handleUndo(t('app.restored'))}>{t('app.restore')}</button>
+                <button type="button" className="btn btn-sm" onClick={() => setConflict(null)}>{t('app.keep')}</button>
               </div>
             )}
             {unwritten && !readOnly && (
               <div className="app-banner" data-tone="info" data-testid="seed-banner">
                 <Info size={17} aria-hidden="true" />
-                <span>Эти настройки ещё не записаны. Пока Claude Code и Codex работают по прежним переменным окружения.</span>
-                <button type="button" className="btn btn-sm" onClick={retrySave}>Записать и применить</button>
+                <span>{t('app.seed')}</span>
+                <button type="button" className="btn btn-sm" onClick={retrySave}>{t('app.apply')}</button>
               </div>
             )}
             <ErrorBoundary resetKeys={[view, scheme]} fallback={viewError}>
@@ -1070,7 +1073,7 @@ export default function App() {
             const { agent } = program;
             setCatalog((current) => withAccountModels(current, source, program));
             let id;
-            mutateScheme('Субагент добавлен', (draft) => {
+            mutateScheme(t('app.added'), (draft) => {
               id = addBinding(draft, model, agent, source, tasks);
               if (tags) updateModelProfile(draft, model, { tags });
             });

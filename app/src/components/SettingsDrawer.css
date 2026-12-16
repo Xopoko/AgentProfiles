@@ -2,25 +2,25 @@
   position: fixed;
   z-index: 40;
   top: var(--titlebar-h);
-  right: 0;
+  inset-inline-end: 0;
   bottom: 0;
   width: min(clamp(340px, 24vw, 420px), 100vw);
   display: flex;
   background: var(--panel-bg);
-  box-shadow: -12px 0 32px rgb(0 0 0 / .1), -1px 0 0 var(--line);
+  box-shadow: calc(-12px * var(--inline-sign)) 0 32px rgb(0 0 0 / .1), calc(-1px * var(--inline-sign)) 0 0 var(--line);
   animation: settings-drawer-in 200ms var(--ease);
 }
 
 .settings-drawer > .inspector {
   flex: 1;
-  border-left: 0;
+  border-inline-start: 0;
 }
 
 /* A heading takes focus only so a screen reader starts there; it is not a control. */
 .settings-drawer h2[tabindex="-1"]:focus { outline: none; }
 
 @keyframes settings-drawer-in {
-  from { opacity: 0; transform: translateX(18px); }
+  from { opacity: 0; transform: translateX(calc(18px * var(--inline-sign))); }
 }
 
 @media (prefers-reduced-motion: reduce) {

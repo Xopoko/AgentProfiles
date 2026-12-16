@@ -1,9 +1,14 @@
 import React from 'react';
 import { AlertCircle, Plus, Trash2, X } from 'lucide-react';
 import { EFFORTS, modelLabel } from '../domain/catalog.js';
+import { t } from '../i18n/index.js';
 import { DraftTextarea } from './ModelNotes.jsx';
 
-const TAG_MODES = { lead: 'По тегам', smart: 'Интеллектуальный', local: 'Локальной моделью' };
+const TAG_MODES = {
+  get lead() { return t('catalog.rules.mode.lead'); },
+  get smart() { return t('catalog.rules.mode.smart'); },
+  get local() { return t('catalog.rules.mode.local'); },
+};
 
 export function RulesInspector({ rules, catalog, headingId, onClose, onMutate }) {
   const modelList = catalog?.models || [];
@@ -27,8 +32,8 @@ export function RulesInspector({ rules, catalog, headingId, onClose, onMutate })
   return (
     <div className="insp-body">
       <div className="panel-head">
-        <h2 id={headingId}>Указания для Primary Agent</h2>
-        <button type="button" className="icon-btn" onClick={onClose} aria-label="Закрыть инспектор">
+        <h2 id={headingId}>{t('catalog.rules.title')}</h2>
+        <button type="button" className="icon-btn" onClick={onClose} aria-label={t('catalog.close')}>
           <X size={15} />
         </button>
       </div>
@@ -36,13 +41,13 @@ export function RulesInspector({ rules, catalog, headingId, onClose, onMutate })
       <div className="insp-scroll">
         <div className="insp-section">
           <label className="field">
-            <span>Общие указания (Markdown)</span>
+            <span>{t('catalog.rules.guide')}</span>
             <DraftTextarea
               rows={5}
               value={rules?.guide || ''}
-              placeholder="Как ставить задачи субагентам и что проверять за ними…"
+              placeholder={t('catalog.rules.guidePlaceholder')}
               onSave={(text) =>
-                updateRules('Общие указания изменены', (r) => {
+                updateRules(t('catalog.rules.guideChanged'), (r) => {
                   r.guide = text;
                 })
               }
@@ -52,19 +57,19 @@ export function RulesInspector({ rules, catalog, headingId, onClose, onMutate })
 
         <div className="insp-section">
           <div className="field-row">
-            <span className="sec-label">Правила по моделям</span>
+            <span className="sec-label">{t('catalog.rules.byModel')}</span>
             <button
               type="button"
               className="btn btn-sm"
               onClick={() =>
-                updateRules('Правило добавлено', (r) => {
+                updateRules(t('catalog.rules.added'), (r) => {
                   const first = modelList[0]?.id || 'gpt-6.2-sol';
                   r.models.push({ model: first, effort: 'high', when: '' });
                 })
               }
             >
               <Plus size={13} />
-              Правило
+              {t('catalog.rules.add')}
             </button>
           </div>
 
@@ -73,22 +78,22 @@ export function RulesInspector({ rules, catalog, headingId, onClose, onMutate })
               <AlertCircle size={15} />
               <span>
                 {tagMode
-                  ? `Сейчас не действуют: в режиме «${tagMode}» модель выбирается без них. Правила снова заработают в режиме «По порядку».`
-                  : 'Сейчас не действуют: остались настройки выбора по тегам. Нажмите «По порядку» в «Субагентах», и правила снова заработают.'}
+                  ? t('catalog.rules.inactiveMode', { mode: tagMode })
+                  : t('catalog.rules.inactiveLeftover')}
               </span>
             </div>
           )}
 
           <div className="rules-editor">
-            {rows.length === 0 && <div className="row-hint">Пока нет правил. Добавьте первое правило выше.</div>}
+            {rows.length === 0 && <div className="row-hint">{t('catalog.rules.empty')}</div>}
             {rows.map((rule, idx) => (
               <div className="rule-edit-card" key={idx}>
                 <div className="rule-edit-top">
                   <select
-                    aria-label="Модель правила"
+                    aria-label={t('catalog.rules.model')}
                     value={rule.model}
                     onChange={(e) =>
-                      updateRules('Модель правила изменена', (r) => {
+                      updateRules(t('catalog.rules.modelChanged'), (r) => {
                         r.models[idx].model = e.target.value;
                       })
                     }
@@ -104,17 +109,17 @@ export function RulesInspector({ rules, catalog, headingId, onClose, onMutate })
                   </select>
 
                   <select
-                    aria-label="Effort правила"
+                    aria-label={t('catalog.rules.effort')}
                     className="rule-effort-select"
                     value={rule.effort || ''}
                     onChange={(e) =>
-                      updateRules('Effort правила изменён', (r) => {
+                      updateRules(t('catalog.rules.effortChanged'), (r) => {
                         if (e.target.value) r.models[idx].effort = e.target.value;
                         else delete r.models[idx].effort;
                       })
                     }
                   >
-                    <option value="">effort</option>
+                    <option value="">{t('catalog.rules.effortPlaceholder')}</option>
                     {EFFORTS.map((ef) => (
                       <option key={ef} value={ef}>
                         {ef}
@@ -126,11 +131,11 @@ export function RulesInspector({ rules, catalog, headingId, onClose, onMutate })
                     type="button"
                     className="icon-btn xs"
                     onClick={() =>
-                      updateRules('Правило удалено', (r) => {
+                      updateRules(t('catalog.rules.removed'), (r) => {
                         r.models.splice(idx, 1);
                       })
                     }
-                    aria-label="Удалить правило"
+                    aria-label={t('catalog.rules.remove')}
                   >
                     <Trash2 size={12} />
                   </button>
@@ -139,10 +144,10 @@ export function RulesInspector({ rules, catalog, headingId, onClose, onMutate })
                 <DraftTextarea
                   rows={2}
                   value={rule.when || ''}
-                  placeholder="Когда выбирать эту модель…"
-                  aria-label="Когда выбирать модель"
+                  placeholder={t('catalog.rules.whenPlaceholder')}
+                  aria-label={t('catalog.rules.when')}
                   onSave={(text) =>
-                    updateRules('Условие правила изменено', (r) => {
+                    updateRules(t('catalog.rules.whenChanged'), (r) => {
                       if (r.models[idx]) r.models[idx].when = text;
                     })
                   }

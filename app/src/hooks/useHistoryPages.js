@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { normalizeHistory } from '../domain/normalize.js';
+import { t } from '../i18n/index.js';
 
 export const HISTORY_PAGE = 100;
 
@@ -28,7 +29,7 @@ export async function readHistoryRange(api, days, previous, background) {
     const next = appendRuns(runs, page);
     // A shifted page can miss both new arrivals and the old end of the range.
     if (offset && (raw?.total !== first.total || next.length < runs.length + page.length)) {
-      if (++restarts > 2) throw new Error('История меняется слишком быстро. Обновите её ещё раз.');
+      if (++restarts > 2) throw new Error(t('history.changedTooFast'));
       offset = 0;
       runs = [];
       limit = Math.min(500, target);

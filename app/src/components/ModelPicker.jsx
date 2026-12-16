@@ -5,6 +5,7 @@ import {
   VENDOR_GROUPS, agentLabel, checkModelCompatibility, inferModelVendor, modelLabel, sameModel,
 } from '../domain/catalog.js';
 import { isRoutablePair, retargetExecutor } from '../domain/selection.js';
+import { isRTL, locale, t } from '../i18n/index.js';
 import { ModelGlyph } from './nodes/AgentGlyph.jsx';
 import './ModelPicker.css';
 
@@ -14,7 +15,7 @@ const EDGE = 10;
 
 function place(anchor) {
   const box = anchor.getBoundingClientRect();
-  const left = Math.max(EDGE, Math.min(box.left - 8, window.innerWidth - WIDTH - EDGE));
+  const left = Math.max(EDGE, Math.min(isRTL() ? box.right + 8 - WIDTH : box.left - 8, window.innerWidth - WIDTH - EDGE));
   const below = window.innerHeight - box.bottom - GAP - EDGE;
   const above = box.top - GAP - EDGE;
   if (below < 300 && above > below) {
@@ -41,7 +42,8 @@ export function modelChoices(scheme, executor, catalog) {
     const result = retargetExecutor(structuredClone(scheme), executor.id, model.id, catalog);
     if (!result.ok) return { ...base, disabled: true };
     const target = sources.get(result.source);
-    const account = `${target?.name || result.source}${target?.off ? ' (выключен)' : ''}`;
+    const name = target?.name || result.source;
+    const account = target?.off ? t('editor.nameOff', { name }) : name;
     return { ...base, agent: result.agent, via: `${agentLabel(result.agent, catalog)} · ${account}` };
   });
 }
@@ -52,7 +54,9 @@ export function ModelPicker({ anchor, scheme, executor, catalog, error = '', onP
   const [position, setPosition] = useState(() => place(anchor));
   const panelRef = useRef(null);
   const inputRef = useRef(null);
-  const choices = useMemo(() => modelChoices(scheme, executor, catalog), [scheme, executor, catalog]);
+  const language = locale();
+  // The choices hold translated text, so a language switch rebuilds them.
+  const choices = useMemo(() => modelChoices(scheme, executor, catalog), [scheme, executor, catalog, language]);
 
   const needle = squash(query);
   const shown = needle ? choices.filter((choice) => squash(choice.label).includes(needle) || squash(choice.id).includes(needle)) : choices;
@@ -117,7 +121,7 @@ export function ModelPicker({ anchor, scheme, executor, catalog, error = '', onP
       ref={panelRef}
       className="mp"
       role="dialog"
-      aria-label={`Модель субагента ${name}`}
+      aria-label={t('editor.pickerTitle', { model: name })}
       data-testid="model-picker"
       style={{ ...position, width: WIDTH }}
       onKeyDown={keyDown}
@@ -127,8 +131,8 @@ export function ModelPicker({ anchor, scheme, executor, catalog, error = '', onP
         <input
           ref={inputRef}
           value={query}
-          placeholder="Найти модель или ввести id"
-          aria-label="Найти модель"
+          placeholder={t('editor.findModelOrId')}
+          aria-label={t('editor.findModel')}
           onChange={(event) => setQuery(event.target.value)}
         />
       </form>
@@ -146,15 +150,15 @@ export function ModelPicker({ anchor, scheme, executor, catalog, error = '', onP
                 data-model={choice.id}
                 aria-current={choice.current ? 'true' : undefined}
                 disabled={choice.disabled}
-                title={choice.disabled ? 'Ни один агент из схемы не запускает эту модель' : choice.id}
+                title={choice.disabled ? t('editor.noAgentRuns') : choice.id}
                 onClick={() => (choice.current ? onClose(true) : onPick(choice.id))}
               >
                 <ModelGlyph modelId={choice.id} agentId={choice.agent} size={24} catalog={catalog} />
                 <span className="mp-name">
                   <strong>{choice.label}</strong>
-                  <small>{choice.via ? `Запустит ${choice.via}` : choice.disabled ? 'Нет агента для этой модели' : choice.id}</small>
+                  <small>{choice.via ? t('editor.runsVia', { via: choice.via }) : choice.disabled ? t('editor.noAgent') : choice.id}</small>
                 </span>
-                {choice.current && <Check size={16} className="mp-check" aria-label="Сейчас" />}
+                {choice.current && <Check size={16} className="mp-check" aria-label={t('editor.current')} />}
               </button>
             ))}
           </section>
@@ -163,14 +167,14 @@ export function ModelPicker({ anchor, scheme, executor, catalog, error = '', onP
           <button type="button" className="mp-option mp-custom" data-choice="" onClick={() => onPick(typed)}>
             <CornerDownLeft size={16} aria-hidden="true" />
             <span className="mp-name">
-              <strong>Взять «{typed}»</strong>
-              <small>Модель по id, которой нет в списке</small>
+              <strong>{t('editor.useTyped', { model: typed })}</strong>
+              <small>{t('editor.unlistedModel')}</small>
             </span>
           </button>
         )}
-        {!groups.length && !custom && <p className="mp-empty">Ничего не нашлось.</p>}
+        {!groups.length && !custom && <p className="mp-empty">{t('editor.nothingFound')}</p>}
       </div>
-      {moves && <p className="mp-foot">Если модель запускает другой агент, субагент перейдёт на него.</p>}
+      {moves && <p className="mp-foot">{t('editor.pickerMoves')}</p>}
     </div>,
     document.body,
   );

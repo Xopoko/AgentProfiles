@@ -4,6 +4,10 @@ contextBridge.exposeInMainWorld(
   'api',
   Object.freeze({
     platform: process.platform,
+    language: Object.freeze({
+      get: () => ipcRenderer.invoke('orch:language:get'),
+      set: (code) => ipcRenderer.invoke('orch:language:set', code),
+    }),
     accounts: Object.freeze({
       models: (id, version) => ipcRenderer.invoke('orch:accounts:models', id, version),
       login: (vendor, sourceId) => ipcRenderer.invoke('orch:accounts:login', vendor, sourceId),

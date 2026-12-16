@@ -3,6 +3,7 @@ import { ArrowLeft, Plus, Search, X } from 'lucide-react';
 import { AccountDetails, AccountList, accountRows, matchesAccount, sourceCaption, sourceName } from './SourcesView.jsx';
 import { ProgramsSection, ServicesSection, StatusLine } from './AccountsSections.jsx';
 import { SourceGlyph } from './nodes/AgentGlyph.jsx';
+import { t, locale } from '../i18n/index.js';
 import './AccountsViews.css';
 
 /** The right-side account panel: the list without a sourceId, one account's settings with it. */
@@ -18,7 +19,7 @@ export function AccountsView({
   // An id that is gone (deleted or undone) falls back to the list.
   const selected = rows.find((row) => row.source.id === sourceId);
   const activeId = selected?.source.id ?? null;
-  const needle = query.trim().toLocaleLowerCase('ru');
+  const needle = query.trim().toLocaleLowerCase(locale());
   const filtered = rows.filter((row) => matchesAccount(row, needle));
   const back = () => onNavigate('accounts', null);
 
@@ -59,7 +60,7 @@ export function AccountsView({
   }
 
   const closeButton = onClose && (
-    <button type="button" className="icon-btn" aria-label="Закрыть аккаунты" title="Закрыть" data-testid="accounts-close" onClick={onClose}>
+    <button type="button" className="icon-btn" aria-label={t('accounts.closeAccounts')} title={t('accounts.close')} data-testid="accounts-close" onClick={onClose}>
       <X size={18} aria-hidden="true" />
     </button>
   );
@@ -69,14 +70,14 @@ export function AccountsView({
     <aside
       ref={panel}
       className="ap-side accounts-view"
-      aria-label={selected ? 'Настройки аккаунта' : 'Аккаунты'}
+      aria-label={selected ? t('accounts.settings') : t('accounts.title')}
       data-testid="sources-view"
       onKeyDown={keyDown}
     >
       {selected ? (
         <>
           <header className="ap-side-title" data-testid="source-detail">
-            <button type="button" className="icon-btn" aria-label="Все аккаунты" title="Все аккаунты" data-testid="accounts-back" onClick={back}>
+            <button type="button" className="icon-btn" aria-label={t('accounts.allAccounts')} title={t('accounts.allAccounts')} data-testid="accounts-back" onClick={back}>
               <ArrowLeft size={18} aria-hidden="true" />
             </button>
             <SourceGlyph source={selected.source} size={26} />
@@ -103,10 +104,10 @@ export function AccountsView({
         <>
           <header className="ap-side-title">
             <div className="accounts-title">
-              <h2 tabIndex={-1} data-panel-title="">Аккаунты</h2>
+              <h2 tabIndex={-1} data-panel-title="">{t('accounts.title')}</h2>
             </div>
-            <button type="button" className="ap-button" aria-label="Добавить аккаунт" disabled={!onAddSource} onClick={() => onAddSource()}>
-              <Plus size={16} aria-hidden="true" /> Добавить
+            <button type="button" className="ap-button" aria-label={t('accounts.addAccount')} disabled={!onAddSource} onClick={() => onAddSource()}>
+              <Plus size={16} aria-hidden="true" /> {t('accounts.add')}
             </button>
             {closeButton}
           </header>
@@ -117,8 +118,8 @@ export function AccountsView({
                 <Search size={15} aria-hidden="true" />
                 <input
                   type="search"
-                  placeholder="Поиск по аккаунтам и агентам"
-                  aria-label="Поиск по аккаунтам и агентам"
+                  placeholder={t('accounts.searchAccounts')}
+                  aria-label={t('accounts.searchAccounts')}
                   value={query}
                   onChange={(event) => setQuery(event.target.value)}
                 />
@@ -127,7 +128,7 @@ export function AccountsView({
             <AccountList rows={filtered} onNavigate={onNavigate} />
             {!filtered.length && (
               <p className="accounts-empty">
-                {rows.length ? 'Ничего не найдено.' : 'Добавьте аккаунт, который будут использовать субагенты.'}
+                {rows.length ? t('accounts.nothingFound') : t('accounts.empty')}
               </p>
             )}
             <ServicesSection status={status} sources={scheme?.sources || []} />

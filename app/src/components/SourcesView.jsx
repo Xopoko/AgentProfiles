@@ -2,26 +2,26 @@ import React, { useId, useRef, useState } from 'react';
 import { Activity, ChevronRight, Clock3, LockKeyhole, Plus } from 'lucide-react';
 import { SOURCE_KINDS, agentLabel, getMainLockState, modelLabel } from '../domain/catalog.js';
 import {
-  accountStatus, accountReserve, formatShortDate, formatShortDateTime, formatTimeHM, getSourceUsage, pluralRu, quotaPercent,
+  accountStatus, accountReserve, formatShortDate, formatShortDateTime, formatTimeHM, getSourceUsage, quotaPercent,
 } from '../domain/format.js';
 import { isEstimatedMark, leftTone, quotaView } from '../domain/limits.js';
 import { queueOrder } from '../domain/queue.js';
 import { LimitBars } from './LimitBars.jsx';
 import { DeleteSourceButton, SourceFields } from './SourceInspector.jsx';
 import { AgentGlyph, ModelGlyph, SourceGlyph } from './nodes/AgentGlyph.jsx';
+import { t, locale } from '../i18n/index.js';
 
 const PROVIDERS = { openai: 'OpenAI', anthropic: 'Anthropic', google: 'Google', github: 'GitHub', openrouter: 'OpenRouter' };
 const SOURCE_GROUPS = [
-  { kind: 'subscription', label: 'Подписки' },
-  { kind: 'api', label: 'Ключи API' },
-  { kind: 'local', label: 'Серверы' },
-  { kind: 'other', label: 'Другие' },
+  { kind: 'subscription', get label() { return t('accounts.groupSubscriptions'); } },
+  { kind: 'api', get label() { return t('accounts.groupKeys'); } },
+  { kind: 'local', get label() { return t('accounts.groupServers'); } },
+  { kind: 'other', get label() { return t('accounts.groupOther'); } },
 ];
 // The core still routes to a source without a kind, so such a source stays visible.
 const groupOf = (source) => (SOURCE_GROUPS.some((group) => group.kind === source.kind) ? source.kind : 'other');
 // Problems that do not stop the account from taking tasks.
 const QUIET_PROBLEMS = new Set(['usage-not-reported', 'no-usage-yet']);
-const RESET_HINT = 'Когда лимит кончится у всех аккаунтов Codex, подходящих для задачи, Claude Code потратит кредит сброса этого аккаунта. Если Primary Agent — Codex, кредиты не тратятся.';
 
 export function sourceName(source) {
   return source.name || source.id;
@@ -42,27 +42,27 @@ function resetLabel(value, now) {
 }
 
 function quotaReading(source, reading, usage, reserve, quotaGroups) {
-  if (source.off === true) return { label: 'Выключен', tone: 'muted' };
+  if (source.off === true) return { label: t('accounts.off'), tone: 'muted' };
   if (source.kind === 'local' && !usage.exhausted) {
-    if (reading?.loaded === false) return { label: 'Модель не загружена', tone: 'warn' };
-    if (reading?.ok === true) return { label: 'На связи', tone: 'ok', Icon: Activity };
-    if (reading?.ok === false) return { label: 'Нет связи', tone: 'danger' };
-    return { label: 'Нет данных', tone: 'muted' };
+    if (reading?.loaded === false) return { label: t('accounts.modelNotLoaded'), tone: 'warn' };
+    if (reading?.ok === true) return { label: t('accounts.online'), tone: 'ok', Icon: Activity };
+    if (reading?.ok === false) return { label: t('accounts.offline'), tone: 'danger' };
+    return { label: t('accounts.noData'), tone: 'muted' };
   }
   if (quotaGroups.some((group) => group.blocked) && quotaGroups.some((group) => group.available)) {
-    return { label: 'Не все группы доступны', tone: 'warn', partial: true };
+    return { label: t('accounts.groupsLimited'), tone: 'warn', partial: true };
   }
   if (usage.exhausted || usage.percent === 100 || reserve?.reason === 'exhausted' || quotaGroups.some((group) => group.exhausted)) {
-    return { label: 'Исчерпан', tone: 'danger', Icon: Clock3 };
+    return { state: 'exhausted', label: t('accounts.exhausted'), tone: 'danger', Icon: Clock3 };
   }
-  if (reserve?.reason === 'threshold') return { label: 'В резерве', tone: 'warn', Icon: LockKeyhole };
-  if (reserve?.reason === 'unknown') return { label: 'Нет свежих данных', tone: 'warn' };
+  if (reserve?.reason === 'threshold') return { state: 'reserved', label: t('accounts.reserved'), tone: 'warn', Icon: LockKeyhole };
+  if (reserve?.reason === 'unknown') return { state: 'noFreshData', label: t('accounts.noFreshData'), tone: 'warn' };
   if (usage.percent !== null) {
     const remaining = 100 - usage.percent;
     return { label: remaining + '%', remaining, tone: leftTone(remaining) };
   }
-  if (usage.windows.some((window) => window.unlimited)) return { label: 'Без лимита', tone: 'ok' };
-  return { label: 'Нет данных', tone: 'muted' };
+  if (usage.windows.some((window) => window.unlimited)) return { state: 'unlimited', label: t('accounts.unlimited'), tone: 'ok' };
+  return { label: t('accounts.noData'), tone: 'muted' };
 }
 
 const timeOf = (value) => {
@@ -93,27 +93,31 @@ function exhaustedGroupReset(groups) {
   return groups.reduce((first, { freesAt }) => (freesAt && (!first || sooner(freesAt, first)) ? freesAt : first), null);
 }
 
-function checkTime(until) {
-  return `проверю в ${formatTimeHM(until)}`;
+function limitText(until, estimated) {
+  return estimated
+    ? t('accounts.limitExhaustedCheck', { time: formatTimeHM(until) })
+    : t('accounts.limitExhaustedUntil', { time: formatShortDateTime(until) });
 }
 
-function limitTime(until, estimated) {
-  return estimated ? `· ${checkTime(until)}` : `до ${formatShortDateTime(until)}`;
+function groupLimitText(group, until, estimated) {
+  return estimated
+    ? t('accounts.groupExhaustedCheck', { group, time: formatTimeHM(until) })
+    : t('accounts.groupExhaustedUntil', { group, time: formatShortDateTime(until) });
 }
 
 // One word on whether subagents can use the account now; the bars show how much is left.
 function accountState(source, balance, reset, reading, checkAt) {
-  if (source.off === true) return { tone: 'muted', label: 'Выключен' };
-  if (balance.partial) return { tone: 'warn', label: 'Не все группы доступны' };
-  if (balance.label === 'Исчерпан') {
-    if (checkAt) return { tone: 'danger', label: `Исчерпан · ${checkTime(checkAt)}` };
-    return { tone: 'danger', label: reset ? `Исчерпан до ${reset}` : 'Исчерпан' };
+  if (source.off === true) return { tone: 'muted', label: t('accounts.off') };
+  if (balance.partial) return { tone: 'warn', label: t('accounts.groupsLimited') };
+  if (balance.state === 'exhausted') {
+    if (checkAt) return { tone: 'danger', label: t('accounts.exhaustedCheck', { time: formatTimeHM(checkAt) }) };
+    return { tone: 'danger', label: reset ? t('accounts.exhaustedUntil', { time: reset }) : t('accounts.exhausted') };
   }
   if (source.kind === 'local') return { tone: balance.tone, label: balance.label };
-  if (balance.label === 'В резерве') return { tone: 'warn', label: 'В резерве', title: 'Остаток оставлен для личной работы' };
-  if (balance.label === 'Нет свежих данных') return { tone: 'warn', label: 'Нет свежих данных' };
-  if (balance.remaining !== undefined || balance.label === 'Без лимита') return { tone: 'ok', label: 'Доступен' };
-  return { tone: 'muted', label: 'Нет данных', title: reading?.error || undefined };
+  if (balance.state === 'reserved') return { tone: 'warn', label: t('accounts.reserved'), title: t('accounts.reservedHint') };
+  if (balance.state === 'noFreshData') return { tone: 'warn', label: t('accounts.noFreshData') };
+  if (balance.remaining !== undefined || balance.state === 'unlimited') return { tone: 'ok', label: t('accounts.available') };
+  return { tone: 'muted', label: t('accounts.noData'), title: reading?.error || undefined };
 }
 
 // A failed reading the core explained: the label is the one the queue shows.
@@ -142,9 +146,9 @@ function reserveOrigin({ source, reading }, rows) {
 }
 
 function lockText(lock, reading) {
-  if (lock.isMainName) return 'Автосброс отключён для основного аккаунта.';
-  if (reading?.mainAccount === true) return 'У этого входа общий лимит с основным аккаунтом. Автосброс отключён.';
-  return 'Не удалось узнать аккаунт этой папки, поэтому автосброс недоступен.';
+  if (lock.isMainName) return t('accounts.lockMain');
+  if (reading?.mainAccount === true) return t('accounts.lockShared');
+  return t('accounts.lockUnknown');
 }
 
 function ReserveControl({ source, reserve, origin, onSave }) {
@@ -171,7 +175,7 @@ function ReserveControl({ source, reserve, origin, onSave }) {
   return (
     <section className="ap-section">
       <div className="ap-row accounts-between">
-        <h3 id={heading}>Оставлять для себя</h3>
+        <h3 id={heading}>{t('accounts.keepForSelf')}</h3>
         <output className="accounts-value">{value}%</output>
       </div>
       <input
@@ -202,19 +206,19 @@ function ReserveControl({ source, reserve, origin, onSave }) {
       />
       <p id={description}>
         {applied
-          ? `Если в любом окне осталось не больше ${applied}% или данных о лимите нет дольше 2 минут, субагенты пропускают этот аккаунт.`
-          : 'Субагенты могут тратить весь лимит.'}
+          ? t('accounts.reserveHint', { percent: applied })
+          : t('accounts.reserveNone')}
       </p>
       {origin && origin.percent > value && (
         <p className="accounts-message" data-tone={origin.shared ? undefined : 'warn'}>
           {origin.shared
-            ? `Действует ${origin.percent}%, как у ${origin.names}: у них общий лимит.`
-            : `Действует ${origin.percent}%, как у ${origin.names}: не удалось проверить, что это разные аккаунты.`}
+            ? t('accounts.reserveShared', { percent: origin.percent, names: origin.names })
+            : t('accounts.reserveUnverified', { percent: origin.percent, names: origin.names })}
         </p>
       )}
       {(reserve?.reason === 'threshold' || reserve?.reason === 'unknown') && (
         <p className="accounts-message" data-tone="warn">
-          {reserve.reason === 'threshold' ? 'Достигнут личный резерв' : 'Нет свежих данных о лимите'}
+          {reserve.reason === 'threshold' ? t('accounts.reserveReached') : t('accounts.reserveNoData')}
         </p>
       )}
     </section>
@@ -229,14 +233,14 @@ function QuotaDetails({ source, reading, usage, balance, now, catalog, reserve, 
   if (source.kind === 'local') {
     return (
       <section className="ap-section">
-        <h3>Локальный сервер</h3>
+        <h3>{t('accounts.localServer')}</h3>
         <p className="accounts-message" data-tone={balance.tone}>
-          {usage.exhausted && !source.off ? `Лимит исчерпан ${limitTime(usage.exhaustedUntil, quota.estimated)}` : balance.label}
+          {usage.exhausted && !source.off ? limitText(usage.exhaustedUntil, quota.estimated) : balance.label}
         </p>
         {detail && <p className="accounts-muted accounts-detail">{detail}</p>}
         {reading?.model && (
           <dl className="accounts-detail-list">
-            <dt>Загруженная модель</dt>
+            <dt>{t('accounts.loadedModel')}</dt>
             <dd>{reading.model}</dd>
           </dl>
         )}
@@ -246,21 +250,21 @@ function QuotaDetails({ source, reading, usage, balance, now, catalog, reserve, 
   const until = usage.exhaustedUntil ?? (reserve?.reason === 'exhausted' && !quotaGroups.length ? reserve.resetsAt : null);
   return (
     <section className="ap-section">
-      <h3>Остаток лимита</h3>
+      <h3>{t('accounts.limitLeft')}</h3>
       {until && (
         <p className="accounts-message" data-tone="danger">
-          Лимит исчерпан {limitTime(until, quota.estimated)}
+          {limitText(until, quota.estimated)}
         </p>
       )}
       {quotaGroups.map(({ key, exhaustedUntil, estimated }) => exhaustedUntil && (
         <p className="accounts-message" key={key} data-tone="danger">
-          {key === 'gemini' ? 'Gemini' : 'Claude и GPT'} · лимит исчерпан {limitTime(exhaustedUntil, estimated)}
+          {groupLimitText(key === 'gemini' ? 'Gemini' : t('accounts.claudeAndGpt'), exhaustedUntil, estimated)}
         </p>
       ))}
       {(quota.rows?.length > 0 || !until) && <LimitBars quota={quota} size="regular" className="accounts-limits" />}
       {detail && <p className="accounts-muted accounts-detail">{detail}</p>}
       {login && (
-        <button type="button" className="ap-button accounts-login" onClick={() => onLogin(source)}>Войти через ChatGPT</button>
+        <button type="button" className="ap-button accounts-login" onClick={() => onLogin(source)}>{t('accounts.signInWith', { service: 'ChatGPT' })}</button>
       )}
       {Object.entries(reading?.models || {})
         .filter(([, state]) => state?.exhaustedUntil && new Date(state.exhaustedUntil).getTime() > now)
@@ -269,14 +273,14 @@ function QuotaDetails({ source, reading, usage, balance, now, catalog, reserve, 
             <span>{modelLabel(model, catalog)}</span>
             <span data-tone="warn">
               {isEstimatedMark(state)
-                ? `Лимит исчерпан · ${checkTime(state.exhaustedUntil)}`
-                : `До ${formatShortDateTime(state.exhaustedUntil)}`}
+                ? limitText(state.exhaustedUntil, true)
+                : t('accounts.until', { time: formatShortDateTime(state.exhaustedUntil) })}
             </span>
           </div>
         ))}
       {aliases.length > 0 && (
         <div className="ap-row accounts-shared">
-          <span>Общий лимит с</span>
+          <span>{t('accounts.sharedWith')}</span>
           {aliases.map((entry) => (
             <button key={entry.id} type="button" className="ap-link" onClick={() => onNavigate('accounts', entry.id)}>
               {sourceName(entry)} <ChevronRight size={14} aria-hidden="true" />
@@ -310,15 +314,15 @@ export function AccountDetails({ row, rows, scheme, catalog, now, onMutate, onNa
   return (
     <>
       <div className="ap-row accounts-between accounts-take">
-        <span>Брать задачи</span>
+        <span>{t('accounts.takeTasks')}</span>
         <button
           className="switch"
           type="button"
           role="switch"
           aria-checked={!source.off}
-          aria-label="Брать задачи с этого аккаунта"
+          aria-label={t('accounts.takeTasksLabel')}
           data-testid="source-enabled"
-          onClick={() => updateSource(source.off ? 'Аккаунт включён' : 'Аккаунт выключен', (entry) => {
+          onClick={() => updateSource(source.off ? t('accounts.accountOn') : t('accounts.accountOff'), (entry) => {
             if (entry.off) delete entry.off;
             else entry.off = true;
           })}
@@ -326,7 +330,7 @@ export function AccountDetails({ row, rows, scheme, catalog, now, onMutate, onNa
       </div>
       <QuotaDetails {...{ source, reading, usage, balance, now, catalog, reserve, quotaGroups, quota, aliases, onNavigate, onLogin }} />
       <section className="ap-section">
-        <h3>Субагенты</h3>
+        <h3>{t('accounts.subagents')}</h3>
         {cards.length || leads.length ? (
           <ul className="accounts-models">
             {cards.map(({ executor, position }) => (
@@ -335,7 +339,7 @@ export function AccountDetails({ row, rows, scheme, catalog, now, onMutate, onNa
                   <ModelGlyph modelId={executor.model} agentId={executor.agent} size={19} catalog={catalog} />
                   <span>
                     {modelLabel(executor.model, catalog)}
-                    <small>{agentLabel(executor.agent, catalog)} · {executor.off ? 'выключен' : `${position}-й в очереди`}</small>
+                    <small>{agentLabel(executor.agent, catalog)} · {executor.off ? t('accounts.subagentOff') : t('accounts.queuePosition', { position })}</small>
                   </span>
                   <ChevronRight size={15} aria-hidden="true" />
                 </button>
@@ -347,7 +351,7 @@ export function AccountDetails({ row, rows, scheme, catalog, now, onMutate, onNa
                   <AgentGlyph agentId={lead.agent} size={19} />
                   <span>
                     {agentLabel(lead.agent, catalog)}
-                    <small>{lead.off ? 'Primary Agent · выключен' : 'Primary Agent'}</small>
+                    <small>{lead.off ? t('accounts.primaryAgentOff') : t('accounts.primaryAgent')}</small>
                   </span>
                   <ChevronRight size={15} aria-hidden="true" />
                 </button>
@@ -356,13 +360,13 @@ export function AccountDetails({ row, rows, scheme, catalog, now, onMutate, onNa
           </ul>
         ) : (
           <p className="accounts-muted">
-            {canAdd ? 'Чтобы аккаунт брал задачи, добавьте субагента в очередь.'
-              : source.kind === 'api' ? 'Субагенты на ключе пока не запускаются.' : 'Субагентов на этом аккаунте пока нет.'}
+            {canAdd ? t('accounts.addSubagentHint')
+              : source.kind === 'api' ? t('accounts.keySubagentsUnavailable') : t('accounts.noSubagents')}
           </p>
         )}
         {canAdd && (
           <button type="button" className="ap-button accounts-add-agent" onClick={() => onAddAgent(source.id)} data-testid="source-add-agent">
-            <Plus size={16} aria-hidden="true" /> Добавить субагента
+            <Plus size={16} aria-hidden="true" /> {t('accounts.addSubagent')}
           </button>
         )}
       </section>
@@ -371,7 +375,7 @@ export function AccountDetails({ row, rows, scheme, catalog, now, onMutate, onNa
           source={source}
           reserve={balance.partial ? null : reserve}
           origin={reserveOrigin(row, rows)}
-          onSave={(value) => updateSource('Резерв изменён', (entry) => {
+          onSave={(value) => updateSource(t('accounts.reserveChanged'), (entry) => {
             if (value) entry.reservePercent = value;
             else delete entry.reservePercent;
           })}
@@ -381,9 +385,9 @@ export function AccountDetails({ row, rows, scheme, catalog, now, onMutate, onNa
         <section className="ap-section">
           <div className="ap-row accounts-between">
             <div className="ap-row accounts-heading-note">
-              <h3 id={resetHeading}>Автосброс</h3>
+              <h3 id={resetHeading}>{t('accounts.autoReset')}</h3>
               {credits !== null && (
-                <span className="accounts-muted">{credits} {pluralRu(credits, 'кредит', 'кредита', 'кредитов')}</span>
+                <span className="accounts-muted">{t('accounts.credits', { count: credits })}</span>
               )}
             </div>
             <button
@@ -395,7 +399,7 @@ export function AccountDetails({ row, rows, scheme, catalog, now, onMutate, onNa
               aria-labelledby={resetHeading}
               aria-describedby={resetHint}
               data-testid="source-autoreset"
-              onClick={() => updateSource(source.resets ? 'Автосброс выключен' : 'Автосброс включён', (entry) => {
+              onClick={() => updateSource(source.resets ? t('accounts.autoResetOff') : t('accounts.autoResetOn'), (entry) => {
                 if (entry.resets) delete entry.resets;
                 else entry.resets = true;
               })}
@@ -403,17 +407,17 @@ export function AccountDetails({ row, rows, scheme, catalog, now, onMutate, onNa
           </div>
           {lock.locked
             ? <p id={resetHint} className="ap-row accounts-lock"><LockKeyhole size={15} aria-hidden="true" />{lockText(lock, reading)}</p>
-            : <p id={resetHint}>{RESET_HINT}</p>}
+            : <p id={resetHint}>{t('accounts.autoResetHint')}</p>}
           {lock.locked && source.resets && !source.off && (
-            <p className="accounts-message" data-tone="danger">Выключите автосброс: пока он включён, настройки не сохраняются.</p>
+            <p className="accounts-message" data-tone="danger">{t('accounts.turnOffAutoReset')}</p>
           )}
         </section>
       )}
       <section className="ap-section">
-        <h3>Подключение</h3>
+        <h3>{t('accounts.connection')}</h3>
         {onLogin && source.kind === 'subscription' && ['anthropic', 'google', 'github'].includes(source.vendor) && (
           <button type="button" className="ap-button accounts-login" onClick={() => onLogin(source)}>
-            Войти через {source.vendor === 'anthropic' ? 'Claude' : PROVIDERS[source.vendor]}
+            {t('accounts.signInWith', { service: source.vendor === 'anthropic' ? 'Claude' : PROVIDERS[source.vendor] })}
           </button>
         )}
         <SourceFields source={source} onMutate={onMutate} />
@@ -421,7 +425,7 @@ export function AccountDetails({ row, rows, scheme, catalog, now, onMutate, onNa
           <DeleteSourceButton
             used={cards.length + leads.length}
             onDelete={() => {
-              onMutate(`Аккаунт «${sourceName(source)}» удалён`, (draft) => {
+              onMutate(t('accounts.accountDeleted', { name: sourceName(source) }), (draft) => {
                 draft.sources = draft.sources.filter((item) => item.id !== source.id);
               });
               onNavigate('accounts', null);
@@ -487,7 +491,7 @@ export function AccountList({ rows, onNavigate }) {
 
 export function matchesAccount({ source, reading, agents }, needle) {
   return [sourceName(source), source.id, sourceCaption(source, reading), ...agents]
-    .some((value) => value.toLocaleLowerCase('ru').includes(needle));
+    .some((value) => value.toLocaleLowerCase(locale()).includes(needle));
 }
 
 export function accountRows(scheme, catalog, status, nowMs) {

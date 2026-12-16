@@ -1,6 +1,6 @@
 import React, { useMemo, useRef } from 'react';
 import { Activity, AlertTriangle, RefreshCw } from 'lucide-react';
-import { pluralRu } from '../domain/format.js';
+import { navigationKey, t } from '../i18n/index.js';
 import { RunsView } from './RunsView.jsx';
 import { HistoryBreakdown, HistoryOverview } from './HistorySections.jsx';
 import { TeamUsage } from './TeamUsage.jsx';
@@ -13,7 +13,7 @@ function LoadError({ error }) {
   return (
     <p className="hv-error" role="alert">
       <AlertTriangle size={16} aria-hidden="true" />
-      <span>Не удалось загрузить историю: {error}</span>
+      <span>{t('history.loadFailed', { error })}</span>
     </p>
   );
 }
@@ -24,10 +24,10 @@ function HistoryEmpty({ days, pending, error }) {
   return (
     <div className="ap-run-list-empty hv-nothing" aria-busy={pending || undefined}>
       <Activity size={23} aria-hidden="true" />
-      {pending ? <p>Загружаю историю…</p> : (
+      {pending ? <p>{t('history.loading')}</p> : (
         <div>
-          <p className="hv-nothing-title">За {days} {pluralRu(days, 'день', 'дня', 'дней')} запусков не было</p>
-          <p>Здесь появятся задачи, которые Primary Agent отдаёт субагентам.</p>
+          <p className="hv-nothing-title">{t('history.noRuns', { count: days })}</p>
+          <p>{t('history.emptyHint')}</p>
         </div>
       )}
     </div>
@@ -54,7 +54,8 @@ export function HistoryView({
 
   function onPeriodKey(event) {
     const at = Math.max(0, PERIODS.indexOf(days));
-    const next = event.key in PERIOD_KEYS ? (at + PERIOD_KEYS[event.key] + PERIODS.length) % PERIODS.length
+    const key = navigationKey(event.key);
+    const next = key in PERIOD_KEYS ? (at + PERIOD_KEYS[key] + PERIODS.length) % PERIODS.length
       : event.key === 'Home' ? 0 : event.key === 'End' ? PERIODS.length - 1 : null;
     if (next === null) return;
     event.preventDefault();
@@ -64,20 +65,20 @@ export function HistoryView({
 
   const actions = (
     <>
-      <div className="ap-run-filters" role="radiogroup" aria-label="Период" onKeyDown={onPeriodKey}>
+      <div className="ap-run-filters" role="radiogroup" aria-label={t('history.period')} onKeyDown={onPeriodKey}>
         {PERIODS.map((period, i) => (
           <button key={period} type="button" role="radio" aria-checked={days === period}
             tabIndex={period === tabStop ? 0 : -1} ref={(el) => { periodRefs.current[i] = el; }}
             onClick={() => onChangeDays(period)}>
-            {period} дней
+            {t('history.periodDays', { count: period })}
           </button>
         ))}
       </div>
       <button type="button" className={`ap-button hv-refresh ${loading ? 'is-loading' : ''}`}
-        aria-disabled={loading || undefined} aria-label="Обновить историю"
+        aria-disabled={loading || undefined} aria-label={t('history.refresh')}
         onClick={() => { if (!loading) onRefresh(); }}>
         <RefreshCw size={16} aria-hidden="true" />
-        Обновить историю
+        {t('history.refresh')}
       </button>
     </>
   );
@@ -90,7 +91,7 @@ export function HistoryView({
       period={days}
       pagingDisabled={shownDays !== days}
       onLoadMore={onLoadMore && shownDays === days ? (signal) => onLoadMore(recent.length, signal) : undefined}
-      title="История"
+      title={t('history.title')}
       actions={actions}
       before={!nothing && (
         <>

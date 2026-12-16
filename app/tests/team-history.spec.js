@@ -2,6 +2,10 @@ import { test, expect } from '@playwright/test';
 import { normalizeHistory } from '../src/domain/normalize.js';
 import { denialsOf } from '../src/components/usageText.js';
 import { fixture, installFakeApi, open } from './support.js';
+import { setLanguage } from '../src/i18n/index.js';
+
+test.beforeAll(() => setLanguage('ru'));
+test.afterAll(() => setLanguage('en'));
 
 const AT = Date.parse(fixture.status.at);
 const iso = (ms) => new Date(ms).toISOString();

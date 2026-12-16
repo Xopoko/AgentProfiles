@@ -100,7 +100,7 @@
 .ap-run-table th,
 .ap-run-table td {
   padding-inline: clamp(8px, 1.2vw, 22px);
-  text-align: left;
+  text-align: start;
 }
 
 .ap-run-table th {
@@ -150,7 +150,7 @@
 /* A narrow column wraps the effort instead of cutting it off. */
 .ap-run-table .ap-run-effort-cell { white-space: normal; overflow-wrap: anywhere; }
 .ap-run-table .ap-run-replaced { overflow-wrap: anywhere; }
-.ap-run-agent .agent-glyph { margin-right: 2px; vertical-align: -1px; }
+.ap-run-agent .agent-glyph { margin-inline-end: 2px; vertical-align: -1px; }
 .ap-run-table :is(.ap-run-basis, .ap-run-facts, .ap-run-denials) { color: var(--text-2); }
 .ap-run-table small[data-tone="warn"] { color: var(--warn); }
 .ap-run-table .ap-run-denials[data-tone="warn"] { color: var(--warn); }
@@ -166,7 +166,7 @@
   font-size: 14px;
   font-variant-numeric: tabular-nums;
 }
-.ap-run-more .ap-button { margin-left: auto; }
+.ap-run-more .ap-button { margin-inline-start: auto; }
 .ap-run-more .ap-button[aria-disabled="true"] { color: var(--text-2); background: var(--inset); cursor: default; }
 .ap-run-more-error { color: var(--danger); }
 
@@ -180,7 +180,7 @@
   border: 0;
   border-radius: 10px;
   color: var(--text);
-  text-align: left;
+  text-align: start;
 }
 
 .ap-run-pick:focus-visible { outline-offset: -2px; }
@@ -271,7 +271,7 @@
   font-size: clamp(17px, 1.2vw, 23px);
   line-height: 1.3;
   letter-spacing: -.035em;
-  text-align: left;
+  text-align: start;
 }
 .ap-run-model-link strong { font-weight: 610; overflow-wrap: anywhere; }
 .ap-run-model-link > svg { color: var(--text-3); }
@@ -354,7 +354,7 @@
 .ap-run-timeline .is-skipped .ap-run-track { background: transparent; box-shadow: inset 0 0 0 1.5px var(--text-3); }
 .ap-run-track {
   display: block;
-  margin-left: 2px;
+  margin-inline-start: 2px;
   margin-top: 5px;
   width: 9px;
   height: 9px;
@@ -364,7 +364,7 @@
 .ap-run-timeline li:not(:last-child)::after {
   position: absolute;
   content: '';
-  left: 79px;
+  inset-inline-start: 79px;
   top: 17px;
   bottom: -2px;
   width: 1px;
@@ -391,5 +391,5 @@
   .ap-run-table .ap-run-model-cell { gap: 6px; }
   .ap-run-model-cell .agent-glyph { transform: scale(.85); }
   .ap-run-timeline li { gap: 10px; }
-  .ap-run-timeline li:not(:last-child)::after { left: 77px; }
+  .ap-run-timeline li:not(:last-child)::after { inset-inline-start: 77px; }
 }

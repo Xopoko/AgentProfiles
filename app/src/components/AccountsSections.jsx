@@ -1,28 +1,29 @@
 import React from 'react';
 import { ArrowDownCircle, LoaderCircle, RefreshCw, Settings2 } from 'lucide-react';
 import { agentLabel } from '../domain/catalog.js';
-import { pluralRu, shortVersion } from '../domain/format.js';
+import { formatTimeHM, shortVersion } from '../domain/format.js';
 import { RUNNERS } from '../domain/selection.js';
 import { AgentGlyph } from './nodes/AgentGlyph.jsx';
+import { t } from '../i18n/index.js';
 
-const SERVICE_NAMES = { gateway: 'Шлюз лимитов', strata: 'Strata', ollama: 'Ollama' };
+const SERVICE_NAMES = { get gateway() { return t('accounts.limitGateway'); }, strata: 'Strata', ollama: 'Ollama' };
 const LEAD_AGENTS = new Set(['claude-code', 'codex']);
 const DISPLAY_ORDER = ['claude-code', 'codex', 'antigravity', 'copilot', 'freehand', 'opencode', 'qwen'];
 
-function agoLabel(updatedAt, nowMs) {
+function updatedLabel(updatedAt, nowMs) {
   const seconds = Math.max(0, Math.floor((nowMs - updatedAt) / 1000));
-  if (seconds < 10) return 'только что';
-  if (seconds < 60) return seconds + ' с назад';
+  if (seconds < 10) return t('accounts.updatedNow');
+  if (seconds < 60) return t('accounts.updatedSeconds', { seconds });
   const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return minutes + ' мин назад';
-  return 'в ' + new Date(updatedAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+  if (minutes < 60) return t('accounts.updatedMinutes', { minutes });
+  return t('accounts.updatedAt', { time: formatTimeHM(updatedAt) });
 }
 
 export function StatusLine({ statusUpdatedAt, statusLoading, statusError, nowMs, onRefreshStatus }) {
   return (
     <div className="accounts-status">
       <p className="ap-row">
-        <span>{statusUpdatedAt ? 'Обновлено ' + agoLabel(statusUpdatedAt, nowMs) : 'Загрузка…'}</span>
+        <span>{statusUpdatedAt ? updatedLabel(statusUpdatedAt, nowMs) : t('accounts.loading')}</span>
         <button
           type="button"
           className="ap-link accounts-refresh"
@@ -31,10 +32,10 @@ export function StatusLine({ statusUpdatedAt, statusLoading, statusError, nowMs,
           data-testid="status-refresh"
         >
           <RefreshCw size={14} className={statusLoading ? 'accounts-spin' : undefined} aria-hidden="true" />
-          Обновить лимиты
+          {t('accounts.refreshLimits')}
         </button>
       </p>
-      {statusError && <p className="accounts-message" data-tone="danger" role="alert">Не удалось обновить состояние: {statusError}</p>}
+      {statusError && <p className="accounts-message" data-tone="danger" role="alert">{t('accounts.statusError', { error: statusError })}</p>}
     </div>
   );
 }
@@ -43,9 +44,9 @@ function gatewayDetails(gateway) {
   const requests = gateway.requests;
   if (requests && typeof requests === 'object') {
     return [
-      typeof requests.anthropic === 'number' && 'запросов Anthropic: ' + requests.anthropic,
-      requests.moved > 0 && 'переключений: ' + requests.moved,
-      requests.local > 0 && 'локально: ' + requests.local,
+      typeof requests.anthropic === 'number' && t('accounts.anthropicRequests', { number: requests.anthropic }),
+      requests.moved > 0 && t('accounts.gatewaySwitches', { number: requests.moved }),
+      requests.local > 0 && t('accounts.gatewayLocal', { number: requests.local }),
     ].filter(Boolean).join(' · ');
   }
   return '';
@@ -67,13 +68,13 @@ export function ServicesSection({ status, sources }) {
   const rows = serviceRows(status?.services || {}, sources);
   return (
     <section className="accounts-section" aria-labelledby="accounts-services">
-      <h3 id="accounts-services">Службы</h3>
+      <h3 id="accounts-services">{t('accounts.services')}</h3>
       <ul aria-labelledby="accounts-services">
         {rows.map(({ id, name, up, details }) => (
           <li key={id} className="accounts-service" data-testid={'service-row-' + id}>
             <span className="ap-dot" data-up={up} aria-hidden="true" />
             <strong>{name}</strong>
-            <span className="accounts-service-state">{up ? 'Работает' : 'Не отвечает'}</span>
+            <span className="accounts-service-state">{up ? t('accounts.serviceUp') : t('accounts.serviceDown')}</span>
             {details && <small>{details}</small>}
           </li>
         ))}
@@ -88,14 +89,15 @@ function AgentUpdate({ id, name, agent, update, busy, onUpdateAgent }) {
   if (update?.error && !update.available && !busy) {
     return (
       <span className="accounts-update-note" title={update.error} data-testid={'agent-check-' + id}>
-        Не удалось проверить обновления
+        {t('accounts.updateCheckFailed')}
         <span className="accounts-sr">: {update.error}</span>
       </span>
     );
   }
   if ((!update?.available && !busy) || !onUpdateAgent) return null;
   const target = shortVersion(update?.latest);
-  const label = busy ? 'Обновляю ' + name : 'Обновить ' + name + (target ? ' до ' + target : '');
+  const label = busy ? t('accounts.updatingAgent', { name })
+    : target ? t('accounts.updateAgentTo', { name, version: target }) : t('accounts.updateAgent', { name });
   return (
     <button
       type="button"
@@ -107,23 +109,23 @@ function AgentUpdate({ id, name, agent, update, busy, onUpdateAgent }) {
       data-testid={'agent-update-' + id}
     >
       {busy ? <LoaderCircle size={14} className="accounts-spin" /> : <ArrowDownCircle size={14} />}
-      <span>{busy ? 'Обновляю' : 'Обновить'}</span>
+      <span>{busy ? t('accounts.updating') : t('accounts.update')}</span>
     </button>
   );
 }
 
 function LeadControls({ id, name, records, onMutate, onEdit }) {
   if (!LEAD_AGENTS.has(id)) return null;
-  if (!records.length) return <p className="accounts-lead accounts-muted">Primary Agent не настроен</p>;
+  if (!records.length) return <p className="accounts-lead accounts-muted">{t('accounts.primaryAgentMissing')}</p>;
   const enabled = records.some((lead) => !lead.off);
   return (
     <div className="accounts-lead">
-      <span>Primary Agent{enabled ? '' : ' · выключен'}</span>
+      <span>{enabled ? t('accounts.primaryAgent') : t('accounts.primaryAgentOff')}</span>
       <button
         className="icon-btn"
         type="button"
-        aria-label={'Параметры Primary Agent — ' + name}
-        title={'Параметры Primary Agent — ' + name}
+        aria-label={t('accounts.primaryAgentSettings', { name })}
+        title={t('accounts.primaryAgentSettings', { name })}
         onClick={() => onEdit('orchestrator', (records.find((lead) => !lead.off) || records[0]).id)}
       >
         <Settings2 size={16} aria-hidden="true" />
@@ -132,11 +134,11 @@ function LeadControls({ id, name, records, onMutate, onEdit }) {
         type="button"
         className="switch"
         role="switch"
-        aria-label={'Запускать субагентов из ' + name}
-        title={enabled ? `Если выключить, ${name} будет выполнять поручения сам` : `Выключено — ${name} выполняет поручения сам`}
+        aria-label={t('accounts.runSubagentsFrom', { name })}
+        title={enabled ? t('accounts.leadOnHint', { name }) : t('accounts.leadOffHint', { name })}
         aria-checked={enabled}
         data-testid={'lead-switch-' + id}
-        onClick={() => onMutate(name + (enabled ? ' больше не запускает субагентов' : ' снова запускает субагентов'), (draft) => {
+        onClick={() => onMutate(enabled ? t('accounts.leadTurnedOff', { name }) : t('accounts.leadTurnedOn', { name }), (draft) => {
           for (const entry of draft.orchestrators || []) {
             if (entry.agent !== id) continue;
             if (enabled) entry.off = true;
@@ -161,12 +163,12 @@ export function ProgramsSection({ scheme, catalog, agentUpdates, updatingAgents,
 
   return (
     <section className="accounts-section" aria-labelledby="accounts-programs">
-      <h3 id="accounts-programs">Программы</h3>
+      <h3 id="accounts-programs">{t('accounts.programs')}</h3>
       <ul aria-labelledby="accounts-programs">
         {entries.map(({ id, name, agent, records }) => {
           const installed = agent?.installed === true;
-          const role = RUNNERS.has(id) ? installed && 'Исполняет задачи' : 'Нет интеграции';
-          const version = installed ? shortVersion(agent.version) || 'Установлен' : 'Не установлен';
+          const role = RUNNERS.has(id) ? installed && t('accounts.runsTasks') : t('accounts.noIntegration');
+          const version = installed ? shortVersion(agent.version) || t('accounts.installed') : t('accounts.notInstalled');
           return (
             <li key={id} className="accounts-program" data-installed={installed} data-testid={'agent-row-' + id}>
               <AgentGlyph agentId={id} size={24} />
@@ -182,7 +184,7 @@ export function ProgramsSection({ scheme, catalog, agentUpdates, updatingAgents,
       </ul>
       {repeated.map(({ id, name, records }) => (
         <p className="accounts-message" data-tone="warn" key={id}>
-          В настройках {records.length} {pluralRu(records.length, 'запись', 'записи', 'записей')} Primary Agent для {name}, переключатель меняет все.
+          {t('accounts.repeatedLeads', { count: records.length, name })}
         </p>
       ))}
     </section>

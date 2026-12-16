@@ -1,3 +1,4 @@
+import { t, initializeLanguage } from './i18n/index.js';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { AlertCircle, RefreshCw } from 'lucide-react';
@@ -11,16 +12,18 @@ function Crash({ error }) {
     <div className="state-center app-crash">
       <div className="error-box" role="alert">
         <AlertCircle size={22} aria-hidden="true" />
-        <h1>Окно не открылось</h1>
-        <p>Ошибка: {error?.message || String(error)}</p>
+        <h1>{t('app.windowError')}</h1>
+        <p>{t('app.error', { error: error?.message || String(error) })}</p>
         <button type="button" className="btn btn-primary" onClick={() => window.location.reload()}>
           <RefreshCw size={14} aria-hidden="true" />
-          Открыть заново
+          {t('app.reopen')}
         </button>
       </div>
     </div>
   );
 }
+
+await initializeLanguage();
 
 createRoot(document.getElementById('root')).render(
   <React.StrictMode>

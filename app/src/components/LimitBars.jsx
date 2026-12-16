@@ -1,5 +1,6 @@
 import React from 'react';
 import { resetAt } from '../domain/limits.js';
+import { t } from '../i18n/index.js';
 import './LimitBars.css';
 
 const QUIET_TONES = {
@@ -9,14 +10,21 @@ const QUIET_TONES = {
 function quietText(quota) {
   if (quota.kind !== 'exhausted' || !quota.reset) return quota.label;
   // A guessed reset is only when the limit is checked again.
-  return quota.estimated ? `${quota.label} · проверю ${resetAt(quota.reset)}` : `${quota.label} · до ${quota.reset}`;
+  return quota.estimated
+    ? t('queue.labelCheck', { label: quota.label, reset: resetAt(quota.reset) })
+    : t('queue.labelUntil', { label: quota.label, reset: quota.reset });
 }
 
 function quietTitle(quota) {
   if (quota.kind === 'exhausted' && quota.estimated) {
-    return quota.reset ? `Время сброса неизвестно, проверю ${resetAt(quota.reset)}` : 'Время сброса неизвестно';
+    return quota.reset ? t('queue.resetUnknownCheck', { reset: resetAt(quota.reset) }) : t('queue.resetUnknown');
   }
-  return quota.title || (quota.resetTitle ? `Сброс ${quota.resetTitle}` : undefined);
+  return quota.title || (quota.resetTitle ? t('queue.resets', { reset: quota.resetTitle }) : undefined);
+}
+
+function rowTitle({ label, left, unlimited, resetTitle: reset }) {
+  if (unlimited) return reset ? t('queue.rowUnlimitedReset', { label, reset }) : t('queue.rowUnlimited', { label });
+  return reset ? t('queue.rowLeftReset', { label, left, reset }) : t('queue.rowLeft', { label, left });
 }
 
 /** What is left of every quota window of a card's account, from quotaView. */
@@ -24,7 +32,7 @@ export function LimitBars({ quota, size = 'compact', className = '' }) {
   if (!quota) return null;
   if (quota.kind === 'pending') {
     return (
-      <span className={`lb-skeleton ${className}`.trim()} role="img" aria-label="Проверяю лимит">
+      <span className={`lb-skeleton ${className}`.trim()} role="img" aria-label={t('queue.checkingLimit')}>
         <span />
         <span />
       </span>
@@ -48,8 +56,7 @@ export function LimitBars({ quota, size = 'compact', className = '' }) {
   return (
     <div className={`lb lb-${size} ${className}`.trim()} data-kind={quota.kind}>
       {rows.map((row) => {
-        const value = row.unlimited ? 'без лимита' : `${row.left}%`;
-        const label = `${row.label}: осталось ${value}${row.resetTitle ? `, сброс ${row.resetTitle}` : ''}`;
+        const label = rowTitle(row);
         return (
           <div className="lb-row" key={row.key} data-tone={row.tone}>
             <span className="lb-label" title={label}>{row.label}</span>

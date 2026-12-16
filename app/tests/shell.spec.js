@@ -329,7 +329,7 @@ test('history refresh stops retrying when pages keep overlapping at the same tot
     const start = offset ? offset - 1 : 0;
     return { total: rows.length, recentRuns: rows.slice(start, start + limit) };
   } };
-  await expect(readHistoryRange(api, 7, rows, false)).rejects.toThrow('История меняется');
+  await expect(readHistoryRange(api, 7, rows, false)).rejects.toThrow('History is changing too quickly');
 });
 
 test('global refresh bypasses caches, waits for every read and keeps the selected period', async ({ page }) => {

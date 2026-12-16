@@ -1,8 +1,33 @@
-import React from 'react';
-import { AlertCircle, BookOpen, ChevronRight, Cpu, PanelRightClose, Shield, Sliders } from 'lucide-react';
+import { t, locale, languages, setLanguage } from '../i18n/index.js';
+import React, { useState } from 'react';
+import { AlertCircle, BookOpen, ChevronRight, Cpu, Languages, PanelRightClose, Shield, Sliders } from 'lucide-react';
 import { SANDBOX_MODES } from '../domain/catalog.js';
 import { startsQwen4 } from '../domain/executorStatus.js';
 import { queueExecutors } from '../domain/queue.js';
+
+function LanguagePicker() {
+  const [failed, setFailed] = useState(false);
+  const change = async (event) => {
+    setFailed(false);
+    try {
+      await setLanguage(event.target.value);
+    } catch {
+      setFailed(true);
+    }
+  };
+
+  return (
+    <div className="settings-routing settings-language">
+      <label htmlFor="language"><Languages size={18} aria-hidden="true" />{t('app.language')}</label>
+      <select id="language" data-testid="language" value={locale()} onChange={change} dir="auto">
+        {Object.entries(languages).map(([code, name]) => (
+          <option value={code} lang={code} dir="auto" key={code}>{name}</option>
+        ))}
+      </select>
+      {failed && <p role="alert">{t('app.languageError')}</p>}
+    </div>
+  );
+}
 
 export function GlobalInspector({ scheme, problems, headingId, onMutate, onSelect, onCollapse }) {
   const enabled = scheme.subagents?.enabled !== false;
@@ -17,31 +42,32 @@ export function GlobalInspector({ scheme, problems, headingId, onMutate, onSelec
   // Under «Только чтение» every task reads, so cards for writing tasks get none.
   const writers = queueExecutors(scheme).filter((executor) => executor.tasks === 'writers' && executor.off !== true).length;
   const writersNote = writers
-    ? `Субагенты «Только пишущие» (${writers}) ${sandbox === 'read-only' ? 'не берут' : 'перестанут брать'} задачи.`
+    ? t(sandbox === 'read-only' ? 'app.writersBlocked' : 'app.writersWillStop', { writers })
     : '';
 
   return (
     <div className="insp-body scheme-settings">
       <div className="panel-head">
         <Sliders size={20} className="insp-head-icon" aria-hidden="true" />
-        <h2 id={headingId}>Настройки</h2>
+        <h2 id={headingId}>{t('app.settings')}</h2>
         <button
           type="button"
           className="icon-btn"
           onClick={onCollapse}
-          title="Свернуть настройки"
-          aria-label="Свернуть настройки"
+          title={t('app.collapseSettings')}
+          aria-label={t('app.collapseSettings')}
         >
           <PanelRightClose size={18} />
         </button>
       </div>
 
       <div className="insp-scroll">
+        <LanguagePicker />
         {problems?.length > 0 && (
           <div className="notice notice-error">
             <AlertCircle size={15} />
             <div>
-              <strong>Ошибки в настройках</strong>
+              <strong>{t('app.problems')}</strong>
               <ul className="notice-list">
                 {problems.map((p, i) => (
                   <li key={i}>{typeof p === 'string' ? p : p?.message || String(p)}</li>
@@ -53,17 +79,17 @@ export function GlobalInspector({ scheme, problems, headingId, onMutate, onSelec
 
         <section className="settings-routing" aria-labelledby="routing-heading">
           <div className="switch-row">
-            <h3 id="routing-heading">Маршрутизация</h3>
+            <h3 id="routing-heading">{t('app.routing')}</h3>
             <button
               type="button"
               className="switch"
               role="switch"
               aria-checked={enabled}
-              aria-label="Маршрутизация субагентов"
+              aria-label={t('app.queueRouting')}
               aria-describedby="routing-hint"
               onClick={() =>
                 onMutate(
-                  enabled ? 'Маршрутизация выключена' : 'Маршрутизация включена',
+                  enabled ? t('app.routingOff') : t('app.routingOn'),
                   (draft) => {
                     draft.subagents = { ...draft.subagents, enabled: !enabled };
                   }
@@ -73,22 +99,22 @@ export function GlobalInspector({ scheme, problems, headingId, onMutate, onSelec
           </div>
           <p id="routing-hint">
             {enabled
-              ? 'Поручения Primary Agent берут субагенты из очереди.'
-              : 'Поручения выполняет сам Primary Agent.'}
+              ? t('app.routingEnabled')
+              : t('app.routingDisabled')}
           </p>
           <div className="switch-row settings-economy">
-            <span id="economy-label">Экономия токенов</span>
+            <span id="economy-label">{t('app.economy')}</span>
             <button type="button" className="switch" role="switch" aria-checked={economy}
               aria-labelledby="economy-label" aria-describedby="economy-hint" data-testid="economy"
-              onClick={() => setLocal(economy ? 'Экономия токенов выключена' : 'Экономия токенов включена',
+              onClick={() => setLocal(economy ? t('app.economyOff') : t('app.economyOn'),
                 { economy: !economy })} />
           </div>
-          <p id="economy-hint">Короткие ответы, полный отчёт — по запросу. Primary Agent может продолжить диалог. Claude по умолчанию использует базовые инструменты.</p>
+          <p id="economy-hint">{t('app.economyHint')}</p>
         </section>
 
         <fieldset className="settings-access">
           <legend>
-            <span><Shield size={18} aria-hidden="true" /> Права на файлы</span>
+            <span><Shield size={18} aria-hidden="true" /> {t('app.access')}</span>
           </legend>
           {SANDBOX_MODES.map((mode) => (
             <label key={mode.id} className="settings-option">
@@ -99,7 +125,7 @@ export function GlobalInspector({ scheme, problems, headingId, onMutate, onSelec
                 aria-labelledby={`sandbox-${mode.id}`}
                 aria-describedby={`sandbox-${mode.id}-hint`}
                 onChange={() =>
-                  onMutate(`Доступ: ${mode.label.toLowerCase()}`, (draft) => {
+                  onMutate(t('app.accessChanged', { mode: mode.label.toLocaleLowerCase(locale()) }), (draft) => {
                     draft.subagents = { ...draft.subagents, sandbox: mode.id };
                   })
                 }
@@ -117,37 +143,37 @@ export function GlobalInspector({ scheme, problems, headingId, onMutate, onSelec
           {sandbox === 'workspace-write' && (
             <div className="settings-routing settings-writers">
               <div className="switch-row">
-                <span id="workspace-writers-label">Запись без подтверждения Codex</span>
+                <span id="workspace-writers-label">{t('app.writers')}</span>
                 <button type="button" className="switch" role="switch" aria-checked={workspaceWriters}
                   aria-labelledby="workspace-writers-label" aria-describedby="workspace-writers-hint" data-testid="workspace-writers"
-                  onClick={() => setLocal(workspaceWriters ? 'Запись без подтверждения Codex выключена' : 'Запись без подтверждения Codex включена',
+                  onClick={() => setLocal(workspaceWriters ? t('app.writersOff') : t('app.writersOn'),
                     { workspaceWriters: !workspaceWriters })} />
               </div>
-              <p id="workspace-writers-hint">В режиме Codex workspace-write можно запускать и продолжать работу пишущих субагентов в текущем проекте. Режим read-only сохраняется.</p>
+              <p id="workspace-writers-hint">{t('app.writersHint')}</p>
             </div>
           )}
         </fieldset>
 
         <section className="settings-routing settings-local" aria-labelledby="local-heading" data-testid="local-settings">
-          <h3 id="local-heading"><Cpu size={18} aria-hidden="true" /> Локальная модель</h3>
+          <h3 id="local-heading"><Cpu size={18} aria-hidden="true" /> {t('app.local')}</h3>
           <div className="switch-row">
-            <label htmlFor="local-limit">Субагентов одновременно</label>
+            <label htmlFor="local-limit">{t('app.concurrent')}</label>
             <select id="local-limit" data-testid="local-limit" value={limit} aria-describedby="local-limit-hint"
-              onChange={(event) => setLocal('Лимит локальных субагентов изменён', { localLimit: Number(event.target.value) })}>
+              onChange={(event) => setLocal(t('app.limitChanged'), { localLimit: Number(event.target.value) })}>
               {Array.from({ length: 32 }, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}
             </select>
           </div>
-          <p id="local-limit-hint">Лимит общий для всех чатов. Если все места заняты, Primary Agent получит отказ с указанием лимита.</p>
+          <p id="local-limit-hint">{t('app.limitHint')}</p>
           <div className="switch-row">
-            <span id="local-autostart-label">Автозапуск Qwen 4</span>
+            <span id="local-autostart-label">{t('app.auto')}</span>
             <button type="button" className="switch" role="switch" aria-checked={autoStart}
               aria-labelledby="local-autostart-label" aria-describedby="local-autostart-hint" data-testid="local-autostart"
-              onClick={() => onMutate(autoStart ? 'Автозапуск Qwen 4 выключен' : 'Автозапуск Qwen 4 включён', (draft) => {
+              onClick={() => onMutate(autoStart ? t('app.autoOff') : t('app.autoOn'), (draft) => {
                 draft.subagents = { ...draft.subagents, autoStartQwen4: !autoStart };
                 delete draft.subagents.autoStartCyberfrost;
               })} />
           </div>
-          <p id="local-autostart-hint">При получении задачи запускать оригинальную Qwen 4 на ПК и подключать туннель через LocalTunnel.</p>
+          <p id="local-autostart-hint">{t('app.autoHint')}</p>
         </section>
 
         <button
@@ -157,7 +183,7 @@ export function GlobalInspector({ scheme, problems, headingId, onMutate, onSelec
           onClick={() => onSelect({ type: 'rules' })}
         >
           <BookOpen size={19} aria-hidden="true" />
-          <span>Указания для Primary Agent</span>
+          <span>{t('app.instructions')}</span>
           <span className="settings-count">{scheme.rules?.models?.length || 0}</span>
           <ChevronRight size={16} aria-hidden="true" />
         </button>

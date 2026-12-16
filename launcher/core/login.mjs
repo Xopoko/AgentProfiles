@@ -7,6 +7,7 @@ import { resolveAgentBinary } from './catalog.mjs';
 import { accountIdFromCodexAuth } from './seed.mjs';
 import { loadScheme } from './scheme.mjs';
 import { prepareSpawnCommand, stopChild } from '../runners/common.mjs';
+import { message } from './messages.mjs';
 
 const providers = new Map([
   ['openai', { agent: 'codex', name: 'Codex CLI', args: ['app-server'] }],
@@ -99,7 +100,7 @@ const openAIAccount = (source) => source.vendor === 'openai' && source.kind === 
 
 async function duplicateAccount(ctx, home) {
   const account = await accountIdFromCodexAuth(home);
-  if (!account) return { error: 'Codex не сохранил вход в ChatGPT. Проверьте настройки входа и повторите попытку.' };
+  if (!account) return { error: message('core.loginNotSaved', 'Codex не сохранил вход в ChatGPT. Проверьте настройки входа и повторите попытку.') };
   const { scheme } = await loadScheme(ctx);
   for (const source of scheme.sources.filter(openAIAccount)) {
     if (await accountIdFromCodexAuth(source.home || ctx.codexHome) === account) return { duplicateId: source.id };
@@ -112,7 +113,7 @@ async function duplicateAccount(ctx, home) {
 export async function loginProvider(vendor, { sourceId, openBrowser, signal, context } = {}) {
   const provider = providers.get(vendor);
   if (!provider || (sourceId !== undefined && (vendor !== 'openai' || typeof sourceId !== 'string' || !sourceId))) {
-    return { error: 'Неизвестный способ входа.' };
+    return { error: message('core.loginUnknown', 'Неизвестный способ входа.') };
   }
   const ctx = createContext(context);
   const timeout = AbortSignal.timeout(5 * 60_000);
@@ -121,18 +122,18 @@ export async function loginProvider(vendor, { sourceId, openBrowser, signal, con
   let created;
   try {
     const bin = await resolveAgentBinary(ctx, provider.agent);
-    if (!bin) return { error: `Не удалось найти ${provider.name}. Установите программу и повторите вход.` };
+    if (!bin) return { error: message('core.loginProgramMissing', 'Не удалось найти {name}. Установите программу и повторите вход.', { name: provider.name }) };
     cancel.throwIfAborted();
     if (sourceId) {
       const { scheme, readOnlyReason } = await loadScheme(ctx);
       const source = scheme.sources.find((s) => s.id === sourceId && openAIAccount(s));
-      if (readOnlyReason || !source) return { error: 'Профиль изменился. Обновите список аккаунтов.' };
+      if (readOnlyReason || !source) return { error: message('core.loginProfileChanged', 'Профиль изменился. Обновите список аккаунтов.') };
       home = source.home?.trim() || ctx.codexHome;
-      if (!path.isAbsolute(home)) return { error: 'Проверьте путь в дополнительных настройках аккаунта.' };
+      if (!path.isAbsolute(home)) return { error: message('core.loginPathInvalid', 'Проверьте путь в дополнительных настройках аккаунта.') };
       await fs.mkdir(home, { recursive: true, mode: 0o700 });
     } else if (vendor === 'openai') {
       const dir = path.resolve(ctx.orchestrationHome, 'accounts');
-      if (/[;\r\n]/.test(dir)) return { error: 'В пути к настройкам есть недопустимые символы.' };
+      if (/[;\r\n]/.test(dir)) return { error: message('core.loginPathCharacters', 'В пути к настройкам есть недопустимые символы.') };
       await fs.mkdir(dir, { recursive: true, mode: 0o700 });
       created = await fs.mkdtemp(path.join(dir, 'openai-'));
       home = created;
@@ -140,7 +141,7 @@ export async function loginProvider(vendor, { sourceId, openBrowser, signal, con
     }
     const success = await runLogin(ctx, provider, bin, home, Boolean(sourceId), openBrowser, cancel);
     cancel.throwIfAborted();
-    if (!success) return { error: `Вход через ${provider.name} не завершён. Повторите попытку.` };
+    if (!success) return { error: message('core.loginIncomplete', 'Вход через {name} не завершён. Повторите попытку.', { name: provider.name }) };
     if (created) {
       const issue = await duplicateAccount(ctx, home);
       cancel.throwIfAborted();
@@ -150,8 +151,8 @@ export async function loginProvider(vendor, { sourceId, openBrowser, signal, con
     }
     return { ok: true };
   } catch {
-    if (cancel.aborted) return timeout.aborted ? { error: 'Время входа истекло. Попробуйте ещё раз.' } : { cancelled: true };
-    return { error: `Не удалось начать вход через ${provider.name}. Проверьте установку и доступ к профилю.` };
+    if (cancel.aborted) return timeout.aborted ? { error: message('core.loginExpired', 'Время входа истекло. Попробуйте ещё раз.') } : { cancelled: true };
+    return { error: message('core.loginStartFailed', 'Не удалось начать вход через {name}. Проверьте установку и доступ к профилю.', { name: provider.name }) };
   } finally {
     if (created) await fs.rm(created, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
   }

@@ -1,3 +1,4 @@
+import { t } from '../i18n/index.js';
 import { agentLabel, isOwnStrata, routerSourceRule } from './catalog.js';
 import {
   accountReserve, formatResetLabel, modelQuota, quotaPercent, isEstimatedMark, windowLabel,
@@ -6,15 +7,15 @@ import { SOURCE_PROBLEMS, modelWindows } from './limits.js';
 import { RUNNERS } from './selection.js';
 
 const states = {
-  ready: { tone: 'ok', label: 'Готов' },
-  reserved: { tone: 'warn', label: 'В резерве' },
-  exhausted: { tone: 'danger', label: 'Лимит исчерпан' },
-  missing: { tone: 'danger', label: 'Не установлен' },
-  blocked: { tone: 'danger', label: 'Не запустится' },
-  offline: { tone: 'danger', label: 'Нет связи' },
-  unavailable: { tone: 'danger', label: 'Недоступен' },
-  disabled: { tone: 'muted', label: 'Выключен' },
-  unknown: { tone: 'muted', label: 'Нет данных' },
+  ready: { tone: 'ok', get label() { return t('queue.stateReady'); } },
+  reserved: { tone: 'warn', get label() { return t('queue.stateReserved'); } },
+  exhausted: { tone: 'danger', get label() { return t('queue.limitExhausted'); } },
+  missing: { tone: 'danger', get label() { return t('queue.notInstalled'); } },
+  blocked: { tone: 'danger', get label() { return t('queue.stateBlocked'); } },
+  offline: { tone: 'danger', get label() { return t('queue.stateOffline'); } },
+  unavailable: { tone: 'danger', get label() { return t('queue.stateUnavailable'); } },
+  disabled: { tone: 'muted', get label() { return t('queue.stateDisabled'); } },
+  unknown: { tone: 'muted', get label() { return t('queue.stateUnknown'); } },
 };
 
 // `reason` names the router's skip where the window knows it; `problem` is the core's code
@@ -47,26 +48,26 @@ export function executorStatus(
   nowMs = Date.now(),
   { subagentsEnabled = true, appOff = false, autoStartQwen4 = false, gateway, statuses, catalog } = {},
 ) {
-  if (!executor || typeof executor !== 'object') return state('unavailable', 'Некорректная запись исполнителя');
-  if (executor.off) return state('disabled', 'Исполнитель выключен');
-  if (source?.off) return state('disabled', 'Аккаунт выключен');
-  if (appOff) return state('disabled', 'AgentProfiles выключен');
-  if (!subagentsEnabled) return state('disabled', 'Маршрутизация выключена');
+  if (!executor || typeof executor !== 'object') return state('unavailable', t('queue.invalidEntry'));
+  if (executor.off) return state('disabled', t('queue.executorOff'));
+  if (source?.off) return state('disabled', t('queue.accountOff'));
+  if (appOff) return state('disabled', t('queue.appOff'));
+  if (!subagentsEnabled) return state('disabled', t('queue.routingOff'));
   if (!RUNNERS.has(executor.agent)) {
-    return state('unavailable', 'Очередь не запускает этого агента', { reason: 'unsupported-agent' });
+    return state('unavailable', t('queue.agentUnsupported'), { reason: 'unsupported-agent' });
   }
-  if (!source) return state('unavailable', 'Аккаунт не выбран', { reason: 'missing-source' });
+  if (!source) return state('unavailable', t('queue.accountNotSelected'), { reason: 'missing-source' });
   const rule = routerSourceRule(executor.agent, source);
   if (!rule.ok) return state('unavailable', rule.reason, { reason: 'unsupported-source' });
   if (agentMissing(executor.agent, catalog)) {
-    return state('missing', `${agentLabel(executor.agent, catalog)} не установлен на этом компьютере`, { reason: 'agent-missing' });
+    return state('missing', t('queue.agentNotInstalled', { agent: agentLabel(executor.agent, catalog) }), { reason: 'agent-missing' });
   }
 
   const model = typeof executor.model === 'string' ? executor.model.trim() : '';
   const needsGateway = executor.agent === 'claude-code' &&
     (source.kind === 'local' || source.vendor === 'strata' || model.toLowerCase() === 'local');
   if (needsGateway && gateway?.up === false) {
-    return state('offline', 'Не отвечает шлюз Claude Code', { reason: 'gateway-down' });
+    return state('offline', t('queue.gatewayDown'), { reason: 'gateway-down' });
   }
 
   const code = sourceStatus?.problem;
@@ -80,36 +81,36 @@ export function executorStatus(
     const estimated = until > nowMs && isEstimatedMark(sourceStatus);
     const reason = sourceStatus?.exhaustionReason ?? 'source-exhausted';
     if (estimated) {
-      return state('exhausted', reset ? `Время сброса неизвестно, проверю ${reset}` : 'Время сброса неизвестно', { reason, estimated });
+      return state('exhausted', reset ? t('queue.resetUnknownCheck', { reset }) : t('queue.resetUnknown'), { reason, estimated });
     }
-    return state('exhausted', reset ? `Сброс ${reset}` : 'Лимит исчерпан', { reason });
+    return state('exhausted', reset ? t('queue.resets', { reset }) : t('queue.limitExhausted'), { reason });
   }
   if (reserve?.blocked) {
     return reserve.reason === 'threshold'
-      ? state('reserved', 'Остаток выделен для личной работы')
-      : state('unknown', 'Нет свежих данных для проверки резерва');
+      ? state('reserved', t('queue.reservedForYou'))
+      : state('unknown', t('queue.reserveNoData'));
   }
-  if (code === 'not-installed') return state('missing', error || 'Программа агента не установлена', { reason: 'agent-missing' });
+  if (code === 'not-installed') return state('missing', error || t('queue.programMissing'), { reason: 'agent-missing' });
   if (problem?.blocking) return state('blocked', error || problem.label, { problem: code, label: problem.label });
 
   if (source.kind === 'local') {
     if (autoStartQwen4 && isOwnStrata(source) &&
         (sourceStatus?.ok === false || sourceStatus?.loaded === false)) {
-      return state('ready', 'Qwen 4 запустится при получении задачи');
+      return state('ready', t('queue.qwenStarts'));
     }
-    if (sourceStatus?.loaded === false) return state('unavailable', 'Локальная модель не загружена');
+    if (sourceStatus?.loaded === false) return state('unavailable', t('queue.localModelNotLoaded'));
     if (sourceStatus?.ok === false && ['strata', 'ollama'].includes(source.vendor)) {
-      return state('offline', 'Локальный сервер не отвечает', { reason: 'source-unavailable' });
+      return state('offline', t('queue.localServerDown'), { reason: 'source-unavailable' });
     }
     if (sourceStatus?.ok === true && (!needsGateway || gateway?.up === true)) {
-      return state('ready', 'Локальный сервер отвечает');
+      return state('ready', t('queue.localServerUp'));
     }
-    return state('unknown', 'Нет данных о локальном сервере или шлюзе');
+    return state('unknown', t('queue.localNoData'));
   }
 
-  if (needsGateway && gateway?.up !== true) return state('unknown', 'Нет данных о шлюзе Claude Code');
+  if (needsGateway && gateway?.up !== true) return state('unknown', t('queue.gatewayNoData'));
   if (sourceStatus?.ok !== true) {
-    return state('unknown', error || problem?.label || 'Не удалось узнать лимиты аккаунта');
+    return state('unknown', error || problem?.label || t('queue.limitsUnreadable'));
   }
 
   const windows = modelWindows(model, source, sourceStatus, nowMs);
@@ -119,12 +120,12 @@ export function executorStatus(
     .reduce((latest, window) => (!latest || timestamp(window.resetsAt) > timestamp(latest.resetsAt) ? window : latest), null);
   if (full) {
     const reset = formatResetLabel(full.resetsAt, nowMs);
-    const name = windowLabel(full.name, full.group) || 'Лимит аккаунта';
-    return state('exhausted', reset ? `${name} · сброс ${reset}` : name);
+    const name = windowLabel(full.name, full.group) || t('queue.accountLimit');
+    return state('exhausted', reset ? t('queue.windowResets', { window: name, reset }) : name);
   }
 
   if (windows.some((window) => window.unlimited || window.remaining > 0 || quotaPercent(window) !== null)) {
-    return state('ready', 'По данным аккаунта лимит есть');
+    return state('ready', t('queue.limitAvailable'));
   }
-  return state('unknown', problem?.label || 'Аккаунт не сообщает лимиты');
+  return state('unknown', problem?.label || t('queue.limitsNotReported'));
 }

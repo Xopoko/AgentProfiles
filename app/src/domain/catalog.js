@@ -1,7 +1,14 @@
+import { t } from '../i18n/index.js';
+
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 
 const EFFORT_NAMES = {
-  low: 'низкое', medium: 'среднее', high: 'высокое', xhigh: 'очень высокое', max: 'максимальное', ultra: 'предельное',
+  get low() { return t('catalog.effort.low'); },
+  get medium() { return t('catalog.effort.medium'); },
+  get high() { return t('catalog.effort.high'); },
+  get xhigh() { return t('catalog.effort.xhigh'); },
+  get max() { return t('catalog.effort.max'); },
+  get ultra() { return t('catalog.effort.ultra'); },
 };
 
 export function effortName(effort) {
@@ -11,34 +18,60 @@ export function effortName(effort) {
 // In a list the effort id stays visible: it is what the CLI and the docs call it.
 export function effortLabel(effort) {
   const name = EFFORT_NAMES[effort];
-  return name ? `${name[0].toUpperCase()}${name.slice(1)} (${effort})` : String(effort || '');
+  if (!name) return String(effort || '');
+  const title = `${name[0].toUpperCase()}${name.slice(1)}`;
+  return name === effort ? title : `${title} (${effort})`;
 }
 
 export const SANDBOX_MODES = [
-  { id: 'workspace-write', label: 'Песочница', hint: 'Правят файлы, не коммитят' },
-  { id: 'full-access', label: 'Полный доступ', hint: 'Без песочницы' },
-  { id: 'read-only', label: 'Только чтение', hint: 'Все субагенты только читают' },
+  {
+    id: 'workspace-write',
+    get label() { return t('catalog.sandbox.workspace.label'); },
+    get hint() { return t('catalog.sandbox.workspace.hint'); },
+  },
+  {
+    id: 'full-access',
+    get label() { return t('catalog.sandbox.full.label'); },
+    get hint() { return t('catalog.sandbox.full.hint'); },
+  },
+  {
+    id: 'read-only',
+    get label() { return t('catalog.sandbox.readOnly.label'); },
+    get hint() { return t('catalog.sandbox.readOnly.hint'); },
+  },
 ];
 
 // Words of the queue headline: пишущие задачи and задачи на чтение. «Только чтение» is the file access.
 export const TASK_SCOPES = [
-  { id: 'all', label: 'Все задачи', short: 'Все' },
-  { id: 'writers', label: 'Только пишущие', short: 'Пишущие' },
-  { id: 'read-only', label: 'Только на чтение', short: 'На чтение' },
+  {
+    id: 'all',
+    get label() { return t('catalog.tasks.all.label'); },
+    get short() { return t('catalog.tasks.all.short'); },
+  },
+  {
+    id: 'writers',
+    get label() { return t('catalog.tasks.writers.label'); },
+    get short() { return t('catalog.tasks.writers.short'); },
+  },
+  {
+    id: 'read-only',
+    get label() { return t('catalog.tasks.readOnly.label'); },
+    get short() { return t('catalog.tasks.readOnly.short'); },
+  },
 ];
 
 export const SOURCE_KINDS = {
-  subscription: { label: 'Подписка' },
-  api: { label: 'API-ключ' },
-  local: { label: 'Локальный сервер' },
+  subscription: { get label() { return t('catalog.sourceKind.subscription'); } },
+  api: { get label() { return t('catalog.sourceKind.api'); } },
+  local: { get label() { return t('catalog.sourceKind.local'); } },
 };
 
 export const VENDOR_GROUPS = [
   { id: 'openai', label: 'OpenAI' },
   { id: 'anthropic', label: 'Anthropic' },
   { id: 'google', label: 'Google' },
-  { id: 'local', label: 'Локальные' },
-  { id: 'other', label: 'Другие' },
+  { id: 'local', get label() { return t('catalog.vendorGroup.local'); } },
+  { id: 'other', get label() { return t('catalog.vendorGroup.other'); } },
 ];
 
 export const AGENT_META = {
@@ -116,7 +149,7 @@ export const KNOWN_MODELS = [
   { id: 'auto', label: 'Auto', vendor: 'other', agents: ['copilot'], efforts: [] },
   { id: 'qwen4', label: 'Qwen 4', vendor: 'local', efforts: [] },
   { id: FREEHAND_MODEL, label: 'Qwen 4 35B A3B', vendor: 'local', agents: ['freehand'], efforts: [] },
-  { id: 'local', label: 'Локальная', vendor: 'local', efforts: [] },
+  { id: 'local', get label() { return t('catalog.model.localShort'); }, vendor: 'local', efforts: [] },
 ];
 
 export function isMainSource(source) {
@@ -182,24 +215,24 @@ export function getMainLockState(source, sourceStatus) {
     return {
       locked: true,
       isMainName: true,
-      label: 'ресеты: нельзя',
-      hint: 'Источник Main никогда не сбрасывается автоматически',
+      label: t('catalog.lock.label'),
+      hint: t('catalog.lock.main'),
     };
   }
   if (sourceStatus?.mainAccount === true) {
     return {
       locked: true,
       isMainName: false,
-      label: 'ресеты: нельзя',
-      hint: 'тот же аккаунт, что Main — ресеты нельзя',
+      label: t('catalog.lock.label'),
+      hint: t('catalog.lock.sameAccount'),
     };
   }
   if (sourceStatus?.accountUnknown === true) {
     return {
       locked: true,
       isMainName: false,
-      label: 'ресеты: нельзя',
-      hint: 'Аккаунт не определён — ресеты нельзя',
+      label: t('catalog.lock.label'),
+      hint: t('catalog.lock.unknown'),
     };
   }
   return { locked: false, isMainName: false, label: '', hint: '' };
@@ -207,10 +240,10 @@ export function getMainLockState(source, sourceStatus) {
 
 export function agentLabel(agentId, catalog) {
   if (agentId === 'claude' || agentId === 'native') return 'Claude Code';
-  if (agentId === 'local') return 'Локальный';
+  if (agentId === 'local') return t('catalog.agent.local');
   const fromCat = catalog?.agents?.find((a) => a.id === agentId);
   if (fromCat?.name) return fromCat.name;
-  return AGENT_META[agentId]?.label || agentId || 'Агент';
+  return AGENT_META[agentId]?.label || agentId || t('catalog.agent.generic');
 }
 
 export function executorDisplayTitle(executor, source, catalog) {
@@ -243,20 +276,20 @@ export function inferModelVendor(modelId, catalog) {
 export function liveModelLabel(id, catalog, reading) {
   if (id !== 'local') return modelLabel(id, catalog);
   const family = reading?.family || reading?.model;
-  return family && family !== 'local' ? modelLabel(family, catalog) : 'Локальная модель';
+  return family && family !== 'local' ? modelLabel(family, catalog) : t('catalog.model.local');
 }
 
 export function modelLabel(modelId, catalog) {
   if (!modelId || typeof modelId !== 'string') return '—';
-  if (modelId === 'unknown') return 'Не указана';
-  if (modelId === 'local') return 'Локальная модель';
+  if (modelId === 'unknown') return t('catalog.model.unknown');
+  if (modelId === 'local') return t('catalog.model.local');
   const bare = modelId.includes('/') ? modelId.slice(modelId.lastIndexOf('/') + 1) : modelId;
 
   const fromCat = catalog?.models?.find((m) => m.id === modelId || m.id === bare);
   if (fromCat?.label || fromCat?.name) return fromCat.label || fromCat.name;
   const known = KNOWN_MODELS.find((m) => m.id === modelId || m.id === bare);
   if (known) return known.label;
-  if (bare === 'config') return 'Как в конфиге';
+  if (bare === 'config') return t('catalog.model.config');
   if (['opus', 'sonnet', 'haiku', 'fable'].includes(bare.toLowerCase())) {
     return bare[0].toUpperCase() + bare.slice(1).toLowerCase();
   }
@@ -289,12 +322,12 @@ export function vendorHumanName(vendor) {
     openai: 'OpenAI',
     anthropic: 'Claude',
     google: 'Gemini',
-    local: 'локальные модели',
+    local: t('catalog.vendor.local'),
     strata: 'Strata',
     ollama: 'Ollama',
     github: 'Copilot',
     openrouter: 'OpenRouter',
-    other: 'эту модель',
+    other: t('catalog.vendor.other'),
   };
   return map[vendor] || vendor;
 }
@@ -320,20 +353,20 @@ export function modelEfforts(modelId, agentId, catalog) {
 // FreeHand outside the Strata of this computer.
 export function routerSourceRule(agentId, source) {
   if (agentId === 'codex' && source?.kind !== undefined && source.kind !== 'subscription') {
-    return { ok: false, reason: 'Codex работает только с подпиской OpenAI' };
+    return { ok: false, reason: t('catalog.compat.codexSubscription') };
   }
   if (agentId === 'claude-code' && source
     && !(source.kind === 'local' || (source.vendor === 'anthropic' && source.kind === 'subscription'))) {
-    return { ok: false, reason: 'Claude Code работает только с подпиской Claude или локальным сервером' };
+    return { ok: false, reason: t('catalog.compat.claudeSource') };
   }
   if (agentId === 'freehand' && source && !isOwnStrata(source)) {
-    return { ok: false, reason: 'FreeHand работает только со Strata на http://127.0.0.1:8081' };
+    return { ok: false, reason: t('catalog.compat.freehandSource') };
   }
   return { ok: true };
 }
 
 export function checkSourceCompatibility(agentId, source, catalog) {
-  if (!source) return { ok: false, reason: 'Аккаунт не найден' };
+  if (!source) return { ok: false, reason: t('catalog.compat.accountMissing') };
   const rule = routerSourceRule(agentId, source);
   if (!rule.ok) return rule;
   const agentCat = catalog?.agents?.find((a) => a.id === agentId);
@@ -341,23 +374,23 @@ export function checkSourceCompatibility(agentId, source, catalog) {
   if (Array.isArray(agentCat?.vendors) && agentCat.vendors.length) {
     const ok = agentCat.vendors.includes(vendor) || (source.kind === 'local' && agentCat.vendors.includes('local'));
     if (!ok) {
-      return { ok: false, reason: `${agentLabel(agentId, catalog)} не работает с ${source.name}` };
+      return { ok: false, reason: t('catalog.compat.agentSource', { agent: agentLabel(agentId, catalog), source: source.name }) };
     }
     return { ok: true };
   }
   if (agentId === 'opencode') return { ok: true };
   if (agentId === 'codex') {
     if (vendor === 'openai') return { ok: true };
-    return { ok: false, reason: `Codex не работает с аккаунтом «${source.name}»` };
+    return { ok: false, reason: t('catalog.compat.agentAccount', { agent: 'Codex', source: source.name }) };
   }
   if (agentId === 'claude-code') return { ok: true };
   if (agentId === 'antigravity') {
     if (vendor === 'google') return { ok: true };
-    return { ok: false, reason: `Antigravity работает только с Google AI` };
+    return { ok: false, reason: t('catalog.compat.antigravitySource') };
   }
   if (agentId === 'copilot') {
     if (['github', 'strata', 'ollama'].includes(vendor) || source.kind === 'local') return { ok: true };
-    return { ok: false, reason: `Copilot не работает с аккаунтом «${source.name}»` };
+    return { ok: false, reason: t('catalog.compat.agentAccount', { agent: 'Copilot', source: source.name }) };
   }
   return { ok: true };
 }
@@ -368,7 +401,7 @@ export function checkModelCompatibility(agentId, modelId, source, catalog) {
   const mCat = catalog?.models?.find((m) => m.id === modelId);
 
   if (Array.isArray(mCat?.agents) && mCat.agents.length && !mCat.agents.includes(agentId)) {
-    return { ok: false, reason: `${aLabel} не запускает ${vendorHumanName(mVendor)}` };
+    return { ok: false, reason: t('catalog.compat.agentModel', { agent: aLabel, model: vendorHumanName(mVendor) }) };
   }
 
   // A local source runs only the models it offers; Claude Code reaches them as `local`.
@@ -376,7 +409,7 @@ export function checkModelCompatibility(agentId, modelId, source, catalog) {
   if (source?.kind === 'local' && byAgent && !(agentId === 'claude-code' && modelId === 'local')) {
     const offered = byAgent[source.id] || byAgent[source.vendor] || [];
     if (!offered.some((m) => m?.id === modelId)) {
-      return { ok: false, reason: `${aLabel} на ${source.name} не запускает ${modelLabel(modelId, catalog)}` };
+      return { ok: false, reason: t('catalog.compat.agentSourceModel', { agent: aLabel, source: source.name, model: modelLabel(modelId, catalog) }) };
     }
   }
 
@@ -385,40 +418,40 @@ export function checkModelCompatibility(agentId, modelId, source, catalog) {
     // Keep manual, uncatalogued IDs available in the quick picker.
     if (byAgent && source && mCat && modelId !== 'config'
       && !offeredModels(agentId, source, catalog).some((m) => m.id === modelId && !m.hidden)) {
-      return { ok: false, reason: 'Эта модель недоступна для выбранного аккаунта Codex' };
+      return { ok: false, reason: t('catalog.compat.codexModel') };
     }
     if (mVendor !== 'openai' && modelId !== 'config') {
-      return { ok: false, reason: `Codex не запускает ${vendorHumanName(mVendor)}` };
+      return { ok: false, reason: t('catalog.compat.agentModel', { agent: 'Codex', model: vendorHumanName(mVendor) }) };
     }
     return { ok: true };
   }
   if (agentId === 'claude-code') {
     if (source?.kind === 'local') {
       if (modelId === 'local') return { ok: true };
-      return { ok: false, reason: 'На локальном сервере Claude Code запускает только локальную модель' };
+      return { ok: false, reason: t('catalog.compat.claudeLocalOnly') };
     }
     if (mVendor === 'anthropic') return { ok: true };
-    if (modelId === 'local') return { ok: false, reason: 'Локальная модель запускается только на локальном сервере' };
-    return { ok: false, reason: `Claude Code не запускает ${vendorHumanName(mVendor)}` };
+    if (modelId === 'local') return { ok: false, reason: t('catalog.compat.localModelServer') };
+    return { ok: false, reason: t('catalog.compat.agentModel', { agent: 'Claude Code', model: vendorHumanName(mVendor) }) };
   }
   if (agentId === 'antigravity') {
     if (mVendor === 'google' || mVendor === 'anthropic') return { ok: true };
-    return { ok: false, reason: `Antigravity не запускает ${vendorHumanName(mVendor)}` };
+    return { ok: false, reason: t('catalog.compat.agentModel', { agent: 'Antigravity', model: vendorHumanName(mVendor) }) };
   }
   if (agentId === 'copilot') {
     if (source?.kind === 'local') {
       if (mVendor === 'local') return { ok: true };
-      return { ok: false, reason: `Copilot на ${source.name} запускает локальные модели` };
+      return { ok: false, reason: t('catalog.compat.copilotLocal', { source: source.name }) };
     }
     if (modelId === 'auto' || mVendor === 'openai' || mVendor === 'anthropic' || mVendor === 'google' || mVendor === 'other') {
       return { ok: true };
     }
-    return { ok: false, reason: `Copilot не запускает ${modelLabel(modelId, catalog)}` };
+    return { ok: false, reason: t('catalog.compat.agentModel', { agent: 'Copilot', model: modelLabel(modelId, catalog) }) };
   }
   if (agentId === 'freehand') {
     // The catalog's list was checked above; without it only the known model is certain.
     if (byAgent ? mVendor === 'local' && modelId !== 'local' : modelId === FREEHAND_MODEL) return { ok: true };
-    return { ok: false, reason: `FreeHand не запускает ${modelLabel(modelId, catalog)}` };
+    return { ok: false, reason: t('catalog.compat.agentModel', { agent: 'FreeHand', model: modelLabel(modelId, catalog) }) };
   }
   return { ok: true };
 }

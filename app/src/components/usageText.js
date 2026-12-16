@@ -1,19 +1,26 @@
 // Words for tokens, denials and phases shared by the chats list and the run details.
-import { pluralRu } from '../domain/format.js';
+import { t, locale } from '../i18n/index.js';
 
-const TOKENS = new Intl.NumberFormat('ru-RU', { notation: 'compact', maximumFractionDigits: 1 });
+// One formatter per language: the language can change while the app is open.
+const tokenFormats = new Map();
+function tokenFormat() {
+  const language = locale();
+  if (!tokenFormats.has(language)) {
+    tokenFormats.set(language, new Intl.NumberFormat(language, { notation: 'compact', maximumFractionDigits: 1 }));
+  }
+  return tokenFormats.get(language);
+}
 
 const PHASES = {
-  develop: 'разработка',
-  integrate: 'интеграция',
-  review: 'ревью',
-  test: 'тесты',
-  fix: 'исправление',
-  verify: 'проверка',
+  get develop() { return t('history.phaseDevelop'); },
+  get integrate() { return t('history.phaseIntegrate'); },
+  get review() { return t('history.phaseReview'); },
+  get test() { return t('history.phaseTest'); },
+  get fix() { return t('history.phaseFix'); },
+  get verify() { return t('history.phaseVerify'); },
 };
 
-export const counted = (n, one, few, many) => `${n} ${pluralRu(n, one, few, many)}`;
-export const formatTokens = (value) => (value == null ? '—' : TOKENS.format(value));
+export const formatTokens = (value) => (value == null ? '—' : tokenFormat().format(value));
 export const phaseLabel = (phase) => (phase ? PHASES[phase] || String(phase) : null);
 
 // Subagents of one MCP session whose chat is not recorded: there is no chat to point at.
@@ -34,11 +41,11 @@ export function denialsOf(permissions) {
   // Denials the report counts without any outcome are unknown too.
   const unknown = Math.max(permissions.unknown ?? 0, (denied ?? 0) - (recovered ?? 0) - (unresolved ?? 0));
   const outcomes = [
-    unresolved > 0 && `не решено ${unresolved}`,
-    unknown > 0 && `исход неизвестен ${unknown}`,
-    recovered > 0 && `решено ${recovered}`,
+    unresolved > 0 && t('history.denialsUnresolved', { count: unresolved }),
+    unknown > 0 && t('history.denialsUnknown', { count: unknown }),
+    recovered > 0 && t('history.denialsRecovered', { count: recovered }),
   ].filter(Boolean);
-  if (!(denied > 0) && !outcomes.length) return denied === 0 ? { none: true, text: 'без отказов в доступе' } : null;
-  const head = denied > 0 ? `${counted(denied, 'отказ', 'отказа', 'отказов')} в доступе` : 'отказы в доступе';
+  if (!(denied > 0) && !outcomes.length) return denied === 0 ? { none: true, text: t('history.noDenials') } : null;
+  const head = denied > 0 ? t('history.denialsCount', { count: denied }) : t('history.denials');
   return { none: false, text: `${head}: ${outcomes.join(', ')}`, tone: unresolved > 0 || unknown > 0 ? 'warn' : undefined };
 }

@@ -1,9 +1,13 @@
 // The global AgentProfiles switch: top-level `disabled: true` in the scheme.
 import { test, expect } from '@playwright/test';
-import { APP_OFF_ROUTE, appEnabled, setAppEnabled } from '../src/domain/appSwitch.js';
+import { appEnabled, setAppEnabled } from '../src/domain/appSwitch.js';
 import { executorStatus } from '../src/domain/executorStatus.js';
 import { routeSummary } from '../src/domain/routeView.js';
 import { fixture, installFakeApi, open, openCard, lastSaved, levelsOf, shownOrder } from './support.js';
+import { setLanguage } from '../src/i18n/index.js';
+
+test.beforeAll(() => setLanguage('ru'));
+test.afterAll(() => setLanguage('en'));
 
 const offFixture = { ...fixture, scheme: { ...fixture.scheme, disabled: true } };
 const appSwitch = (page) => page.getByRole('switch', { name: 'AgentProfiles' });
@@ -16,7 +20,7 @@ test('the switch is the top-level disabled key, and an enabled scheme carries no
   expect(setAppEnabled({ version: 1, disabled: true }, true)).toEqual({ version: 1 });
 
   const summary = routeSummary([], new Map(), { appOff: true, enabled: false, statusStale: { at: 0 } });
-  expect(summary).toMatchObject({ tone: 'warn', text: APP_OFF_ROUTE, lines: [], next: [], skipped: [], warnings: [] });
+  expect(summary).toMatchObject({ tone: 'warn', text: 'Очередь приостановлена', lines: [], next: [], skipped: [], warnings: [] });
   expect(executorStatus({ agent: 'codex', model: 'gpt-6.2-sol' }, {}, { ok: true }, 0, { appOff: true }))
     .toMatchObject({ kind: 'disabled', title: 'AgentProfiles выключен' });
 });
@@ -43,7 +47,7 @@ test('switching off writes at once, keeps the queue and warns about open session
   await expect(banner).toContainText('встроенные средства');
   await expect(banner).toContainText('Очередь и настройки сохранены');
   await expect(banner).toContainText('перезапуск');
-  await expect(page.getByTestId('queue-status')).toHaveText(APP_OFF_ROUTE);
+  await expect(page.getByTestId('queue-status')).toHaveText('Очередь приостановлена');
 
   // Only `disabled` changes. The fixture shares a level between two cards, so a queue
   // rebuilt by applyQueueOrder or updateSelection would not match it.
@@ -66,7 +70,7 @@ test('a file switched off opens off; a read-only file keeps the switch from writ
   await expect(toggle).toBeDisabled();
   await expect(toggle).toHaveAttribute('title', /нельзя перезаписать/);
   await expect(page.getByTestId('app-off-banner')).toBeVisible();
-  await expect(page.getByTestId('queue-status')).toHaveText(APP_OFF_ROUTE);
+  await expect(page.getByTestId('queue-status')).toHaveText('Очередь приостановлена');
   await expect((await openCard(page, 'codex-second')).locator('.insp-pill')).toHaveText('AgentProfiles выключен');
   expect(await page.evaluate(() => window.__savedCalls.length)).toBe(0);
 });

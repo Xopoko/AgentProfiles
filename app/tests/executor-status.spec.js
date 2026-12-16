@@ -2,6 +2,10 @@ import { expect, test } from '@playwright/test';
 import { executorStatus } from '../src/domain/executorStatus.js';
 import { accountStatus } from '../src/domain/format.js';
 import { quotaView } from '../src/domain/limits.js';
+import { setLanguage } from '../src/i18n/index.js';
+
+test.beforeAll(() => setLanguage('ru'));
+test.afterAll(() => setLanguage('en'));
 
 const now = Date.parse('2026-12-12T12:00:00Z');
 const future = '2026-12-13T14:00:00Z';

@@ -48,6 +48,15 @@ function assemble(stage, bundle) {
   for (const dir of ['dist', 'electron']) {
     fs.cpSync(path.join(root, dir), path.join(app, dir), { recursive: true });
   }
+  // Vite bundles the window's translations. The main process needs only menus and core diagnostics.
+  const localeDir = 'src/i18n/locales';
+  fs.mkdirSync(path.join(app, localeDir), { recursive: true });
+  for (const code of Object.keys(require('../electron/languages.json'))) {
+    const file = path.join(localeDir, code + '.json');
+    const messages = JSON.parse(fs.readFileSync(path.join(root, file), 'utf8'));
+    const native = Object.entries(messages).filter(([key]) => /^(native|core)\./.test(key));
+    fs.writeFileSync(path.join(app, file), JSON.stringify(Object.fromEntries(native)));
+  }
   for (const file of ['core', 'runners', 'mcp.mjs']) {
     fs.cpSync(path.join(root, '../launcher', file), path.join(resources, 'launcher', file), { recursive: true });
   }

@@ -7,9 +7,13 @@ const { pathToFileURL } = require('node:url');
 const freshBuild = require('./fresh-build.cjs');
 const { historyQuery, zoomStep, savedZoom } = require('./helpers.cjs');
 
-const appName = process.platform === 'darwin' ? 'AgentProfiles' : 'Оркестрация';
+const languages = require('./languages.json');
+const english = require('../src/i18n/locales/en.json');
+
+const appName = 'AgentProfiles';
 app.setName(appName);
-if (process.platform === 'darwin') app.setPath('userData', path.join(app.getPath('appData'), 'Оркестрация'));
+// Keep the original profile location, including zoom and the existing browser session.
+app.setPath('userData', path.join(app.getPath('appData'), 'Оркестрация'));
 if (process.env.ORCHESTRATION_TEST_DATA) app.setPath('userData', process.env.ORCHESTRATION_TEST_DATA);
 const single = process.env.ORCHESTRATION_MULTI_INSTANCE === '1' || app.requestSingleInstanceLock();
 if (!single) app.quit();
@@ -32,6 +36,7 @@ const CHROME = {
 
 let win = null;
 let core = null;
+let coreMessages = null;
 let coreLoadError = null;
 let activeWrites = 0;
 let quitAfterWrites = false;
@@ -79,12 +84,41 @@ function notifySchemeChange() {
   win.webContents.send('orch:scheme:changed');
 }
 
-function readWindowZoom() {
+function readWindowState() {
   try {
-    return savedZoom(JSON.parse(fs.readFileSync(windowStateFile(), 'utf8')).zoom);
+    const state = JSON.parse(fs.readFileSync(windowStateFile(), 'utf8'));
+    return { zoom: savedZoom(state?.zoom), language: state?.language };
   } catch {
-    return 1;
+    return {};
   }
+}
+
+const windowState = readWindowState();
+const zoom = () => savedZoom(windowState.zoom);
+let language = 'en';
+let messages = english;
+
+function useLanguage(code) {
+  if (typeof code !== 'string' || !Object.hasOwn(languages, code)) return false;
+  const catalog = require(`../src/i18n/locales/${code}.json`);
+  language = code;
+  messages = code === 'en' ? english : { ...english, ...catalog };
+  coreMessages?.setAppMessages(messages);
+  return true;
+}
+
+try {
+  useLanguage(windowState.language);
+} catch {
+  // Keep the built-in English UI if the saved catalog is missing.
+}
+
+function t(key, values = {}) {
+  return messages[key].replace(/\{(\w+)\}/g, (_, name) => String(values[name]));
+}
+
+function saveWindowState() {
+  fs.writeFileSync(windowStateFile(), JSON.stringify({ zoom: zoom(), language }) + '\n');
 }
 
 // Ctrl+=, Ctrl+−, Ctrl+0 and Ctrl+wheel scale the window; the size is kept between launches.
@@ -92,7 +126,8 @@ function setZoom(factor) {
   if (!win || win.isDestroyed() || !factor) return;
   win.webContents.setZoomFactor(factor);
   try {
-    fs.writeFileSync(windowStateFile(), JSON.stringify({ zoom: factor }) + '\n');
+    windowState.zoom = factor;
+    saveWindowState();
   } catch {
     // The size still applies until the window closes.
   }
@@ -111,15 +146,15 @@ function applicationMenu() {
   return Menu.buildFromTemplate([
     ...(mac ? [{ role: 'appMenu' }, { role: 'editMenu' }] : []),
     {
-      label: 'Вид',
+      label: t('native.view'),
       submenu: [
-        item('Обычный размер', 'CommandOrControl+0', () => setZoom(1)),
-        item('Обычный размер', 'CommandOrControl+num0', () => setZoom(1), false),
-        item('Крупнее', 'CommandOrControl+=', () => stepZoom(1)),
-        item('Крупнее', 'CommandOrControl+Plus', () => stepZoom(1), false),
-        item('Крупнее', 'CommandOrControl+numadd', () => stepZoom(1), false),
-        item('Мельче', 'CommandOrControl+-', () => stepZoom(-1)),
-        item('Мельче', 'CommandOrControl+numsub', () => stepZoom(-1), false),
+        item(t('native.resetZoom'), 'CommandOrControl+0', () => setZoom(1)),
+        item(t('native.resetZoom'), 'CommandOrControl+num0', () => setZoom(1), false),
+        item(t('native.zoomIn'), 'CommandOrControl+=', () => stepZoom(1)),
+        item(t('native.zoomIn'), 'CommandOrControl+Plus', () => stepZoom(1), false),
+        item(t('native.zoomIn'), 'CommandOrControl+numadd', () => stepZoom(1), false),
+        item(t('native.zoomOut'), 'CommandOrControl+-', () => stepZoom(-1)),
+        item(t('native.zoomOut'), 'CommandOrControl+numsub', () => stepZoom(-1), false),
       ],
     },
     ...(mac ? [{ role: 'windowMenu' }] : []),
@@ -129,15 +164,17 @@ function applicationMenu() {
 async function ensureCore() {
   if (core) return core;
   if (!fs.existsSync(corePath)) {
-    coreLoadError = `Ядро не найдено: ${corePath}`;
+    coreLoadError = t('native.missingCore', { path: corePath });
     throw new Error(coreLoadError);
   }
   try {
+    coreMessages = await import(pathToFileURL(path.join(path.dirname(corePath), 'messages.mjs')).href);
+    coreMessages.setAppMessages(messages);
     core = await import(pathToFileURL(corePath).href);
     coreLoadError = null;
     return core;
   } catch (err) {
-    coreLoadError = err?.message || 'Не удалось загрузить ядро оркестрации.';
+    coreLoadError = err?.message || t('native.coreFailed');
     throw new Error(coreLoadError);
   }
 }
@@ -162,7 +199,7 @@ function handle(channel, run, { isWrite = false } = {}) {
   ipcMain.handle('orch:' + channel, async (event, ...args) => {
     const frame = event.senderFrame;
     if (!win || event.sender !== win.webContents || frame !== win.webContents.mainFrame || !isAllowedUrl(frame.url)) {
-      throw new Error('Запрос из неизвестного источника.');
+      throw new Error(t('native.invalidOrigin'));
     }
     if (isWrite) activeWrites++;
     try {
@@ -186,9 +223,9 @@ async function confirmCloseAfterUpdate() {
     ({ response } = await dialog.showMessageBox(win, {
       type: 'question',
       title: appName,
-      message: `${names} ${updatingAgents.size > 1 ? 'обновляются' : 'обновляется'}.`,
-      detail: 'Закрыть окно, когда обновление закончится?',
-      buttons: ['Закрыть после обновления', 'Не закрывать'],
+      message: t('native.updating', { names }),
+      detail: t('native.closePrompt'),
+      buttons: [t('native.closeAfter'), t('native.keepOpen')],
       defaultId: 0,
       cancelId: 1,
       noLink: true,
@@ -261,7 +298,7 @@ async function fetchStatus({ bypassAppCache = false, clearCoreCache = false } = 
     mod.clearStatusCache();
   }
   statusInFlightForced = clearCoreCache;
-  statusInFlight = withTimeout(Promise.resolve().then(() => mod.status()), STATUS_TIMEOUT_MS, 'Ядро не ответило за 45 секунд.')
+  statusInFlight = withTimeout(Promise.resolve().then(() => mod.status()), STATUS_TIMEOUT_MS, t('native.timeout'))
     .then((result) => {
       lastStatus = result;
       lastStatusAt = Date.now();
@@ -306,14 +343,30 @@ function stopStatusPolling() {
 }
 
 function registerIpc() {
+  handle('language:get', () => language);
+  handle('language:set', (code) => {
+    const previous = language;
+    if (!useLanguage(code)) throw new Error('Invalid language');
+    try {
+      saveWindowState();
+    } catch (error) {
+      useLanguage(previous);
+      throw error;
+    }
+    Menu.setApplicationMenu(applicationMenu());
+    lastStatus = null;
+    core?.clearStatusCache?.();
+    core?.clearUpdatesCache?.();
+  });
+
   handle('accounts:models', async (id, version) => {
     const mod = await ensureCore();
     const { scheme, etag } = await mod.loadScheme();
-    if (version !== etag) return { programs: [], error: 'Настройки изменились. Выберите аккаунт заново.' };
+    if (version !== etag) return { programs: [], error: t('native.changed') };
     return mod.accountModels(scheme?.sources?.find((source) => source.id === id));
   });
   handle('accounts:login', async (vendor, sourceId) => {
-    if (activeLogin) return { error: 'Вход уже выполняется. Дождитесь завершения или отмените его.' };
+    if (activeLogin) return { error: t('native.loginBusy') };
     activeLogin = new AbortController();
     try {
       const mod = await ensureCore();
@@ -328,7 +381,7 @@ function registerIpc() {
   handle('accounts:cancel', () => activeLogin?.abort());
   handle('accounts:folder', async () => {
     const { canceled, filePaths } = await dialog.showOpenDialog(win, {
-      title: 'Папка профиля Codex', properties: ['openDirectory', 'showHiddenFiles'],
+      title: t('native.codexFolder'), properties: ['openDirectory', 'showHiddenFiles'],
     });
     return canceled ? null : filePaths[0];
   });
@@ -346,7 +399,7 @@ function registerIpc() {
     async (scheme, etag, opts) => {
       const mod = await ensureCore();
       if (!scheme || typeof scheme !== 'object') {
-        return { status: 400, problems: ['Схема должна быть объектом.'] };
+        return { status: 400, problems: [t('native.invalidScheme')] };
       }
       savesInFlight++;
       try {
@@ -395,7 +448,7 @@ function registerIpc() {
   handle('agent:update', async (agentId) => {
     const mod = await ensureCore();
     if (typeof agentId !== 'string' || typeof mod.updateAgent !== 'function') {
-      return { ok: false, error: 'Неизвестный агент.' };
+      return { ok: false, error: t('native.unknownAgent') };
     }
     updatingAgents.add(agentId);
     try {
@@ -445,7 +498,7 @@ function createWindow() {
       sandbox: true,
       webSecurity: true,
       spellcheck: false,
-      zoomFactor: readWindowZoom(),
+      zoomFactor: zoom(),
     },
   });
 
@@ -517,7 +570,7 @@ async function loadUi() {
       await dialog.showMessageBox({
         type: hasOld ? 'warning' : 'error',
         title: appName,
-        message: hasOld ? 'Не удалось собрать свежую версию, открываю прошлую.' : 'Не удалось собрать окно.',
+        message: hasOld ? t('native.oldBuild') : t('native.buildError'),
         detail: String(err?.message || err).slice(-1500),
       });
       if (!hasOld) {

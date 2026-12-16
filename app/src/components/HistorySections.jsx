@@ -1,6 +1,7 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { agentLabel, executorDisplayTitle, modelLabel } from '../domain/catalog.js';
-import { formatClock, formatShortDate, pluralRu } from '../domain/format.js';
+import { formatClock, formatShortDate } from '../domain/format.js';
+import { t, locale } from '../i18n/index.js';
 
 // Card colours stay clear of green and amber: in this window they mean outcomes.
 const PALETTE = ['var(--chart-1)', 'var(--chart-4)', 'var(--chart-5)', 'var(--chart-6)'];
@@ -9,8 +10,6 @@ const NONE = '__none__';
 const PRIMARY = PALETTE.length;
 const CHART_H = 128;
 const PAD = { left: 36, right: 8, top: 8, bottom: 24 };
-
-const count = (n, one, few, many) => `${n} ${pluralRu(n, one, few, many)}`;
 
 function niceStep(max) {
   if (max <= 4) return 1;
@@ -58,7 +57,7 @@ export function buildChart(byDay = []) {
   const step = niceStep(maxTotal);
   const yMax = Math.ceil(maxTotal / step) * step;
   const ticks = [];
-  for (let t = 0; t <= yMax; t += step) ticks.push(t);
+  for (let tick = 0; tick <= yMax; tick += step) ticks.push(tick);
   return { bars, keys, yMax, ticks };
 }
 
@@ -86,14 +85,14 @@ function DailyChart({ history, days, labelOf }) {
   const chart = useMemo(() => buildChart(history?.byDay), [history]);
   const colorOf = (key) => (key === NONE ? 'var(--edge-strong)' : key === OTHER ? 'var(--text-3)'
     : PALETTE[Math.max(0, chart.keys.indexOf(key)) % PALETTE.length]);
-  const nameOf = (key) => (key === NONE ? 'Без субагента' : key === OTHER ? 'Другие' : labelOf(key));
+  const nameOf = (key) => (key === NONE ? t('history.noSubagent') : key === OTHER ? t('history.others') : labelOf(key));
   const valueOf = (bar, key) => bar.segments.find((seg) => seg.key === key)?.value || 0;
 
   const plotW = Math.max(0, width - PAD.left - PAD.right);
   const plotH = CHART_H - PAD.top - PAD.bottom;
   const slotW = plotW / Math.max(1, chart.bars.length);
   const barW = Math.max(4, Math.min(34, slotW * 0.6));
-  const labelEvery = Math.max(1, Math.ceil(46 / Math.max(1, slotW)));
+  const labelEvery = Math.max(1, Math.ceil(68 / Math.max(1, slotW)));
   const yOf = (value) => PAD.top + plotH - (value / chart.yMax) * plotH;
   const last = chart.bars.length - 1;
   const focusIndex = chart.bars.findIndex((bar) => bar.date === focusDay);
@@ -102,8 +101,8 @@ function DailyChart({ history, days, labelOf }) {
   const shown = chart.bars.find((bar) => bar.date === activeDay) || chart.bars[last];
 
   const describe = (bar) => [
-    `${formatShortDate(bar.date)}: ${count(bar.total, 'запуск', 'запуска', 'запусков')}`,
-    bar.failed > 0 ? `с ошибкой ${bar.failed}` : null,
+    `${formatShortDate(bar.date)}: ${t('history.runs', { count: bar.total })}`,
+    bar.failed > 0 ? t('history.failedInline', { count: bar.failed }) : null,
     ...bar.segments.map((seg) => `${nameOf(seg.key)} ${seg.value}`),
   ].filter(Boolean).join(', ');
 
@@ -119,7 +118,7 @@ function DailyChart({ history, days, labelOf }) {
       <div className="hv-chart-body" ref={bodyRef} hidden={!chart.bars.length}>
         {width > 0 && chart.bars.length > 0 && (
           <svg width={width} height={CHART_H} role="group" onKeyDown={onKeyDown}
-            aria-label={`Запуски по дням за ${count(days, 'день', 'дня', 'дней')}`}>
+            aria-label={t('history.chartLabel', { count: days })}>
             <g aria-hidden="true">
               {chart.ticks.map((tick) => (
                 <g key={tick}>
@@ -155,8 +154,8 @@ function DailyChart({ history, days, labelOf }) {
       {shown && (
         <p className="hv-readout">
           <strong>{formatShortDate(shown.date)}</strong>
-          <span>Всего: {shown.total}</span>
-          {shown.failed > 0 && <span>С ошибкой: {shown.failed}</span>}
+          <span>{t('history.dayTotal', { value: shown.total })}</span>
+          {shown.failed > 0 && <span>{t('history.dayFailed', { value: shown.failed })}</span>}
           {chart.keys.map((key) => (
             <span key={key}>
               <span className="hv-swatch" style={{ backgroundColor: colorOf(key) }} />
@@ -179,17 +178,18 @@ function HistorySummary({ days, history }) {
   return (
     <p className="hv-summary">
       <span>
-        <strong data-testid="history-total">{total}</strong> {pluralRu(total, 'запуск', 'запуска', 'запусков')} за {count(days, 'день', 'дня', 'дней')}
+        <strong data-testid="history-total">{total}</strong> {t('history.runsNoun', { count: total })} {t('history.inDays', { count: days })}
       </span>
-      {total > 0 && <span><strong>{Math.round((completed / total) * 100)}%</strong> завершено</span>}
-      {median !== '—' && <span>медиана <strong>{median}</strong></span>}
-      {(total > 0 || fallbacks > 0) && <span><strong>{fallbacks}</strong> {pluralRu(fallbacks, 'переезд', 'переезда', 'переездов')} к другому субагенту</span>}
-      {resets > 0 && <span><strong>{resets}</strong> {pluralRu(resets, 'сброс', 'сброса', 'сбросов')} лимита</span>}
+      {total > 0 && <span><strong>{Math.round((completed / total) * 100)}%</strong> {t('history.completed')}</span>}
+      {median !== '—' && <span>{t('history.median')} <strong>{median}</strong></span>}
+      {(total > 0 || fallbacks > 0) && <span><strong>{fallbacks}</strong> {t('history.fallbacksNoun', { count: fallbacks })}</span>}
+      {resets > 0 && <span><strong>{resets}</strong> {t('history.resetsNoun', { count: resets })}</span>}
     </p>
   );
 }
 
 export function HistoryOverview({ scheme, catalog, days, history }) {
+  const language = locale();
   const labelOf = useMemo(() => {
     const sources = new Map((scheme?.sources || []).map((source) => [source.id, source]));
     const executors = new Map();
@@ -199,10 +199,10 @@ export function HistoryOverview({ scheme, catalog, days, history }) {
       }
     }
     return (key) => executors.get(key) || agentLabel(key, catalog) || key;
-  }, [scheme, catalog]);
+  }, [scheme, catalog, language]);
 
   return (
-    <section className="hv-card hv-overview" data-testid="stats-view" aria-label="Запуски по дням">
+    <section className="hv-card hv-overview" data-testid="stats-view" aria-label={t('history.runsByDay')}>
       <HistorySummary days={days} history={history} />
       <DailyChart history={history} days={days} labelOf={labelOf} />
     </section>
@@ -219,30 +219,30 @@ export function HistoryBreakdown({ catalog, history }) {
   return (
     <div className="hv-breakdown">
       {byModel.length > 0 && (
-        <section className="hv-section" aria-label="По моделям">
+        <section className="hv-section" aria-label={t('history.byModel')}>
           <header className="hv-section-head">
-            <h2>По моделям</h2>
+            <h2>{t('history.byModel')}</h2>
             <span className="hv-count">{byModel.length}</span>
           </header>
           <div className="hv-card">
             <table className="hv-table">
               <thead>
                 <tr>
-                  <th scope="col">Модель</th>
-                  <th scope="col" className="num">Запусков</th>
-                  <th scope="col" className="num">Успешно</th>
-                  <th scope="col" className="num">Медиана</th>
+                  <th scope="col">{t('history.colModel')}</th>
+                  <th scope="col" className="num">{t('history.colRuns')}</th>
+                  <th scope="col" className="num">{t('history.colSuccess')}</th>
+                  <th scope="col" className="num">{t('history.colMedian')}</th>
                 </tr>
               </thead>
               <tbody>
                 {byModel.map((row) => {
                   const unknown = !row.model || row.model === 'unknown';
-                  const name = unknown ? 'по умолчанию' : modelLabel(row.model, catalog);
+                  const name = unknown ? t('history.defaultModel') : modelLabel(row.model, catalog);
                   return (
                     <tr key={row.model}>
                       <td>
                         <strong title={name}>{name}</strong>
-                        <small className={unknown ? 'hv-hint' : undefined} title={unknown ? undefined : row.model}>{unknown ? 'модель не записана в отчёте' : row.model}</small>
+                        <small className={unknown ? 'hv-hint' : undefined} title={unknown ? undefined : row.model}>{unknown ? t('history.modelNotRecorded') : row.model}</small>
                       </td>
                       <td className="num">{row.count}</td>
                       <td className="num">{row.count > 0 ? Math.round((row.completed / row.count) * 100) : 0}%</td>
@@ -256,9 +256,9 @@ export function HistoryBreakdown({ catalog, history }) {
         </section>
       )}
       {byProject.length > 0 && (
-        <section className="hv-section" aria-label="Топ проектов">
+        <section className="hv-section" aria-label={t('history.topProjects')}>
           <header className="hv-section-head">
-            <h2>Топ проектов</h2>
+            <h2>{t('history.topProjects')}</h2>
             <span className="hv-count">{projects.length}</span>
           </header>
           <div className="hv-card">

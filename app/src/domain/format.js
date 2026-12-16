@@ -1,15 +1,10 @@
 import { claudeModelMark } from './catalog.js';
+import { locale, t } from '../i18n/index.js';
 
-const MONTHS_RU = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
-
-const WINDOW_LABELS = {
-  '5h': '5ч',
-  week: 'неделя',
-  month: 'месяц',
-};
+const WINDOW_LABELS = { '5h': 'time.shortWindow', week: 'queue.windowWeek', month: 'queue.windowMonth' };
 
 export function windowLabel(name, group) {
-  const base = WINDOW_LABELS[name] || name || '';
+  const base = Object.hasOwn(WINDOW_LABELS, name) ? t(WINDOW_LABELS[name]) : name || '';
   if (!group) return base;
   const shortGroup = /claude/i.test(group) ? 'Claude/GPT' : group;
   return `${base} · ${shortGroup}`;
@@ -21,18 +16,8 @@ export function shortVersion(raw) {
   return m ? m[1] : String(raw).trim();
 }
 
-export function pluralRu(n, one, few, many) {
-  const abs = Math.abs(Math.round(n)) % 100;
-  const mod10 = abs % 10;
-  if (abs > 10 && abs < 20) return many;
-  if (mod10 === 1) return one;
-  if (mod10 >= 2 && mod10 <= 4) return few;
-  return many;
-}
-
 export function runningBadgeText(count) {
-  if (!count || count <= 0) return '';
-  return `${count} ${pluralRu(count, 'работает', 'работают', 'работают')}`;
+  return count > 0 ? t('time.running', { count }) : '';
 }
 
 // A bare YYYY-MM-DD is a day of the machine's calendar (the core counts days that way),
@@ -42,41 +27,53 @@ function toDate(value) {
   return day ? new Date(Number(day[1]), Number(day[2]) - 1, Number(day[3])) : new Date(value);
 }
 
+const dateFormats = new Map();
+function formats() {
+  const code = locale();
+  if (!dateFormats.has(code)) {
+    dateFormats.set(code, {
+      date: new Intl.DateTimeFormat(code, { day: 'numeric', month: 'short' }),
+      time: new Intl.DateTimeFormat(code, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }),
+    });
+  }
+  return dateFormats.get(code);
+}
+
 export function formatShortDate(isoOrMs) {
   if (!isoOrMs) return '';
   const d = toDate(isoOrMs);
   if (Number.isNaN(d.getTime())) return '';
-  return `${d.getDate()} ${MONTHS_RU[d.getMonth()]}`;
+  const text = formats().date.format(d);
+  return locale() === 'ru' ? text.replace(/\.$/, '') : text;
 }
 
 export function formatShortDateTime(isoOrMs) {
-  if (!isoOrMs) return '';
-  const d = toDate(isoOrMs);
-  if (Number.isNaN(d.getTime())) return '';
-  const hh = String(d.getHours()).padStart(2, '0');
-  const mm = String(d.getMinutes()).padStart(2, '0');
-  return `${d.getDate()} ${MONTHS_RU[d.getMonth()]}, ${hh}:${mm}`;
+  const date = formatShortDate(isoOrMs);
+  return date ? `${date}, ${formatTimeHM(toDate(isoOrMs))}` : '';
 }
 
 export function formatTimeHM(isoOrMs) {
   if (!isoOrMs) return '';
   const d = new Date(isoOrMs);
-  if (Number.isNaN(d.getTime())) return '';
-  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return Number.isNaN(d.getTime()) ? '' : formats().time.format(d);
 }
+
+const minutes = (n) => t('time.minutes', { n });
+const hoursAndMinutes = (h, m) => [t('time.hours', { n: h }), m !== null && minutes(m)].filter(Boolean).join(' ');
+const inTime = (duration) => t('time.in', { duration });
 
 export function formatResetLabel(isoOrMs, nowMs = Date.now()) {
   if (!isoOrMs) return '';
   const d = new Date(isoOrMs);
   if (Number.isNaN(d.getTime())) return '';
   const diffMs = d.getTime() - nowMs;
-  if (diffMs <= 0) return 'скоро';
+  if (diffMs <= 0) return t('time.soon');
   const mins = Math.round(diffMs / 60000);
-  if (mins < 60) return `через ${mins} м`;
+  if (mins < 60) return inTime(minutes(mins));
   const hours = Math.floor(mins / 60);
   const remMins = mins % 60;
-  if (hours < 24) return remMins > 0 ? `через ${hours} ч ${remMins} м` : `через ${hours} ч`;
-  return `до ${formatShortDate(d)}`;
+  if (hours < 24) return inTime(hoursAndMinutes(hours, remMins || null));
+  return t('time.until', { date: formatShortDate(d) });
 }
 
 export function formatCountdown(isoOrMs, nowMs = Date.now()) {
@@ -84,26 +81,26 @@ export function formatCountdown(isoOrMs, nowMs = Date.now()) {
   const d = new Date(isoOrMs);
   if (Number.isNaN(d.getTime())) return '';
   const diffMs = d.getTime() - nowMs;
-  if (diffMs <= 0) return 'сброс сейчас';
+  if (diffMs <= 0) return t('time.now');
   const totalMin = Math.floor(diffMs / 60000);
   const days = Math.floor(totalMin / 1440);
   const hours = Math.floor((totalMin % 1440) / 60);
   const mins = totalMin % 60;
-  if (days > 0) return `через ${days} д ${hours} ч · ${formatShortDateTime(d)}`;
-  if (hours > 0) return `через ${hours} ч ${mins} м · ${formatTimeHM(d)}`;
-  return `через ${Math.max(1, mins)} м`;
+  if (days > 0) return `${inTime(t('time.days', { n: days }) + ' ' + t('time.hours', { n: hours }))} · ${formatShortDateTime(d)}`;
+  if (hours > 0) return `${inTime(hoursAndMinutes(hours, mins))} · ${formatTimeHM(d)}`;
+  return inTime(minutes(Math.max(1, mins)));
 }
 
 export function formatDurationMs(ms) {
   if (ms == null || !Number.isFinite(ms) || ms < 0) return '—';
   const totalSec = Math.round(ms / 1000);
-  if (totalSec < 60) return `${totalSec} с`;
+  if (totalSec < 60) return t('time.seconds', { n: totalSec });
   const mins = Math.floor(totalSec / 60);
   const secs = totalSec % 60;
-  if (mins < 60) return secs > 0 ? `${mins} м ${secs} с` : `${mins} м`;
+  if (mins < 60) return secs > 0 ? minutes(mins) + ' ' + t('time.seconds', { n: secs }) : minutes(mins);
   const hours = Math.floor(mins / 60);
   const remMins = mins % 60;
-  return remMins > 0 ? `${hours} ч ${remMins} м` : `${hours} ч`;
+  return hoursAndMinutes(hours, remMins || null);
 }
 
 // How long one run took or has been going: 2:05 under an hour, 1 ч 05 м above.
@@ -115,7 +112,7 @@ export function formatClock(ms) {
   if (m < 60) return `${m}:${String(s).padStart(2, '0')}`;
   const h = Math.floor(m / 60);
   const rm = m % 60;
-  return `${h} ч ${String(rm).padStart(2, '0')} м`;
+  return hoursAndMinutes(h, String(rm).padStart(2, '0'));
 }
 
 export function formatElapsed(startedAt, nowMs = Date.now()) {

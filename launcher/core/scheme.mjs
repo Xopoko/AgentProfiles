@@ -5,6 +5,7 @@ import { applyOrchestrators } from './apply.mjs';
 import { accountIdFromCodexAuth } from './seed.mjs';
 import { createContext, isBusy, readJsonFile, retryBusy, writeFileAtomic } from './paths.mjs';
 import { seedScheme } from './seed.mjs';
+import { message } from './messages.mjs';
 
 export const SOURCE_KINDS = new Set(['subscription', 'api', 'local']);
 export const SANDBOX_MODES = new Set(['workspace-write', 'full-access', 'read-only']);
@@ -77,111 +78,111 @@ export function isMainSource(source) {
  */
 export function validateScheme(scheme) {
   if (!isPlainObject(scheme) || scheme.version !== 2) {
-    return ['Схема должна быть объектом с version = 2.'];
+    return [message('core.schemeVersion', 'Схема должна быть объектом с version = 2.')];
   }
 
   /** @type {string[]} */
   const problems = [];
   if (scheme.disabled !== undefined && typeof scheme.disabled !== 'boolean') {
-    problems.push('Поле disabled должно быть логическим значением.');
+    problems.push(message('core.disabledBoolean', 'Поле disabled должно быть логическим значением.'));
   }
   const sourceIds = new Set();
 
   // sources
   if (scheme.sources !== undefined) {
     if (!Array.isArray(scheme.sources)) {
-      problems.push('Раздел sources должен быть списком.');
+      problems.push(message('core.sourcesList', 'Раздел sources должен быть списком.'));
     } else {
       for (const src of scheme.sources) {
         if (!isPlainObject(src) || !isNonEmptyString(src.id)) {
-          problems.push('У каждого источника должен быть непустой строковый id.');
+          problems.push(message('core.sourceIdRequired', 'У каждого источника должен быть непустой строковый id.'));
           continue;
         }
         const id = src.id.trim();
         if (sourceIds.has(id)) {
-          problems.push(`Повторяющийся id источника: ${id}.`);
+          problems.push(message('core.sourceIdDuplicate', 'Повторяющийся id источника: {id}.', { id }));
         }
         sourceIds.add(id);
 
         if (src.kind !== undefined && (!isNonEmptyString(src.kind) || !SOURCE_KINDS.has(src.kind))) {
-          problems.push(`Неизвестный тип источника (kind) у ${id}.`);
+          problems.push(message('core.sourceKindUnknown', 'Неизвестный тип источника (kind) у {id}.', { id }));
         }
         if (src.vendor !== undefined && !isNonEmptyString(src.vendor)) {
-          problems.push(`Некорректный vendor у источника ${id}.`);
+          problems.push(message('core.sourceVendorInvalid', 'Некорректный vendor у источника {id}.', { id }));
         }
         if (src.name !== undefined && typeof src.name !== 'string') {
-          problems.push(`Имя источника ${id} должно быть строкой.`);
+          problems.push(message('core.sourceNameString', 'Имя источника {id} должно быть строкой.', { id }));
         }
         if (src.home !== undefined && (!isNonEmptyString(src.home) || /[;\r\n]/.test(src.home))) {
-          problems.push(`Некорректный путь home у источника ${id}.`);
+          problems.push(message('core.sourceHomeInvalid', 'Некорректный путь home у источника {id}.', { id }));
         }
         if (src.url !== undefined && !isNonEmptyString(src.url)) {
-          problems.push(`Некорректный url у источника ${id}.`);
+          problems.push(message('core.sourceUrlInvalid', 'Некорректный url у источника {id}.', { id }));
         }
         if (src.keyEnv !== undefined && !isNonEmptyString(src.keyEnv)) {
-          problems.push(`Некорректный keyEnv у источника ${id}.`);
+          problems.push(message('core.sourceKeyEnvInvalid', 'Некорректный keyEnv у источника {id}.', { id }));
         }
         if (src.off !== undefined && typeof src.off !== 'boolean') {
-          problems.push(`Флаг off у источника ${id} должен быть true или false.`);
+          problems.push(message('core.sourceOffBoolean', 'Флаг off у источника {id} должен быть true или false.', { id }));
         }
         if (src.reservePercent !== undefined &&
             (!Number.isInteger(src.reservePercent) || src.reservePercent < 0 || src.reservePercent > 100)) {
-          problems.push(`Резерв источника ${id} должен быть целым числом от 0 до 100.`);
+          problems.push(message('core.sourceReserveRange', 'Резерв источника {id} должен быть целым числом от 0 до 100.', { id }));
         }
         if (src.resets !== undefined && typeof src.resets !== 'boolean') {
-          problems.push(`Флаг resets у источника ${id} должен быть true или false.`);
+          problems.push(message('core.sourceResetsBoolean', 'Флаг resets у источника {id} должен быть true или false.', { id }));
         }
         if (src.resets === true && isMainSource(src)) {
-          problems.push('Источник Main нельзя включать в автосброс (resets).');
+          problems.push(message('core.sourceMainResets', 'Источник Main нельзя включать в автосброс (resets).'));
         }
       }
     }
   } else {
-    problems.push('Нет раздела sources.');
+    problems.push(message('core.sourcesMissing', 'Нет раздела sources.'));
   }
 
   // orchestrators
   if (scheme.orchestrators !== undefined) {
     if (!Array.isArray(scheme.orchestrators)) {
-      problems.push('Раздел orchestrators должен быть списком.');
+      problems.push(message('core.orchestratorsList', 'Раздел orchestrators должен быть списком.'));
     } else {
       const orchIds = new Set();
       for (const orch of scheme.orchestrators) {
         if (!isPlainObject(orch) || !isNonEmptyString(orch.id)) {
-          problems.push('У каждого Primary Agent должен быть непустой id.');
+          problems.push(message('core.primaryIdRequired', 'У каждого Primary Agent должен быть непустой id.'));
           continue;
         }
         const id = orch.id.trim();
         if (orchIds.has(id)) {
-          problems.push(`Повторяющийся id Primary Agent: ${id}.`);
+          problems.push(message('core.primaryIdDuplicate', 'Повторяющийся id Primary Agent: {id}.', { id }));
         }
         orchIds.add(id);
 
         if (!isNonEmptyString(orch.agent)) {
-          problems.push(`У Primary Agent ${id} не задан agent.`);
+          problems.push(message('core.primaryAgentRequired', 'У Primary Agent {id} не задан agent.', { id }));
         }
         if (!isNonEmptyString(orch.source)) {
-          problems.push(`У Primary Agent ${id} не задан source.`);
+          problems.push(message('core.primarySourceRequired', 'У Primary Agent {id} не задан source.', { id }));
         } else if (sourceIds.size > 0 && !sourceIds.has(orch.source.trim())) {
-          problems.push(`Primary Agent ${id} ссылается на неизвестный источник ${orch.source}.`);
+          problems.push(message('core.primarySourceUnknown', 'Primary Agent {id} ссылается на неизвестный источник {source}.', { id, source: orch.source }));
         }
         if (orch.off !== undefined && typeof orch.off !== 'boolean') {
-          problems.push(`Флаг off у Primary Agent ${id} должен быть true или false.`);
+          problems.push(message('core.primaryOffBoolean', 'Флаг off у Primary Agent {id} должен быть true или false.', { id }));
         }
         if (orch.models !== undefined) {
           if (!Array.isArray(orch.models)) {
-            problems.push(`Поле models у Primary Agent ${id} должно быть списком.`);
+            problems.push(message('core.primaryModelsList', 'Поле models у Primary Agent {id} должно быть списком.', { id }));
           } else {
             for (const entry of orch.models) {
               if (!isPlainObject(entry) || !isNonEmptyString(entry.model)) {
-                problems.push(`Некорректная запись модели у Primary Agent ${id}.`);
+                problems.push(message('core.primaryModelInvalid', 'Некорректная запись модели у Primary Agent {id}.', { id }));
                 continue;
               }
               if (entry.effort !== undefined && (!isNonEmptyString(entry.effort) || !EFFORTS.has(entry.effort))) {
-                problems.push(`Неизвестный effort у Primary Agent ${id} (${entry.model}).`);
+                problems.push(message('core.primaryEffortUnknown', 'Неизвестный effort у Primary Agent {id} ({model}).', { id, model: entry.model }));
               }
               if (entry.off !== undefined && typeof entry.off !== 'boolean') {
-                problems.push(`Флаг off у модели ${entry.model} Primary Agent ${id} должен быть true или false.`);
+                problems.push(message('core.primaryModelOffBoolean', 'Флаг off у модели {model} Primary Agent {id} должен быть true или false.', { model: entry.model, id }));
               }
             }
           }
@@ -193,89 +194,89 @@ export function validateScheme(scheme) {
   // subagents
   if (scheme.subagents !== undefined) {
     if (!isPlainObject(scheme.subagents)) {
-      problems.push('Раздел subagents должен быть объектом.');
+      problems.push(message('core.subagentsObject', 'Раздел subagents должен быть объектом.'));
     } else {
       const sub = scheme.subagents;
       if (sub.workspaceWriters !== undefined && typeof sub.workspaceWriters !== 'boolean') {
-        problems.push('subagents.workspaceWriters должен быть true или false.');
+        problems.push(message('core.workspaceWritersBoolean', 'subagents.workspaceWriters должен быть true или false.'));
       }
       if (sub.economy !== undefined && typeof sub.economy !== 'boolean') {
-        problems.push('subagents.economy должен быть true или false.');
+        problems.push(message('core.economyBoolean', 'subagents.economy должен быть true или false.'));
       }
       if (sub.localLimit !== undefined && (!Number.isInteger(sub.localLimit) || sub.localLimit < 1 || sub.localLimit > 32)) {
-        problems.push('Лимит локальных субагентов должен быть целым числом от 1 до 32.');
+        problems.push(message('core.localLimitRange', 'Лимит локальных субагентов должен быть целым числом от 1 до 32.'));
       }
       if ([sub.autoStartQwen4, sub.autoStartCyberfrost].some(value => value !== undefined && typeof value !== 'boolean')) {
-        problems.push('Флаг автозапуска Qwen 4 должен быть логическим значением.');
+        problems.push(message('core.autoStartBoolean', 'Флаг автозапуска Qwen 4 должен быть логическим значением.'));
       }
       if (sub.enabled !== undefined && typeof sub.enabled !== 'boolean') {
-        problems.push('subagents.enabled должен быть true или false.');
+        problems.push(message('core.subagentsEnabledBoolean', 'subagents.enabled должен быть true или false.'));
       }
       if (sub.sandbox !== undefined && (!isNonEmptyString(sub.sandbox) || !SANDBOX_MODES.has(sub.sandbox))) {
-        problems.push('Неизвестный режим доступа subagents.sandbox.');
+        problems.push(message('core.sandboxUnknown', 'Неизвестный режим доступа subagents.sandbox.'));
       }
       if (sub.levels !== undefined) {
         if (!Array.isArray(sub.levels)) {
-          problems.push('subagents.levels должен быть списком.');
+          problems.push(message('core.levelsList', 'subagents.levels должен быть списком.'));
         } else {
           const levelIds = new Set();
           const execIds = new Set();
           for (const level of sub.levels) {
             if (!isPlainObject(level) || !isNonEmptyString(level.id)) {
-              problems.push('У каждого уровня в subagents.levels должен быть непустой id.');
+              problems.push(message('core.levelIdRequired', 'У каждого уровня в subagents.levels должен быть непустой id.'));
               continue;
             }
             const lid = level.id.trim();
             if (levelIds.has(lid)) {
-              problems.push(`Повторяющийся id уровня: ${lid}.`);
+              problems.push(message('core.levelIdDuplicate', 'Повторяющийся id уровня: {id}.', { id: lid }));
             }
             levelIds.add(lid);
 
             if (!Array.isArray(level.executors)) {
-              problems.push(`Поле executors у уровня ${lid} должно быть списком.`);
+              problems.push(message('core.levelExecutorsList', 'Поле executors у уровня {id} должно быть списком.', { id: lid }));
               continue;
             }
             for (const exec of level.executors) {
               if (!isPlainObject(exec) || !isNonEmptyString(exec.id)) {
-                problems.push(`У каждого исполнителя на уровне ${lid} должен быть непустой id.`);
+                problems.push(message('core.executorIdRequired', 'У каждого исполнителя на уровне {level} должен быть непустой id.', { level: lid }));
                 continue;
               }
               const eid = exec.id.trim();
               if (execIds.has(eid)) {
-                problems.push(`Повторяющийся id исполнителя: ${eid}.`);
+                problems.push(message('core.executorIdDuplicate', 'Повторяющийся id исполнителя: {id}.', { id: eid }));
               }
               execIds.add(eid);
 
               if (!isNonEmptyString(exec.agent)) {
-                problems.push(`У исполнителя ${eid} не задан agent.`);
+                problems.push(message('core.executorAgentRequired', 'У исполнителя {id} не задан agent.', { id: eid }));
               }
               if (!isNonEmptyString(exec.source)) {
-                problems.push(`У исполнителя ${eid} не задан source.`);
+                problems.push(message('core.executorSourceRequired', 'У исполнителя {id} не задан source.', { id: eid }));
               } else if (sourceIds.size > 0 && !sourceIds.has(exec.source.trim())) {
-                problems.push(`Исполнитель ${eid} ссылается на неизвестный источник ${exec.source}.`);
+                problems.push(message('core.executorSourceUnknown', 'Исполнитель {id} ссылается на неизвестный источник {source}.', { id: eid, source: exec.source }));
               }
               if (!isNonEmptyString(exec.model)) {
-                problems.push(`У исполнителя ${eid} не задана модель (model).`);
+                problems.push(message('core.executorModelRequired', 'У исполнителя {id} не задана модель (model).', { id: eid }));
               }
               if (exec.effort !== undefined && (!isNonEmptyString(exec.effort) || !EFFORTS.has(exec.effort))) {
-                problems.push(`Неизвестный effort у исполнителя ${eid}.`);
+                problems.push(message('core.executorEffortUnknown', 'Неизвестный effort у исполнителя {id}.', { id: eid }));
               }
               if (exec.tasks !== undefined && (!isNonEmptyString(exec.tasks) || !TASK_SCOPES.has(exec.tasks))) {
-                problems.push(`Неизвестный фильтр задач (tasks) у исполнителя ${eid}.`);
+                problems.push(message('core.executorTasksUnknown', 'Неизвестный фильтр задач (tasks) у исполнителя {id}.', { id: eid }));
               }
               if (exec.models !== undefined) {
                 if (!Array.isArray(exec.models) || !exec.models.every(isNonEmptyString)) {
-                  problems.push(`Поле models у исполнителя ${eid} должно быть списком непустых строк.`);
+                  problems.push(message('core.executorModelsList', 'Поле models у исполнителя {id} должно быть списком непустых строк.', { id: eid }));
                 }
               }
               if (exec.bypassPermissions !== undefined && typeof exec.bypassPermissions !== 'boolean') {
-                problems.push(`Флаг bypassPermissions у исполнителя ${eid} должен быть true или false.`);
+                problems.push(message('core.executorBypassBoolean', 'Флаг bypassPermissions у исполнителя {id} должен быть true или false.', { id: eid }));
               }
               if (exec.clean !== undefined && typeof exec.clean !== 'boolean') {
-                problems.push(`Флаг clean у исполнителя ${eid} должен быть true или false.`);
+                problems.push(message('core.executorCleanBoolean', 'Флаг clean у исполнителя {id} должен быть true или false.', { id: eid }));
               }
               if (exec.off !== undefined && typeof exec.off !== 'boolean') {
-                problems.push(`Флаг off у исполнителя ${eid} должен быть true или false.`);
+                problems.push(message('core.executorOffBoolean', 'Флаг off у исполнителя {id} должен быть true или false.', { id: eid }));
               }
             }
           }
@@ -287,10 +288,10 @@ export function validateScheme(scheme) {
   // rules
   if (scheme.rules !== undefined) {
     if (!isPlainObject(scheme.rules)) {
-      problems.push('Раздел rules должен быть объектом.');
+      problems.push(message('core.rulesObject', 'Раздел rules должен быть объектом.'));
     } else {
       if (scheme.rules.guide !== undefined && typeof scheme.rules.guide !== 'string') {
-        problems.push('rules.guide должен быть строкой.');
+        problems.push(message('core.guideString', 'rules.guide должен быть строкой.'));
       }
       for (const key of ['selection', 'savedSelection']) {
         const selection = scheme.rules[key];
@@ -299,40 +300,40 @@ export function validateScheme(scheme) {
             !Array.isArray(selection.models) ||
             (selection.useNotes !== undefined && typeof selection.useNotes !== 'boolean') ||
             (selection.fallback !== undefined && !isNonEmptyString(selection.fallback))) {
-          problems.push(`Проверьте режим выбора, список моделей и модель по умолчанию в rules.${key}.`);
+          problems.push(message('core.selectionInvalid', 'Проверьте режим выбора, список моделей и модель по умолчанию в rules.{key}.', { key }));
         } else {
           const seen = new Set();
           for (const profile of selection.models) {
             if (!isPlainObject(profile) || !isNonEmptyString(profile.model) || seen.has(profile.model.trim())) {
-              problems.push(`У каждого профиля в rules.${key}.models должен быть уникальный идентификатор модели.`);
+              problems.push(message('core.selectionModelUnique', 'У каждого профиля в rules.{key}.models должен быть уникальный идентификатор модели.', { key }));
               continue;
             }
             seen.add(profile.model.trim());
             const { tags = [], strong = '', avoid = '' } = profile;
             if (!Array.isArray(tags) || tags.length > 32 ||
                 !tags.every((tag) => isNonEmptyString(tag) && tag.length <= 64 && !/[\r\n]/.test(tag))) {
-              problems.push(`У ${profile.model} допустимо до 32 непустых тегов по 64 символа.`);
+              problems.push(message('core.modelTagsLimit', 'У {model} допустимо до 32 непустых тегов по 64 символа.', { model: profile.model }));
             }
             if (![strong, avoid].every((v) => typeof v === 'string' && v.length <= 2000)) {
-              problems.push(`У ${profile.model} допустимо до 2000 символов в каждой заметке.`);
+              problems.push(message('core.modelNotesLimit', 'У {model} допустимо до 2000 символов в каждой заметке.', { model: profile.model }));
             }
           }
         }
       }
       if (scheme.rules.models !== undefined) {
         if (!Array.isArray(scheme.rules.models)) {
-          problems.push('rules.models должен быть списком.');
+          problems.push(message('core.ruleModelsList', 'rules.models должен быть списком.'));
         } else {
           for (const rule of scheme.rules.models) {
             if (!isPlainObject(rule) || !isNonEmptyString(rule.model)) {
-              problems.push('Каждое правило в rules.models должно содержать непустую строку model.');
+              problems.push(message('core.ruleModelRequired', 'Каждое правило в rules.models должно содержать непустую строку model.'));
               continue;
             }
             if (rule.effort !== undefined && (!isNonEmptyString(rule.effort) || !EFFORTS.has(rule.effort))) {
-              problems.push(`Неизвестный effort в правиле для модели ${rule.model}.`);
+              problems.push(message('core.ruleEffortUnknown', 'Неизвестный effort в правиле для модели {model}.', { model: rule.model }));
             }
             if (rule.when !== undefined && typeof rule.when !== 'string') {
-              problems.push(`Поле when в правиле для модели ${rule.model} должно быть строкой.`);
+              problems.push(message('core.ruleWhenString', 'Поле when в правиле для модели {model} должно быть строкой.', { model: rule.model }));
             }
           }
         }
@@ -372,14 +373,14 @@ function parseSchemeText(text) {
     parsed = JSON.parse(text.replace(/^\uFEFF/, ''));
   } catch (err) {
     const line = Number(/line (\d+)/.exec(err.message)?.[1]);
-    const problem = { message: 'Ошибка JSON в файле настроек.', ...(line && { line }) };
+    const problem = { message: message('core.settingsJson', 'Ошибка JSON в файле настроек.'), ...(line && { line }) };
     return { readOnlyReason: 'unreadable', problems: [problem] };
   }
   if (!isPlainObject(parsed)) {
-    return { readOnlyReason: 'unreadable', problems: [{ message: 'В файле настроек нужен объект JSON.' }] };
+    return { readOnlyReason: 'unreadable', problems: [{ message: message('core.settingsObject', 'В файле настроек нужен объект JSON.') }] };
   }
   if (typeof parsed.version === 'number' && parsed.version > 2) {
-    return { parsed, readOnlyReason: 'newer-version', problems: [`Схема версии ${parsed.version} создана более новой версией приложения.`] };
+    return { parsed, readOnlyReason: 'newer-version', problems: [message('core.settingsNewer', 'Схема версии {version} создана более новой версией приложения.', { version: parsed.version })] };
   }
   if (parsed.version !== 2) {
     return { parsed, readOnlyReason: 'unknown-version', problems: validateScheme(parsed) };
@@ -400,7 +401,7 @@ function dropBrokenEntries(scheme, problems) {
     const kept = owner[key].filter(keep);
     if (kept.length === owner[key].length) return;
     owner[key] = kept;
-    problems.push(`Убраны пустые или некорректные записи в ${label}.`);
+    problems.push(message('core.entriesRemoved', 'Убраны пустые или некорректные записи в {label}.', { label }));
   };
   const isString = (value) => typeof value === 'string';
   clean(scheme, 'sources', 'sources');
@@ -409,11 +410,11 @@ function dropBrokenEntries(scheme, problems) {
   clean(scheme.subagents, 'levels', 'subagents.levels');
   for (const level of listOf(scheme.subagents?.levels)) {
     clean(level, 'executors', `subagents.levels.${level.id}.executors`);
-    for (const exec of listOf(level.executors)) clean(exec, 'models', `models исполнителя ${exec.id}`, isString);
+    for (const exec of listOf(level.executors)) clean(exec, 'models', message('core.labelExecutorModels', 'models исполнителя {id}', { id: exec.id }), isString);
   }
   for (const key of ['selection', 'savedSelection']) {
     clean(scheme.rules?.[key], 'models', `rules.${key}.models`);
-    for (const profile of listOf(scheme.rules?.[key]?.models)) clean(profile, 'tags', `тегах ${profile.model}`, isString);
+    for (const profile of listOf(scheme.rules?.[key]?.models)) clean(profile, 'tags', message('core.labelModelTags', 'тегах {model}', { model: profile.model }), isString);
   }
   clean(scheme.rules, 'models', 'rules.models');
   return scheme;
@@ -455,7 +456,7 @@ const SCHEME_CHANGED = Symbol('scheme changed');
 async function conflictResult(ctx) {
   return {
     status: 409,
-    error: 'Файл схемы изменился снаружи. Загружена актуальная версия.',
+    error: message('core.schemeChanged', 'Файл схемы изменился снаружи. Загружена актуальная версия.'),
     ...(await loadScheme(ctx)),
   };
 }
@@ -517,8 +518,8 @@ export async function saveScheme(scheme, etag, envOpts, opts = {}) {
   if (problems.length === 0) {
     const { main, unknown } = await mainAccountSources(scheme, ctx);
     for (const s of scheme.sources.filter((src) => src.resets === true && !src.off)) {
-      if (main.has(s.id) && !isMainSource(s)) problems.push(`Источник «${s.name ?? s.id}» вошёл в тот же аккаунт, что Main: ресеты для него запрещены.`);
-      else if (s.vendor === 'openai' && unknown.has(s.id)) problems.push(`Не удалось узнать аккаунт источника «${s.name ?? s.id}»: ресеты для него нельзя включить.`);
+      if (main.has(s.id) && !isMainSource(s)) problems.push(message('core.resetsMainAccount', 'Источник «{name}» вошёл в тот же аккаунт, что Main: ресеты для него запрещены.', { name: s.name ?? s.id }));
+      else if (s.vendor === 'openai' && unknown.has(s.id)) problems.push(message('core.resetsAccountUnknown', 'Не удалось узнать аккаунт источника «{name}»: ресеты для него нельзя включить.', { name: s.name ?? s.id }));
     }
   }
   if (problems.length > 0) {
@@ -538,10 +539,10 @@ export async function saveScheme(scheme, etag, envOpts, opts = {}) {
       return {
         status: 423,
         error: disk.readOnlyReason === 'newer-version'
-          ? 'Схема создана более новой версией приложения. Обычное сохранение её не заменит.'
+          ? message('core.saveNewer', 'Схема создана более новой версией приложения. Обычное сохранение её не заменит.')
           : disk.readOnlyReason === 'unknown-version'
-            ? 'Неизвестная версия настроек. Сохранение отключено.'
-            : 'Файл схемы повреждён. Обычное сохранение его не заменит.',
+            ? message('core.saveUnknownVersion', 'Неизвестная версия настроек. Сохранение отключено.')
+            : message('core.saveUnreadable', 'Файл схемы повреждён. Обычное сохранение его не заменит.'),
         readOnlyReason: disk.readOnlyReason,
       };
     }
@@ -612,7 +613,7 @@ export async function withLock(lockPath, ctx, fn) {
       handle = await fs.open(lockPath, 'wx');
     } catch (err) {
       if (err.code !== 'EEXIST' && !isBusy(err)) throw err;
-      if (Date.now() >= deadline) throw new Error(`Timed out waiting for lock ${lockPath}`);
+      if (Date.now() >= deadline) throw new Error(message('core.lockTimeout', 'Timed out waiting for lock {path}', { path: lockPath }));
       try {
         const st = await fs.stat(lockPath);
         if (Date.now() - st.mtimeMs > LOCK_STALE_MS) {
@@ -692,16 +693,16 @@ export async function updateUsage(updater, envOpts) {
     const data = text === null ? {} : JSON.parse(text.replace(/^\uFEFF/, ''));
     const current = { sources: {}, models: {}, ...data };
     if (!isPlainObject(data) || !isPlainObject(current.sources) || !isPlainObject(current.models)) {
-      throw new Error('Неверный формат usage.json.');
+      throw new Error(message('core.usageFormat', 'Неверный формат usage.json.'));
     }
     const before = JSON.stringify(current);
     const next = (await updater(current)) ?? current;
     const output = { ...current, ...next };
-    if (!isPlainObject(output.sources) || !isPlainObject(output.models)) throw new Error('Неверные отметки лимитов.');
+    if (!isPlainObject(output.sources) || !isPlainObject(output.models)) throw new Error(message('core.usageMarks', 'Неверные отметки лимитов.'));
     if (JSON.stringify(output) !== before) {
       await writeFileAtomic(ctx.usagePath, JSON.stringify(output, null, 2) + '\n', {
         beforeRename: async () => {
-          if (await readIfPresent(ctx.usagePath) !== text) throw new Error('Файл usage.json изменился во время записи.');
+          if (await readIfPresent(ctx.usagePath) !== text) throw new Error(message('core.usageChanged', 'Файл usage.json изменился во время записи.'));
         },
       });
     }

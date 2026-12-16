@@ -3,7 +3,7 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const INPUTS = ['src', 'index.html', 'vite.config.js', 'package.json', 'package-lock.json'];
+const INPUTS = ['src', 'electron/languages.json', 'index.html', 'vite.config.js', 'package.json', 'package-lock.json'];
 if (process.platform === 'darwin') {
   INPUTS.push('electron', 'assets', 'scripts', '../launcher/core', '../launcher/runners', '../launcher/mcp.mjs');
 }

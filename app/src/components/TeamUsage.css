@@ -6,9 +6,9 @@
 .tu-head h3 { min-width: 0; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
 .tu-scope { margin-top: -4px; color: var(--text-3); font-size: 13px; }
 .tu-head :is(time, .tu-unlinked) { color: var(--text-3); font-size: 13px; white-space: nowrap; }
-.tu-total { margin-left: auto; color: var(--text-2); font-size: 14px; }
+.tu-total { margin-inline-start: auto; color: var(--text-2); font-size: 14px; }
 .tu-total strong { color: var(--text); font-size: 16px; font-weight: 620; }
-.tu-total small { margin-left: 10px; color: var(--text-3); font-size: 13px; }
+.tu-total small { margin-inline-start: 10px; color: var(--text-3); font-size: 13px; }
 
 .tu-bar { display: flex; gap: 2px; height: 8px; border-radius: 4px; background: var(--well); overflow: hidden; }
 .tu-bar span { flex: 0 1 0; min-width: 3px; }
@@ -31,6 +31,6 @@
 
 .tu-table { font-size: 13px; }
 .tu-table th, .tu-table td { padding: 7px 8px; }
-.tu-table :is(th, td):first-child { padding-left: 0; }
+.tu-table :is(th, td):first-child { padding-inline-start: 0; }
 .tu-table .tu-compaction td { padding-top: 0; border-top: 0; color: var(--text-3); font-size: 12.5px; }
 .tu-more { margin: 0 8px 10px; font-size: 13px; }

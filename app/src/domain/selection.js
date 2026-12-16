@@ -3,6 +3,7 @@ import {
   defaultModelFor, hasEffortSuffix, inferModelVendor, makeUniqueId, modelEfforts, offeredModels, resolveModelAlias, sameModel,
 } from './catalog.js';
 import { dropMovedAccess } from './access.js';
+import { t } from '../i18n/index.js';
 
 export const RUNNERS = new Set(['claude-code', 'codex', 'antigravity', 'copilot', 'freehand']);
 export const LEADERS = new Set(['claude-code', 'codex']);
@@ -26,11 +27,45 @@ export function choiceTags(selection) {
 }
 
 export function suggestedTags(id) {
-  if (/astra/i.test(id)) return ['код', 'отладка', 'рефакторинг', 'тесты'];
-  if (/opus/i.test(id)) return ['архитектура', 'отладка', 'рефакторинг', 'сложная разработка', 'анализ рисков', 'миграции', 'тестирование'];
-  if (/sonnet/i.test(id)) return ['сюжет', 'режиссура', 'текст', 'ревью'];
-  if (/gemini/i.test(id)) return ['независимое ревью', 'сравнение вариантов', 'документация', 'обзор кодовой базы', 'исследования', 'поиск', 'длинный контекст'];
-  if (/qwen/i.test(id) || id === 'local') return ['запуск тестов', 'сборка', 'точечный поиск', 'механические правки', 'сводки', 'логи', 'извлечение данных'];
+  if (/astra/i.test(id)) return [
+      t('catalog.tag.code'),
+      t('catalog.tag.debugging'),
+      t('catalog.tag.refactoring'),
+      t('catalog.tag.tests'),
+    ];
+  if (/opus/i.test(id)) return [
+      t('catalog.tag.architecture'),
+      t('catalog.tag.debugging'),
+      t('catalog.tag.refactoring'),
+      t('catalog.tag.complexDevelopment'),
+      t('catalog.tag.riskAnalysis'),
+      t('catalog.tag.migrations'),
+      t('catalog.tag.testing'),
+    ];
+  if (/sonnet/i.test(id)) return [
+      t('catalog.tag.story'),
+      t('catalog.tag.direction'),
+      t('catalog.tag.writing'),
+      t('catalog.tag.review'),
+    ];
+  if (/gemini/i.test(id)) return [
+      t('catalog.tag.independentReview'),
+      t('catalog.tag.comparingOptions'),
+      t('catalog.tag.documentation'),
+      t('catalog.tag.codebaseOverview'),
+      t('catalog.tag.research'),
+      t('catalog.tag.search'),
+      t('catalog.tag.longContext'),
+    ];
+  if (/qwen/i.test(id) || id === 'local') return [
+      t('catalog.tag.runningTests'),
+      t('catalog.tag.builds'),
+      t('catalog.tag.targetedSearch'),
+      t('catalog.tag.mechanicalEdits'),
+      t('catalog.tag.summaries'),
+      t('catalog.tag.logs'),
+      t('catalog.tag.dataExtraction'),
+    ];
   return [];
 }
 

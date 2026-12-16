@@ -1,43 +1,145 @@
+import { t } from '../i18n/index.js';
+
 // One wording for every reason the routers give, wherever the window shows it: the queue,
 // the panel, events and History. `label` is the short badge, `text` the plain sentence.
 // Words: аккаунт, карточка, Primary Agent, сброс, переезд, личный резерв.
 
 export const REASONS = {
-  'source-exhausted': { rank: 1, tone: 'danger', limit: true, label: 'Лимит исчерпан', text: 'Кончился лимит аккаунта' },
-  'model-exhausted': { rank: 1, tone: 'danger', limit: true, label: 'Лимит исчерпан', text: 'Кончился лимит этой модели' },
-  exhausted: { rank: 1, tone: 'danger', limit: true, label: 'Лимиты исчерпаны', text: 'Лимиты кончились у всех подходящих субагентов' },
-  'agent-missing': { rank: 2, tone: 'danger', label: 'Не установлен', text: 'Программа агента не установлена' },
-  'missing-source': { rank: 2, tone: 'danger', label: 'Нет аккаунта', text: 'Аккаунт субагента удалён' },
-  'unsupported-agent': { rank: 2, tone: 'danger', label: 'Не запустится', text: 'Этот агент не подключён к субагентам' },
-  'unsupported-source': { rank: 2, tone: 'danger', label: 'Не запустится', text: 'Агент не работает с этим аккаунтом' },
-  'gateway-down': { rank: 3, tone: 'danger', label: 'Шлюз не запущен', text: 'Субагенту нужен шлюз лимитов Claude Code, а он не отвечает' },
-  'source-unavailable': { rank: 3, tone: 'danger', label: 'Нет связи', text: 'Аккаунт или локальный сервер не отвечает' },
-  reserve: { rank: 4, tone: 'warn', limit: true, label: 'Бережёт резерв', text: 'Остаток оставлен для личной работы' },
-  'reserve-threshold': { rank: 4, tone: 'warn', limit: true, label: 'Бережёт резерв', text: 'Остаток оставлен для личной работы' },
-  'reserve-unknown': { rank: 5, tone: 'warn', label: 'Резерв не проверен', text: 'Нет свежих данных о лимите, а у аккаунта задан личный резерв' },
-  'executor-off': { rank: 8, tone: 'muted', off: true, label: 'Выключен', text: 'Субагент выключен' },
-  'source-off': { rank: 8, tone: 'muted', off: true, label: 'Аккаунт выключен', text: 'Аккаунт выключен' },
-  'tasks-mismatch': { rank: 9, tone: 'muted', label: 'Другой тип задач', text: 'Субагент не берёт такие поручения' },
-  disabled: { rank: 9, tone: 'muted', label: 'Выключено', text: 'Субагенты выключены' },
-  'local-unavailable': { tone: 'warn', text: 'Локальная модель не ответила' },
-  'local-no-match': { tone: 'warn', text: 'Локальная модель не нашла подходящей модели' },
-  'model-unavailable': { tone: 'warn', text: 'Выбранная модель недоступна' },
-  'preference-unavailable': { tone: 'warn', text: 'Выбранная модель недоступна' },
-  'model-not-offered': { tone: 'danger', text: 'Эту модель не запускает ни один подходящий субагент' },
-  'model-not-on-scheme': { tone: 'danger', text: 'Запрошенной модели нет среди субагентов' },
-  'no-match': { tone: 'warn', text: 'Нет подходящей модели' },
-  'no-eligible': { tone: 'danger', text: 'Нет подходящих субагентов' },
-  'no-available-executor': { tone: 'danger', text: 'Нет доступных субагентов' },
-  'execution-failed': { tone: 'danger', text: 'Агент завершился с ошибкой' },
-  'executor-failed': { tone: 'danger', text: 'Агент завершился с ошибкой' },
-  fallback: { tone: 'warn', text: 'Переход к следующему субагенту' },
+  'source-exhausted': {
+    rank: 1, tone: 'danger', limit: true,
+    get label() { return t('catalog.reason.label.limitReached'); },
+    get text() { return t('catalog.reason.text.accountLimit'); },
+  },
+  'model-exhausted': {
+    rank: 1, tone: 'danger', limit: true,
+    get label() { return t('catalog.reason.label.limitReached'); },
+    get text() { return t('catalog.reason.text.modelLimit'); },
+  },
+  exhausted: {
+    rank: 1, tone: 'danger', limit: true,
+    get label() { return t('catalog.reason.label.limitsReached'); },
+    get text() { return t('catalog.reason.text.allLimits'); },
+  },
+  'agent-missing': {
+    rank: 2, tone: 'danger',
+    get label() { return t('catalog.reason.label.notInstalled'); },
+    get text() { return t('catalog.reason.text.agentMissing'); },
+  },
+  'missing-source': {
+    rank: 2, tone: 'danger',
+    get label() { return t('catalog.reason.label.noAccount'); },
+    get text() { return t('catalog.reason.text.accountRemoved'); },
+  },
+  'unsupported-agent': {
+    rank: 2, tone: 'danger',
+    get label() { return t('catalog.reason.label.cannotRun'); },
+    get text() { return t('catalog.reason.text.agentUnsupported'); },
+  },
+  'unsupported-source': {
+    rank: 2, tone: 'danger',
+    get label() { return t('catalog.reason.label.cannotRun'); },
+    get text() { return t('catalog.reason.text.accountUnsupported'); },
+  },
+  'gateway-down': {
+    rank: 3, tone: 'danger',
+    get label() { return t('catalog.reason.label.gatewayDown'); },
+    get text() { return t('catalog.reason.text.gatewayDown'); },
+  },
+  'source-unavailable': {
+    rank: 3, tone: 'danger',
+    get label() { return t('catalog.reason.label.noConnection'); },
+    get text() { return t('catalog.reason.text.sourceUnavailable'); },
+  },
+  reserve: {
+    rank: 4, tone: 'warn', limit: true,
+    get label() { return t('catalog.reason.label.reserve'); },
+    get text() { return t('catalog.reason.text.reserve'); },
+  },
+  'reserve-threshold': {
+    rank: 4, tone: 'warn', limit: true,
+    get label() { return t('catalog.reason.label.reserve'); },
+    get text() { return t('catalog.reason.text.reserve'); },
+  },
+  'reserve-unknown': {
+    rank: 5, tone: 'warn',
+    get label() { return t('catalog.reason.label.reserveUnknown'); },
+    get text() { return t('catalog.reason.text.reserveUnknown'); },
+  },
+  'executor-off': {
+    rank: 8, tone: 'muted', off: true,
+    get label() { return t('catalog.reason.label.subagentOff'); },
+    get text() { return t('catalog.reason.text.subagentOff'); },
+  },
+  'source-off': {
+    rank: 8, tone: 'muted', off: true,
+    get label() { return t('catalog.reason.label.accountOff'); },
+    get text() { return t('catalog.reason.text.accountOff'); },
+  },
+  'tasks-mismatch': {
+    rank: 9, tone: 'muted',
+    get label() { return t('catalog.reason.label.otherTasks'); },
+    get text() { return t('catalog.reason.text.tasksMismatch'); },
+  },
+  disabled: {
+    rank: 9, tone: 'muted',
+    get label() { return t('catalog.reason.label.disabled'); },
+    get text() { return t('catalog.reason.text.disabled'); },
+  },
+  'local-unavailable': {
+    tone: 'warn',
+    get text() { return t('catalog.reason.text.localUnavailable'); },
+  },
+  'local-no-match': {
+    tone: 'warn',
+    get text() { return t('catalog.reason.text.localNoMatch'); },
+  },
+  'model-unavailable': {
+    tone: 'warn',
+    get text() { return t('catalog.reason.text.modelUnavailable'); },
+  },
+  'preference-unavailable': {
+    tone: 'warn',
+    get text() { return t('catalog.reason.text.modelUnavailable'); },
+  },
+  'model-not-offered': {
+    tone: 'danger',
+    get text() { return t('catalog.reason.text.modelNotOffered'); },
+  },
+  'model-not-on-scheme': {
+    tone: 'danger',
+    get text() { return t('catalog.reason.text.modelNotConfigured'); },
+  },
+  'no-match': {
+    tone: 'warn',
+    get text() { return t('catalog.reason.text.noMatch'); },
+  },
+  'no-eligible': {
+    tone: 'danger',
+    get text() { return t('catalog.reason.text.noEligible'); },
+  },
+  'no-available-executor': {
+    tone: 'danger',
+    get text() { return t('catalog.reason.text.noAvailable'); },
+  },
+  'execution-failed': {
+    tone: 'danger',
+    get text() { return t('catalog.reason.text.failed'); },
+  },
+  'executor-failed': {
+    tone: 'danger',
+    get text() { return t('catalog.reason.text.failed'); },
+  },
+  fallback: {
+    tone: 'warn',
+    get text() { return t('catalog.reason.text.fallback'); },
+  },
 };
 
 export const EVENT_KINDS = {
-  assigned: 'Назначен субагент',
-  skipped: 'Пропущен',
-  fallback: 'Переход к следующему субагенту',
-  failed: 'Ошибка',
+  get assigned() { return t('catalog.event.assigned'); },
+  get skipped() { return t('catalog.event.skipped'); },
+  get fallback() { return t('catalog.event.fallback'); },
+  get failed() { return t('catalog.event.failed'); },
 };
 
 export function reasonText(reason) {

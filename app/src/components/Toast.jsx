@@ -1,3 +1,4 @@
+import { t } from '../i18n/index.js';
 import React, { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 
@@ -31,10 +32,10 @@ function ToastCard({ toast, onUndo, onDismiss }) {
       <span className="toast-text">{toast.message}</span>
       {toast.canUndo && (
         <button type="button" className="toast-action" onClick={onUndo}>
-          Отменить
+          {t('app.undo')}
         </button>
       )}
-      <button type="button" className="icon-btn xs toast-close" onClick={onDismiss} aria-label="Закрыть">
+      <button type="button" className="icon-btn xs toast-close" onClick={onDismiss} aria-label={t('app.close')}>
         <X size={13} aria-hidden="true" />
       </button>
     </div>

@@ -1,7 +1,13 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { message } from './messages.mjs';
 import { workspaceWritersEnabled } from './task-access.mjs';
 import { createContext, isDir, normPathKey, writeFileAtomic } from './paths.mjs';
+
+function fileError(key, file, fallback, detail) {
+  const text = message(key, '');
+  return new Error(text ? [file, text, detail].filter(Boolean).join(' · ') : fallback);
+}
 
 export const MANAGED_START = '# >>> orchestration (managed) >>>';
 export const MANAGED_END = '# <<< orchestration <<<';
@@ -237,7 +243,7 @@ export function updateCodexConfigToml(existing, opts) {
       const plain = text.split(/\r?\n/);
       const plainCode = codeLineFlags(plain);
       if (plain.some((line, i) => plainCode[i] && OWN_SERVER_TABLE_RE.test(line))) {
-        throw new Error('В config.toml уже есть свой сервер orchestration без меток окна. Уберите его, и окно подключит мост само.');
+        throw new Error(message('core.manualServer', 'В config.toml уже есть свой сервер orchestration без меток окна. Уберите его, и окно подключит мост само.'));
       }
       const trimmedEnd = text.replace(/(?:\r?\n)+$/, '');
       text = trimmedEnd ? trimmedEnd + eol + eol + block + eol : block + eol;
@@ -380,10 +386,10 @@ async function applyClaude({ scheme, ctx, changed, keepDefaults }) {
   try {
     settings = existing === null ? {} : JSON.parse(existing.replace(/^\uFEFF/, ''));
   } catch (error) {
-    throw new Error(`Не читается ${ctx.claudeSettingsPath}: ${error.message}`);
+    throw fileError('core.settingsJson', ctx.claudeSettingsPath, `Не читается ${ctx.claudeSettingsPath}: ${error.message}`, error.message);
   }
   if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
-    throw new Error(`В ${ctx.claudeSettingsPath} должен быть объект JSON.`);
+    throw fileError('core.settingsObject', ctx.claudeSettingsPath, `В ${ctx.claudeSettingsPath} должен быть объект JSON.`);
   }
   const changes = [];
   const saved = stateText ? JSON.parse(stateText) : { plugins: [] };
@@ -435,7 +441,7 @@ async function applyCodex({ scheme, previous, ctx, mcpPath, changed, unchanged, 
   const home = codexOrch && codexHomeOf(codexOrch, scheme, ctx);
   if (unchanged && (!codexOrch || codexOrch.off)) return;
   if (!scheme.disabled && codexOrch && !codexOrch.off && !unchanged && !(await isDir(home))) {
-    throw new Error(`Нет папки аккаунта Codex: ${home}`);
+    throw fileError('core.modelsHomeMissing', home, `Нет папки аккаунта Codex: ${home}`);
   }
   if (prevCodex) {
     const oldHome = codexHomeOf(prevCodex, previous, ctx);

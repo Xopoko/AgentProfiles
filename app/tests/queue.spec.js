@@ -4,6 +4,10 @@ import {
 } from '../src/domain/queue.js';
 import { cardRoles, routeSummary } from '../src/domain/routeView.js';
 import { choiceTags, updateModelProfile, updateSelection } from '../src/domain/selection.js';
+import { setLanguage } from '../src/i18n/index.js';
+
+test.beforeAll(() => setLanguage('ru'));
+test.afterAll(() => setLanguage('en'));
 
 const card = (id, model, extra = {}) => ({ id, agent: 'codex', source: 'openai-' + id, model, ...extra });
 

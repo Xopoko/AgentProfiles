@@ -4,16 +4,13 @@ import { agentLabel, liveModelLabel, modelLabel } from './catalog.js';
 import { formatTimeHM } from './format.js';
 import { resetAt } from './limits.js';
 import { REASONS } from './reasons.js';
-import { APP_OFF_ROUTE } from './appSwitch.js';
+import { locale, t } from '../i18n/index.js';
 
 // Reasons a card can be passed over, worded by the shared dictionary.
-const PROBLEMS = Object.fromEntries([
+const PROBLEMS = new Set([
   'source-exhausted', 'model-exhausted', 'agent-missing', 'missing-source', 'unsupported-agent', 'unsupported-source',
   'gateway-down', 'source-unavailable', 'reserve-threshold', 'reserve-unknown', 'executor-off', 'source-off',
-].map((reason) => {
-  const { rank, tone, label, text, off } = REASONS[reason];
-  return [reason, { rank, tone, label, title: text, off }];
-}));
+]);
 
 const LOCAL = {
   reserved: 'reserve-threshold',
@@ -21,40 +18,45 @@ const LOCAL = {
   unavailable: 'unsupported-agent',
 };
 
-// With file access «Только чтение» every task reads, so a card for writing tasks never gets one.
-const NO_WRITERS = {
+// With read-only file access every task reads, so a card for writing tasks never gets one.
+const noWriters = () => ({
   kind: 'problem',
   reason: 'tasks-mismatch',
   rank: 6,
   tone: 'warn',
-  label: 'Не берёт задачи',
-  title: 'Права на файлы — «Только чтение»: пишущих поручений не будет',
-};
+  label: t('runs.takesNone'),
+  title: t('runs.takesNoneTitle'),
+});
 
-const NEXT = { kind: 'next', tone: 'muted', label: 'Следующий', title: 'Возьмёт задачи, когда у берущего субагента кончится лимит' };
+const nextRole = () => ({ kind: 'next', tone: 'muted', label: t('runs.next'), title: t('runs.nextTitle') });
 
-const lower = (text) => `${text.charAt(0).toLowerCase()}${text.slice(1)}`;
+const lower = (text) => `${text.charAt(0).toLocaleLowerCase(locale())}${text.slice(1)}`;
 
 function problem(reason, { reset = '', title, estimated = false } = {}) {
-  const info = PROBLEMS[reason];
-  if (!info) return null;
-  const role = { kind: info.off ? 'off' : 'problem', reason, rank: info.rank, tone: info.tone, label: info.label, title: title || info.title };
+  if (!PROBLEMS.has(reason)) return null;
+  const info = REASONS[reason];
+  const role = { kind: info.off ? 'off' : 'problem', reason, rank: info.rank, tone: info.tone, label: info.label, title: title || info.text };
   if (reason !== 'source-exhausted' && reason !== 'model-exhausted') return role;
   // A guessed reset is when the runner looks again, not when the limit comes back.
   if (estimated) {
     return {
       ...role,
-      label: 'Лимит исчерпан',
-      note: reset ? `проверю ${resetAt(reset)}` : '',
-      title: reset ? `Время сброса неизвестно, проверю ${resetAt(reset)}` : 'Время сброса неизвестно',
-      say: reset ? `лимит исчерпан, проверю ${resetAt(reset)}` : 'лимит исчерпан',
+      label: t('runs.limitReached'),
+      note: reset ? t('runs.checkAt', { at: resetAt(reset) }) : '',
+      title: reset ? t('runs.resetUnknownCheckAt', { at: resetAt(reset) }) : t('runs.resetUnknown'),
+      say: reset ? t('runs.limitReachedCheckAt', { at: resetAt(reset) }) : t('runs.limitReachedInline'),
     };
   }
   // A model's own limit leaves the account's bars green: the label says whose limit it is.
   if (reason === 'model-exhausted') {
-    return { ...role, label: 'Лимит модели', note: reset ? `до ${reset}` : '', say: reset ? `лимит модели до ${reset}` : 'лимит модели исчерпан' };
+    return {
+      ...role,
+      label: t('runs.modelLimit'),
+      note: reset ? t('runs.until', { reset }) : '',
+      say: reset ? t('runs.modelLimitUntil', { reset }) : t('runs.modelLimitReached'),
+    };
   }
-  return { ...role, label: reset ? `Лимит до ${reset}` : 'Лимит исчерпан' };
+  return { ...role, label: reset ? t('runs.limitUntil', { reset }) : t('runs.limitReached') };
 }
 
 // When the window's own reading says a card's limit ran out, the reset comes from its quota
@@ -72,9 +74,9 @@ export function exhaustedReset(quota) {
 export function previewError(preview) {
   if (!preview) return '';
   if (preview.error) return String(preview.error);
-  if (!preview.writers || !preview.readOnly) return 'нет ответа';
+  if (!preview.writers || !preview.readOnly) return t('runs.noAnswer');
   const failed = [preview.writers, preview.readOnly].find((plan) => plan.reason === 'error');
-  return failed ? String(failed?.error || 'нет ответа') : '';
+  return failed ? String(failed?.error || t('runs.noAnswer')) : '';
 }
 
 function localProblem(card, { readOnlyAccess = false } = {}) {
@@ -82,14 +84,14 @@ function localProblem(card, { readOnlyAccess = false } = {}) {
   if (executor.off === true) return problem('executor-off');
   if (source?.off === true) return problem('source-off');
   if (!source) return problem('missing-source');
-  if (readOnlyAccess && executor.tasks === 'writers') return NO_WRITERS;
+  if (readOnlyAccess && executor.tasks === 'writers') return noWriters();
   if (state?.kind === 'exhausted') {
     const reason = state.reason === 'model-exhausted' ? 'model-exhausted' : 'source-exhausted';
     return problem(reason, { reset: exhaustedReset(quota), title: state.title, estimated: state.estimated });
   }
   // The account's reading says why (in the limits column); the badge says what follows.
   if (state?.kind === 'blocked') {
-    return { kind: 'problem', reason: state.problem, rank: 3, tone: 'danger', label: 'Не запустится', title: state.title, say: lower(state.label) };
+    return { kind: 'problem', reason: state.problem, rank: 3, tone: 'danger', label: t('runs.wontStart'), title: state.title, say: lower(state.label) };
   }
   if (state?.kind === 'reserved' && state.title) return problem('reserve-threshold', { title: state.title });
   const reason = state?.reason || LOCAL[state?.kind];
@@ -107,39 +109,40 @@ function previewProblem(skips, resetOf) {
   return worst;
 }
 
-const TAKES = {
-  all: { kind: 'taker', tone: 'accent', label: 'Берёт задачи', title: 'Следующее поручение пойдёт сюда' },
-  writers: { kind: 'taker', tone: 'accent', label: 'Берёт пишущие', title: 'Следующее пишущее поручение пойдёт сюда' },
-  readOnly: { kind: 'taker', tone: 'accent', label: 'Берёт на чтение', title: 'Следующее поручение на чтение пойдёт сюда' },
-};
+const taker = (label, title) => ({ kind: 'taker', tone: 'accent', label, title });
 
-const DEFAULTS = {
-  all: { kind: 'taker', tone: 'accent', label: 'По умолчанию', title: 'Первый в очереди, если нет подходящих тегов или несколько моделей подходят одинаково' },
-  writers: { kind: 'taker', tone: 'accent', label: 'Для записи', title: 'По умолчанию для задач с изменениями' },
-  readOnly: { kind: 'taker', tone: 'accent', label: 'Для чтения', title: 'По умолчанию для задач на чтение' },
-};
-
-const SMART_DEFAULTS = {
-  ...DEFAULTS,
-  all: { ...DEFAULTS.all, title: 'Возьмёт задачу, если Primary Agent не выбрал модель или выбранная недоступна' },
-};
+// Built on every call, so the words follow the language of the window.
+function takerRoles(mode) {
+  if (mode === 'priority') {
+    return {
+      all: taker(t('runs.takesAll'), t('runs.takesAllTitle')),
+      writers: taker(t('runs.takesWriters'), t('runs.takesWritersTitle')),
+      readOnly: taker(t('runs.takesReadOnly'), t('runs.takesReadOnlyTitle')),
+    };
+  }
+  return {
+    all: taker(t('runs.defaultAll'), mode === 'smart' ? t('runs.defaultSmartTitle') : t('runs.defaultAllTitle')),
+    writers: taker(t('runs.forWriting'), t('runs.defaultWritersTitle')),
+    readOnly: taker(t('runs.forReading'), t('runs.defaultReadOnlyTitle')),
+  };
+}
 
 /**
  * The role of every card in the queue: who takes the next task, who comes next, who is
  * skipped and why. cards: [{ executor, source, state, quota }] in queue order.
- * readOnlyAccess: the scheme's file access is «Только чтение». Returns Map(executorId → role).
+ * readOnlyAccess: the scheme's file access is read-only. Returns Map(executorId → role).
  */
 export function cardRoles(cards, { preview, enabled = true, resetOf = () => '', readOnlyAccess = false, mode = 'priority' } = {}) {
   const roles = new Map();
   if (!enabled) return roles;
   const local = (card) => localProblem(card, { readOnlyAccess });
-  const takes = mode === 'priority' ? TAKES : mode === 'smart' ? SMART_DEFAULTS : DEFAULTS;
+  const takes = takerRoles(mode);
 
   // Without a core preview (tests, an old main process) the first ready card stands in.
   if (preview === undefined) {
-    const taker = cards.find((card) => card.state?.kind === 'ready' && card.executor.off !== true && !local(card));
+    const first = cards.find((card) => card.state?.kind === 'ready' && card.executor.off !== true && !local(card));
     for (const card of cards) {
-      const role = card === taker ? takes.all : local(card);
+      const role = card === first ? takes.all : local(card);
       if (role) roles.set(card.executor.id, role);
     }
     return roles;
@@ -169,8 +172,8 @@ export function cardRoles(cards, { preview, enabled = true, resetOf = () => '', 
     if (id === writer && id === reader) role = takes.all;
     else if (id === writer) role = takes.writers;
     else if (id === reader) role = takes.readOnly;
-    else if (readOnlyAccess && mismatched(writers, id) && mismatched(readOnly, id)) role = NO_WRITERS;
-    else role = previewProblem(skips.get(id) || [], resetOf) || (mode === 'priority' && next.has(id) ? NEXT : local(card));
+    else if (readOnlyAccess && mismatched(writers, id) && mismatched(readOnly, id)) role = noWriters();
+    else role = previewProblem(skips.get(id) || [], resetOf) || (mode === 'priority' && next.has(id) ? nextRole() : local(card));
     if (role) roles.set(id, role);
   }
   return roles;
@@ -193,7 +196,7 @@ function cardTitle(card, catalog, model) {
 }
 
 function skipLine(card, role, catalog) {
-  return `${cardTitle(card, catalog)} — ${role.say || lower(role.label)}`;
+  return t('runs.skipLine', { card: cardTitle(card, catalog), reason: role.say || lower(role.label) });
 }
 
 function nearestReset(preview, byId, catalog, resetOf) {
@@ -209,6 +212,17 @@ function nearestReset(preview, byId, catalog, resetOf) {
   return `${name}, ${reset}`;
 }
 
+// Catalog keys of the sentences about the next taker, by the kind of tasks.
+const NEXT_KEYS = {
+  all: { none: 'runs.nobodyNext', noneUntil: 'runs.nobodyNextUntil', after: 'runs.nextAfter', then: 'runs.nextThen' },
+  writers: {
+    none: 'runs.nobodyNextWriters', noneUntil: 'runs.nobodyNextWritersUntil', after: 'runs.nextWritersAfter', then: 'runs.nextWritersThen',
+  },
+  readOnly: {
+    none: 'runs.nobodyNextReadOnly', noneUntil: 'runs.nobodyNextReadOnlyUntil', after: 'runs.nextReadOnlyAfter', then: 'runs.nextReadOnlyThen',
+  },
+};
+
 // Who takes over when the taker's account runs out: the core's `next` of each plan.
 function nextLines(preview, byId, catalog, resetOf) {
   const { writers, readOnly } = preview;
@@ -222,27 +236,27 @@ function nextLines(preview, byId, catalog, resetOf) {
     const card = byId.get(plan.executor);
     return card?.source?.name || card?.source?.id || '';
   };
-  const sentence = (plan, label) => {
+  const sentence = (plan, kind) => {
+    const keys = NEXT_KEYS[kind];
     if (!plan.next.ok) {
       const reset = resetOf(plan.next.takerResetsAt ?? plan.takerResetsAt);
-      const whom = label === 'задачи' ? 'брать некому' : `брать ${label} некому`;
-      return reset ? `Дальше ${whom} до ${reset}.` : `Дальше ${whom}.`;
+      return reset ? t(keys.noneUntil, { reset }) : t(keys.none);
     }
-    const when = account(plan) ? `Когда у ${account(plan)} кончится лимит, ` : 'Дальше ';
-    return `${when}${label} возьмёт ${name(plan.next)}.`;
+    return account(plan) ? t(keys.after, { account: account(plan), name: name(plan.next) }) : t(keys.then, { name: name(plan.next) });
   };
   if (plans.length === 1) {
     const other = plans[0] === writers ? readOnly : writers;
-    const label = !other.ok ? 'задачи' : plans[0] === writers ? 'пишущие задачи' : 'задачи на чтение';
-    return [sentence(plans[0], label)];
+    const kind = !other.ok ? 'all' : plans[0] === writers ? 'writers' : 'readOnly';
+    return [sentence(plans[0], kind)];
   }
   const sameTaker = writers.executor === readOnly.executor;
   const outcome = (plan) => (plan.next.ok ? plan.next.executor : '');
-  if (sameTaker && outcome(writers) === outcome(readOnly)) return [sentence(writers, 'задачи')];
+  if (sameTaker && outcome(writers) === outcome(readOnly)) return [sentence(writers, 'all')];
   if (sameTaker && writers.next.ok && readOnly.next.ok) {
-    return [`${sentence(writers, 'пишущие задачи').slice(0, -1)}, на чтение — ${name(readOnly.next)}.`];
+    const names = { writer: name(writers.next), reader: name(readOnly.next) };
+    return [account(writers) ? t('runs.nextSplitAfter', { account: account(writers), ...names }) : t('runs.nextSplitThen', names)];
   }
-  return [sentence(writers, 'пишущие задачи'), sentence(readOnly, 'задачи на чтение')];
+  return [sentence(writers, 'writers'), sentence(readOnly, 'readOnly')];
 }
 
 // A lead that cannot hand tasks to the queue, from the core's view of its bridge.
@@ -250,12 +264,12 @@ function leadGaps(leads, services) {
   const gaps = new Map();
   const mod = services?.claudeMod;
   if (leads.some((lead) => lead.agent === 'claude-code') && mod && typeof mod === 'object') {
-    if (mod.installed === false) gaps.set('claude-code', 'В Claude Code не установлен мод субагентов: Claude Code выполняет поручения сам.');
-    else if (mod.enabled === false) gaps.set('claude-code', 'Мод субагентов в Claude Code выключен: Claude Code выполняет поручения сам.');
+    if (mod.installed === false) gaps.set('claude-code', t('runs.claudeModMissing'));
+    else if (mod.enabled === false) gaps.set('claude-code', t('runs.claudeModOff'));
   }
   const bridge = services?.codexBridge;
   if (leads.some((lead) => lead.agent === 'codex') && bridge && typeof bridge === 'object' && bridge.configured === false) {
-    gaps.set('codex', 'Codex не подключён к очереди: Codex выполняет поручения сам.');
+    gaps.set('codex', t('runs.codexUnlinked'));
   }
   return gaps;
 }
@@ -271,20 +285,20 @@ export function routeSummary(cards, roles, {
   statusStale = null, services, readOnlyAccess = false, resetOf = () => '',
 } = {}) {
   const stale = statusStale && Number.isFinite(Number(statusStale.at))
-    ? `Данные на ${formatTimeHM(Number(statusStale.at))}: обновить не удалось.`
+    ? t('runs.staleData', { time: formatTimeHM(Number(statusStale.at)) })
     : '';
   const say = (tone, text, extra = {}) => ({
     tone: stale && tone === 'default' ? 'warn' : tone, lines: [], next: [], skipped: [], warnings: stale ? [stale] : [], text, ...extra,
   });
   // A switched-off app routes nothing: no taker, no next card, no skipped ones.
-  if (appOff) return { ...say('warn', APP_OFF_ROUTE), warnings: [] };
-  if (!enabled) return say('warn', 'Субагенты выключены: поручения выполняет сам Primary Agent.');
-  if (!cards.length) return say('default', 'Добавьте первого субагента: агент, модель и аккаунт.');
-  if (!leads.length) return say('warn', 'Поручения раздавать некому: Primary Agent выключен.');
+  if (appOff) return { ...say('warn', t('catalog.app.offRoute')), warnings: [] };
+  if (!enabled) return say('warn', t('runs.subagentsOff'));
+  if (!cards.length) return say('default', t('runs.addFirst'));
+  if (!leads.length) return say('warn', t('runs.noLead'));
   const gaps = leadGaps(leads, services);
   if (gaps.size === leads.length) return say('warn', [...gaps.values()].join(' '));
-  if (statusPending) return say('default', 'Проверяю лимиты аккаунтов…', { pending: true });
-  if (statusError) return say('warn', `Не удалось прочитать лимиты: ${statusError}. Повторяю каждые 15 с.`);
+  if (statusPending) return say('default', t('runs.checkingLimits'), { pending: true });
+  if (statusError) return say('warn', t('runs.limitsFailed', { error: statusError }));
   const byId = new Map(cards.map((card) => [card.executor.id, card]));
   const pending = preview === null;
   if (pending) {
@@ -299,25 +313,25 @@ export function routeSummary(cards, roles, {
     if (!previousPreview || previewError(previousPreview)
       || (!previousPreview.writers.ok && !previousPreview.readOnly.ok)
       || !stillReady(previousPreview.writers, readOnlyAccess) || !stillReady(previousPreview.readOnly, true)) {
-      return say('default', 'Проверяю, кто возьмёт задачу…', { pending: true });
+      return say('default', t('runs.checkingRoute'), { pending: true });
     }
   }
   const failure = previewError(preview);
-  if (failure) return say('warn', `Маршрут не проверен: ${failure}.`);
+  if (failure) return say('warn', t('runs.routeFailed', { error: failure }));
 
   const takers = cards.filter((card) => roles.get(card.executor.id)?.kind === 'taker');
   const usable = pending ? previousPreview : preview;
   const lines = [];
   const byTags = mode !== 'priority';
-  const standard = byTags ? 'Субагент по умолчанию' : 'Задачи берёт';
+  const standard = byTags ? t('runs.defaultSubagent') : t('runs.takenBy');
   if (usable) {
     const writer = usable.writers.ok ? byId.get(usable.writers.executor) : null;
     const reader = usable.readOnly.ok ? byId.get(usable.readOnly.executor) : null;
     if (writer && reader && writer === reader) {
       lines.push({ label: standard, ...who(writer, catalog, usable.writers.model) });
     } else {
-      const writeLabel = byTags ? 'По умолчанию для записи' : 'Для записи';
-      const readLabel = byTags ? 'По умолчанию для чтения' : 'Для чтения';
+      const writeLabel = byTags ? t('runs.defaultForWriting') : t('runs.forWriting');
+      const readLabel = byTags ? t('runs.defaultForReading') : t('runs.forReading');
       if (writer) lines.push({ label: writeLabel, ...who(writer, catalog, usable.writers.model) });
       if (reader) lines.push({ label: readLabel, ...who(reader, catalog, usable.readOnly.model) });
     }
@@ -325,7 +339,7 @@ export function routeSummary(cards, roles, {
     lines.push({ label: standard, ...who(takers[0], catalog) });
   }
 
-  if (pending) return say('default', 'Проверяю, кто возьмёт задачу…', { pending, lines });
+  if (pending) return say('default', t('runs.checkingRoute'), { pending, lines });
 
   const first = lines.length ? cards.findIndex((card) => card.executor.id === lines[0].id) : cards.length;
   const above = cards.slice(0, first < 0 ? cards.length : first);
@@ -339,20 +353,20 @@ export function routeSummary(cards, roles, {
   if (!lines.length) {
     tone = 'danger';
     const soonest = nearestReset(usable, byId, catalog, resetOf);
-    gap = soonest ? `Сейчас задачу взять некому. Ближайший сброс: ${soonest}.` : 'Сейчас задачу взять некому.';
+    gap = soonest ? t('runs.nobodyNowReset', { reset: soonest }) : t('runs.nobodyNow');
   } else if (usable && !usable.writers.ok) {
     tone = 'warn';
-    gap = 'Пишущую задачу взять некому.';
+    gap = t('runs.nobodyWriters');
   } else if (usable && !usable.readOnly.ok) {
     tone = 'warn';
-    gap = 'Задачу на чтение взять некому.';
+    gap = t('runs.nobodyReadOnly');
   }
 
   // The core does not know that an account needs a login: the taker would fail at start.
   const broken = lines
     .map((line) => byId.get(line.id))
     .filter((card, index, list) => card?.state?.kind === 'blocked' && list.indexOf(card) === index)
-    .map((card) => `${cardTitle(card, catalog)} — ${lower(card.state.label)}: задачи не запустятся.`);
+    .map((card) => t('runs.blockedCard', { card: cardTitle(card, catalog), reason: lower(card.state.label) }));
   const warnings = [...broken, ...gaps.values(), ...(stale ? [stale] : [])];
   if ((broken.length || stale) && tone === 'default') tone = 'warn';
 

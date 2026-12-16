@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowUpRight, ChevronRight, FolderOpen, KeyRound, LoaderCircle, Server, X } from 'lucide-react';
 import { envProblem, folderProblem, urlProblem } from './SourceInspector.jsx';
 import { VendorGlyph } from './nodes/AgentGlyph.jsx';
+import { t } from '../i18n/index.js';
 
 const PROVIDERS = [
   { id: 'openai', label: 'OpenAI', service: 'ChatGPT', app: 'Codex' },
@@ -23,9 +24,21 @@ const LOCAL_VENDORS = [
 ];
 
 const MANUAL = {
-  local: { title: 'Локальный сервер', vendors: LOCAL_VENDORS, field: 'Адрес сервера', check: urlProblem },
-  codex: { title: 'Импорт профиля Codex', field: 'Папка CODEX_HOME', check: folderProblem },
-  api: { title: 'Ключ API', vendors: API_VENDORS, field: 'Переменная окружения с ключом', check: envProblem },
+  local: {
+    get title() { return t('accounts.localServer'); },
+    get field() { return t('accounts.serverAddress'); },
+    vendors: LOCAL_VENDORS, check: urlProblem,
+  },
+  codex: {
+    get title() { return t('accounts.importCodex'); },
+    get field() { return t('accounts.codexHome'); },
+    check: folderProblem,
+  },
+  api: {
+    get title() { return t('accounts.apiKey'); },
+    get field() { return t('accounts.keyVariable'); },
+    vendors: API_VENDORS, check: envProblem,
+  },
 };
 
 function accountName(sources, base) {
@@ -41,7 +54,9 @@ function ManualConnection({ kind, sources, onAdd }) {
   const [vendor, setVendor] = useState(vendors?.[0]);
   const [name, setName] = useState('');
   const [value, setValue] = useState('');
-  const [error, setError] = useState('');
+  // A function, so a shown error follows the language.
+  const [problem, setProblem] = useState(null);
+  const error = problem?.() || '';
   const fieldRef = useRef(null);
   const placeholder = vendor?.env || vendor?.url || '';
   const entry = value.trim() || placeholder;
@@ -49,7 +64,7 @@ function ManualConnection({ kind, sources, onAdd }) {
 
   function changeValue(next) {
     setValue(next);
-    setError('');
+    setProblem(null);
   }
 
   async function pickFolder() {
@@ -57,16 +72,15 @@ function ManualConnection({ kind, sources, onAdd }) {
       const folder = await window.api.accounts.folder();
       if (folder) changeValue(folder);
     } catch {
-      setError('Не удалось открыть выбор папки. Укажите путь вручную.');
+      setProblem(() => () => t('accounts.folderPickerFailed'));
     }
   }
 
   function submit(event) {
     event.preventDefault();
     if (!entry) return;
-    const problem = check(entry);
-    if (problem) {
-      setError(problem);
+    if (check(entry)) {
+      setProblem(() => () => check(entry));
       fieldRef.current.focus();
       return;
     }
@@ -75,7 +89,7 @@ function ManualConnection({ kind, sources, onAdd }) {
       const key = (home) => window.api.platform === 'win32'
         ? home.replaceAll('/', '\\').replace(/\\+$/, '').toLowerCase() : home.replace(/\/+$/, '');
       if (sources.some((s) => typeof s.home === 'string' && key(s.home) === key(entry))) {
-        setError('Эта папка уже подключена.');
+        setProblem(() => () => t('accounts.folderConnected'));
         fieldRef.current.focus();
         return;
       }
@@ -89,10 +103,10 @@ function ManualConnection({ kind, sources, onAdd }) {
 
   return (
     <form onSubmit={submit}>
-      {kind === 'api' && <p>Укажите имя переменной, в которой хранится ключ. Запуск субагентов по ключу пока недоступен.</p>}
-      {kind === 'codex' && <p>Выберите папку, в которой вы уже вошли в Codex.</p>}
+      {kind === 'api' && <p>{t('accounts.apiIntro')}</p>}
+      {kind === 'codex' && <p>{t('accounts.codexIntro')}</p>}
       {vendors && (
-        <label className="field"><span>{kind === 'api' ? 'Провайдер' : 'Сервер'}</span>
+        <label className="field"><span>{kind === 'api' ? t('accounts.provider') : t('accounts.server')}</span>
           <select value={vendor.id} onChange={(event) => {
             setVendor(vendors.find((v) => v.id === event.target.value));
             changeValue('');
@@ -108,15 +122,15 @@ function ManualConnection({ kind, sources, onAdd }) {
             placeholder={placeholder} spellCheck={false} autoComplete="off" aria-invalid={error ? true : undefined}
             aria-describedby={error ? 'source-entry-error' : undefined} />
           {kind === 'codex' && (
-            <button type="button" className="ap-button" onClick={pickFolder} aria-label="Выбрать папку"><FolderOpen size={18} /></button>
+            <button type="button" className="ap-button" onClick={pickFolder} aria-label={t('accounts.chooseFolder')}><FolderOpen size={18} /></button>
           )}
         </div>
         {error && <small id="source-entry-error" data-tone="danger" role="alert">{error}</small>}
       </div>
-      <label className="field"><span>Название</span>
+      <label className="field"><span>{t('accounts.name')}</span>
         <input value={name} onChange={(event) => setName(event.target.value)} maxLength={60} placeholder={suggested} />
       </label>
-      <button type="submit" className="ap-button primary" disabled={!entry}>Добавить</button>
+      <button type="submit" className="ap-button primary" disabled={!entry}>{t('accounts.add')}</button>
     </form>
   );
 }
@@ -126,7 +140,9 @@ export function SourceDialog({ sources, reconnect, onBack, onCancel, onAdd, onOp
   const pending = useRef(false);
   const [page, setPage] = useState(reconnect?.vendor || '');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
+  // A function, so a shown error follows the language.
+  const [problem, setProblem] = useState(null);
+  const error = problem?.() || '';
   const [duplicateId, setDuplicateId] = useState(null);
   const provider = PROVIDERS.find((item) => item.id === page);
   const existing = reconnect || (page !== 'openai' && sources.find((s) => s.kind === 'subscription' && s.vendor === page));
@@ -156,22 +172,22 @@ export function SourceDialog({ sources, reconnect, onBack, onCancel, onAdd, onOp
     pending.current = true;
     setPage(item.id);
     setBusy(true);
-    setError('');
+    setProblem(null);
     setDuplicateId(null);
     let result;
     try {
       result = await window.api.accounts.login(item.id, reconnect?.vendor === 'openai' ? reconnect.id : undefined);
     } catch {
-      result = { error: 'Не удалось начать вход. Попробуйте ещё раз.' };
+      result = { failed: true };
     }
     if (!pending.current) return;
     pending.current = false;
     setBusy(false);
     if (result?.duplicateId) {
       setDuplicateId(result.duplicateId);
-      setError('Этот аккаунт уже добавлен. Выберите другой аккаунт в браузере.');
+      setProblem(() => () => t('accounts.duplicateAccount'));
     } else if (!result?.ok || (item.id === 'openai' && !reconnect && !result.home)) {
-      setError(result?.error || 'Вход отменён.');
+      setProblem(() => () => (result?.failed ? t('accounts.signInFailed') : result?.error || t('accounts.signInCancelled')));
     } else if (existing) {
       onOpen(existing.id, true);
     } else {
@@ -183,47 +199,47 @@ export function SourceDialog({ sources, reconnect, onBack, onCancel, onAdd, onOp
   }
 
   return (
-    <dialog ref={ref} className="profile-dialog source-dialog" aria-label={reconnect ? 'Войти в аккаунт' : 'Добавить аккаунт'} onCancel={onCancel}>
+    <dialog ref={ref} className="profile-dialog source-dialog" aria-label={reconnect ? t('accounts.signIn') : t('accounts.addAccount')} onCancel={onCancel}>
       <div className="ap-row">
         {!page && onBack && (
-          <button type="button" className="icon-btn" aria-label="Назад" onClick={onBack}><ArrowLeft size={18} /></button>
+          <button type="button" className="icon-btn" aria-label={t('accounts.back')} onClick={onBack}><ArrowLeft size={18} /></button>
         )}
         {page && !busy && !reconnect && (
-          <button type="button" className="icon-btn" aria-label="Назад" onClick={() => {
+          <button type="button" className="icon-btn" aria-label={t('accounts.back')} onClick={() => {
             setPage('');
-            setError('');
+            setProblem(null);
             setDuplicateId(null);
           }}><ArrowLeft size={18} /></button>
         )}
-        <h2>{provider ? provider.label : MANUAL[page]?.title || 'Добавить аккаунт'}</h2>
+        <h2>{provider ? provider.label : MANUAL[page]?.title || t('accounts.addAccount')}</h2>
         <div className="ap-grow" />
-        <button type="button" className="icon-btn" aria-label="Закрыть" onClick={onCancel}><X size={18} /></button>
+        <button type="button" className="icon-btn" aria-label={t('accounts.close')} onClick={onCancel}><X size={18} /></button>
       </div>
       {!page ? (
         <>
-          <p className="provider-heading">Выберите провайдера</p>
+          <p className="provider-heading">{t('accounts.chooseProvider')}</p>
           <div className="provider-list">
             {PROVIDERS.map((item) => (
               <button key={item.id} type="button" className="provider-row" data-focus={item.id === 'openai' ? '' : undefined}
                 onClick={() => item.id === 'openai' ? signIn(item) : setPage(item.id)}>
                 <VendorGlyph vendor={item.id} size={27} />
-                <span><strong>{item.label}</strong><small>{item.app}{item.id === 'openai' && ' · Войти через ChatGPT'}</small></span>
+                <span><strong>{item.label}</strong><small>{item.app}{item.id === 'openai' && ` · ${t('accounts.signInWith', { service: item.service })}`}</small></span>
                 {item.id === 'openai' ? <ArrowUpRight size={18} /> : <ChevronRight size={17} />}
               </button>
             ))}
             <button type="button" className="provider-row" onClick={() => setPage('api')}>
               <KeyRound size={27} strokeWidth={1.6} />
-              <span><strong>Ключ API</strong><small>Хранение ключа в переменной окружения</small></span>
+              <span><strong>{t('accounts.apiKey')}</strong><small>{t('accounts.keyStorage')}</small></span>
               <ChevronRight size={17} />
             </button>
             <button type="button" className="provider-row" onClick={() => setPage('local')}>
               <Server size={27} strokeWidth={1.6} />
-              <span><strong>Локальный сервер</strong><small>Ollama или Strata</small></span>
+              <span><strong>{t('accounts.localServer')}</strong><small>{t('accounts.localServers')}</small></span>
               <ChevronRight size={17} />
             </button>
           </div>
           <details className="provider-more">
-            <summary><ChevronRight size={15} /> Дополнительно</summary>
+            <summary><ChevronRight size={15} /> {t('accounts.advanced')}</summary>
             <button type="button" className="provider-row" onClick={() => setPage('codex')}>
               <FolderOpen size={18} /> <span>{MANUAL.codex.title}</span> <ChevronRight size={16} />
             </button>
@@ -234,24 +250,24 @@ export function SourceDialog({ sources, reconnect, onBack, onCancel, onAdd, onOp
           <VendorGlyph vendor={page} size={38} />
           {busy ? (
             <>
-              <strong role="status">Завершите вход в браузере</strong>
-              <p>{page === 'openai' && !reconnect ? 'Выберите нужный аккаунт ChatGPT. Остальные профили Codex сохранятся.' : 'После подтверждения вернитесь в AgentProfiles.'}</p>
-              <button type="button" data-focus="" className="ap-button" onClick={onCancel}><LoaderCircle size={16} className="accounts-spin" /> Отменить вход</button>
+              <strong role="status">{t('accounts.finishSignIn')}</strong>
+              <p>{page === 'openai' && !reconnect ? t('accounts.chooseChatGpt') : t('accounts.returnToApp')}</p>
+              <button type="button" data-focus="" className="ap-button" onClick={onCancel}><LoaderCircle size={16} className="accounts-spin" /> {t('accounts.cancelSignIn')}</button>
             </>
           ) : (
             <>
               {!error && <strong>{existing ? existing.name || existing.id : provider.app}</strong>}
               {page !== 'openai' && (
-                <p>У AgentProfiles и {provider.app} один общий вход. Смена аккаунта затронет обе программы.</p>
+                <p>{t('accounts.sharedSignIn', { app: provider.app })}</p>
               )}
-              {page === 'github' && <p>Для проверки лимитов используется отдельный вход в GitHub CLI.</p>}
+              {page === 'github' && <p>{t('accounts.githubLimitsNote')}</p>}
               {error && <p role="alert">{error}</p>}
               <button type="button" className="ap-button primary" data-focus="" onClick={() => signIn(provider)}>
-                {error ? 'Повторить вход' : 'Войти через ' + provider.service} <ArrowUpRight size={17} />
+                {error ? t('accounts.retrySignIn') : t('accounts.signInWith', { service: provider.service })} <ArrowUpRight size={17} />
               </button>
               {!reconnect && linked && (
                 <button type="button" className="ap-link" onClick={() => onOpen(linked.id)}>
-                  Открыть аккаунт «{linked.name || linked.id}»
+                  {t('accounts.openAccount', { name: linked.name || linked.id })}
                 </button>
               )}
             </>

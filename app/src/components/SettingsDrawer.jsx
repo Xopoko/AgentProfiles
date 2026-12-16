@@ -1,3 +1,4 @@
+import { t } from '../i18n/index.js';
 import React, { useEffect, useRef } from 'react';
 import { InspectorPanel } from './InspectorPanel.jsx';
 import './SettingsDrawer.css';
@@ -73,7 +74,7 @@ export function SettingsDrawer({ scheme, catalog, status, problems, selected, no
   };
 
   return (
-    <div className="settings-drawer" role="dialog" aria-modal="false" aria-label="Настройки" ref={panelRef} data-testid="settings-drawer">
+    <div className="settings-drawer" role="dialog" aria-modal="false" aria-label={t('app.settings')} ref={panelRef} data-testid="settings-drawer">
       <InspectorPanel
         scheme={scheme}
         selected={selected}

@@ -7,7 +7,9 @@
   min-width: 0;
   height: var(--titlebar-h, 64px);
   flex: none;
-  padding-inline: var(--titlebar-start) calc(var(--titlebar-end) + 20px);
+  /* Native window controls keep their physical position in both directions. */
+  padding-left: var(--titlebar-start);
+  padding-right: calc(var(--titlebar-end) + 20px);
   background: var(--titlebar-bg, var(--surface));
   border-bottom: 1px solid var(--line);
   -webkit-app-region: drag;
@@ -39,7 +41,7 @@
   display: flex;
   align-items: center;
   gap: 7px;
-  margin-left: 4px;
+  margin-inline-start: 4px;
   -webkit-app-region: no-drag;
 }
 /* Off, the brand fades and says so in words: color alone is not the only sign. */
@@ -95,7 +97,8 @@
 .topbar-history::before {
   content: '';
   position: absolute;
-  inset: 9px auto 9px 0;
+  inset-block: 9px;
+  inset-inline-start: 0;
   width: 1px;
   background: var(--line-strong);
 }

@@ -1,9 +1,14 @@
+import { t } from '../i18n/index.js';
 import { inferModelVendor } from './catalog.js';
 import {
   accountReserve, accountStatus, currentWindows, formatShortDate, formatShortDateTime, formatTimeHM, isEstimatedMark, quotaPercent,
 } from './format.js';
 
-const WINDOW_NAMES = { '5h': '5 ч', week: 'неделя', month: 'месяц' };
+const WINDOW_NAMES = {
+  get '5h'() { return t('queue.window5h'); },
+  get week() { return t('queue.windowWeek'); },
+  get month() { return t('queue.windowMonth'); },
+};
 const WINDOW_ORDER = { '5h': 0, week: 1, month: 2 };
 
 function ms(value) {
@@ -38,7 +43,7 @@ export function checkText(value, nowMs) {
 
 // A reset from resetText inside a sentence: «в 13:30» for a time, «17 дек» for a date.
 export function resetAt(reset) {
-  return reset.includes(':') ? `в ${reset}` : reset;
+  return /^\p{Number}{1,2}[:.]\p{Number}{2}$/u.test(reset) ? t('queue.atTime', { time: reset }) : reset;
 }
 
 export function leftTone(left) {
@@ -54,14 +59,14 @@ function groupName(group) {
 // What the core says went wrong with a reading (`status.sources[id].problem`).
 // Blocking problems stop the card from running; the rest only hide what is left.
 export const SOURCE_PROBLEMS = {
-  'not-installed': { label: 'Не установлен', tone: 'danger', blocking: true },
-  'not-logged-in': { label: 'Нужен вход', tone: 'danger', blocking: true },
-  'home-missing': { label: 'Нет папки аккаунта', tone: 'danger', blocking: true },
-  'key-missing': { label: 'Нет ключа', tone: 'danger', blocking: true },
-  timeout: { label: 'Не ответил вовремя', tone: 'warn' },
-  stale: { label: 'Данные устарели', tone: 'warn' },
-  'no-usage-yet': { label: 'Появится после первого запуска', tone: 'muted' },
-  'usage-not-reported': { label: 'Остаток не сообщается', tone: 'muted' },
+  'not-installed': { get label() { return t('queue.notInstalled'); }, tone: 'danger', blocking: true },
+  'not-logged-in': { get label() { return t('queue.loginNeeded'); }, tone: 'danger', blocking: true },
+  'home-missing': { get label() { return t('queue.homeMissing'); }, tone: 'danger', blocking: true },
+  'key-missing': { get label() { return t('queue.keyMissing'); }, tone: 'danger', blocking: true },
+  timeout: { get label() { return t('queue.timedOut'); }, tone: 'warn' },
+  stale: { get label() { return t('queue.dataStale'); }, tone: 'warn' },
+  'no-usage-yet': { get label() { return t('queue.afterFirstRun'); }, tone: 'muted' },
+  'usage-not-reported': { get label() { return t('queue.usageNotReported'); }, tone: 'muted' },
 };
 
 export { isEstimatedMark };
@@ -100,20 +105,20 @@ export function otherLocalModel(executor, source, reading) {
  * `tone` is set where the kind alone does not decide it; `problem` carries the core's code.
  */
 export function quotaView(executor, source, statuses, nowMs) {
-  if (!source) return { kind: 'none', label: 'Нет аккаунта', rows: [] };
-  if (source.off) return { kind: 'off', label: 'Аккаунт выключен', rows: [] };
+  if (!source) return { kind: 'none', label: t('queue.noAccount'), rows: [] };
+  if (source.off) return { kind: 'off', label: t('queue.accountOff'), rows: [] };
   const raw = statuses?.[source.id];
   if (source.kind === 'local' && !(ms(raw?.exhaustedUntil) > nowMs)) {
-    if (raw?.ok === false) return { kind: 'offline', label: 'Сервер не отвечает', title: raw.error, rows: [] };
+    if (raw?.ok === false) return { kind: 'offline', label: t('queue.serverNotResponding'), title: raw.error, rows: [] };
     const other = otherLocalModel(executor, source, raw);
     if (other) {
-      return { kind: 'other-model', tone: 'warn', label: 'Загружена другая модель', title: `Сейчас загружена ${other}`, rows: [] };
+      return { kind: 'other-model', tone: 'warn', label: t('queue.otherModelLoaded'), title: t('queue.loadedNow', { model: other }), rows: [] };
     }
-    return { kind: 'local', label: 'Без лимита', rows: [] };
+    return { kind: 'local', label: t('queue.unlimited'), rows: [] };
   }
   const reading = accountStatus(source, statuses, executor?.model, nowMs);
   const problem = SOURCE_PROBLEMS[raw?.problem] ? { problem: raw.problem, ...SOURCE_PROBLEMS[raw.problem] } : null;
-  if (!reading) return { kind: 'unknown', label: 'Остаток неизвестен', rows: [] };
+  if (!reading) return { kind: 'unknown', label: t('queue.remainingUnknown'), rows: [] };
 
   const reserve = accountReserve(reading, nowMs);
   const reservePercent = reserve?.percent > 0 ? Math.min(100, reserve.percent) : 0;
@@ -123,7 +128,7 @@ export function quotaView(executor, source, statuses, nowMs) {
     .map((window) => {
       const used = quotaPercent(window);
       const left = window.unlimited ? null : 100 - used;
-      const name = WINDOW_NAMES[window.name] || window.name || 'лимит';
+      const name = WINDOW_NAMES[window.name] || window.name || t('queue.windowOther');
       return {
         key: `${window.name}:${window.group || ''}`,
         label: executor?.model || !window.group ? name : `${name} · ${groupName(window.group)}`,
@@ -142,7 +147,7 @@ export function quotaView(executor, source, statuses, nowMs) {
     const estimated = until > nowMs && isEstimatedMark(reading);
     return {
       kind: 'exhausted',
-      label: 'Лимит исчерпан',
+      label: t('queue.limitExhausted'),
       reset: (estimated ? checkText : resetText)(at, nowMs),
       resetTitle: formatShortDateTime(at),
       estimated,
@@ -152,9 +157,9 @@ export function quotaView(executor, source, statuses, nowMs) {
   }
   if (!rows.length) {
     if (problem) return { kind: 'problem', ...problem, title: reading.error || undefined, rows };
-    return { kind: 'unknown', label: 'Остаток неизвестен', title: reading.ok === false ? reading.error : undefined, rows };
+    return { kind: 'unknown', label: t('queue.remainingUnknown'), title: reading.ok === false ? reading.error : undefined, rows };
   }
-  if (rows.every((row) => row.unlimited)) return { kind: 'unlimited', label: 'Без лимита', rows };
+  if (rows.every((row) => row.unlimited)) return { kind: 'unlimited', label: t('queue.unlimited'), rows };
   const tightest = rows.reduce((low, row) => (row.left != null && (low == null || row.left < low.left) ? row : low), null);
   return {
     kind: 'windows',

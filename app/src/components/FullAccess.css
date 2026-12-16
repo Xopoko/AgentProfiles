@@ -8,7 +8,7 @@
 .fa-dialog[open] { display: grid; gap: 18px; }
 .fa-dialog p { line-height: 1.5; }
 .fa-dialog p + p { margin-top: 6px; }
-.fa-dialog ul { display: grid; gap: 5px; margin: 10px 0 14px; padding-left: 20px; list-style: disc; }
+.fa-dialog ul { display: grid; gap: 5px; margin: 10px 0 14px; padding-inline-start: 20px; list-style: disc; }
 .fa-dialog .fa-note { color: var(--text-2); font-size: 13px; }
 .fa-dialog .fa-confirm { border-color: transparent; background: var(--danger); color: var(--on-ink); }
 .fa-dialog .fa-confirm:hover { background: color-mix(in srgb, var(--danger) 86%, var(--text)); }

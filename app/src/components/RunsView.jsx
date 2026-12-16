@@ -10,7 +10,8 @@ import { choiceTags, isAgentChoice, replacedModel } from '../domain/selection.js
 import { EVENT_KINDS, fallbackText, parseFallback, reasonText } from '../domain/reasons.js';
 import { normalizePermissions, normalizeUsage } from '../domain/normalize.js';
 import { AgentGlyph, ModelGlyph } from './nodes/AgentGlyph.jsx';
-import { counted, denialsOf, formatTokens, isUnlinkedTeam, phaseLabel } from './usageText.js';
+import { denialsOf, formatTokens, isUnlinkedTeam, phaseLabel } from './usageText.js';
+import { locale, t } from '../i18n/index.js';
 import './RunsView.css';
 
 const EMPTY_RUNS = [];
@@ -20,31 +21,35 @@ const LOST_MS = 30 * 60_000;
 const LONG_SUMMARY = 280;
 const MAX_TURNS = 6;
 const LAST_TURNS = 4;
-const TIME_FORMAT = new Intl.DateTimeFormat('ru-RU', {
-  hour: '2-digit',
-  minute: '2-digit',
-  second: '2-digit',
-  hourCycle: 'h23',
-});
+
+// One format per language: the window can switch it while it is open.
+const timeFormats = new Map();
+function timeFormat() {
+  const tag = locale();
+  if (!timeFormats.has(tag)) {
+    timeFormats.set(tag, new Intl.DateTimeFormat(tag, { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }));
+  }
+  return timeFormats.get(tag);
+}
 
 const STATUS_LABELS = {
-  running: 'В работе',
-  completed: 'Завершено',
-  failed: 'Ошибка',
-  blocked: 'Заблокирован',
-  cutOff: 'Прервано',
-  abandoned: 'Прервался',
-  stale: 'Статус не обновлён',
-  native: 'Передано Primary Agent',
-  other: 'Статус неизвестен',
+  get running() { return t('runs.running'); },
+  get completed() { return t('runs.completed'); },
+  get failed() { return t('runs.failed'); },
+  get blocked() { return t('runs.blocked'); },
+  get cutOff() { return t('runs.cutOff'); },
+  get abandoned() { return t('runs.abandoned'); },
+  get stale() { return t('runs.stale'); },
+  get native() { return t('runs.native'); },
+  get other() { return t('runs.statusUnknown'); },
 };
 
 const SELECTION_LABELS = {
-  lead: 'Выбрал Primary Agent',
-  smart: 'Модель и effort выбрал Primary Agent',
-  local: 'Выбрала локальная модель',
-  priority: 'Выбор по порядку',
-  explicit: 'Модель указана в поручении',
+  get lead() { return t('runs.choseLead'); },
+  get smart() { return t('runs.choseSmart'); },
+  get local() { return t('runs.choseLocal'); },
+  get priority() { return t('runs.chosePriority'); },
+  get explicit() { return t('runs.choseExplicit'); },
 };
 
 const ENDED_BADLY = new Set(['failed', 'blocked', 'cutOff', 'abandoned']);
@@ -55,7 +60,7 @@ function parseTime(value) {
 
 function timeLabel(value) {
   const timestamp = parseTime(value);
-  return Number.isFinite(timestamp) ? TIME_FORMAT.format(timestamp) : '—';
+  return Number.isFinite(timestamp) ? timeFormat().format(timestamp) : '—';
 }
 
 function elapsedMs(run, nowMs) {
@@ -63,15 +68,15 @@ function elapsedMs(run, nowMs) {
   return (run.status === 'running' ? nowMs : parseTime(run.finishedAt)) - parseTime(run.startedAt);
 }
 
-const lowerFirst = (text) => (text ? text[0].toLocaleLowerCase('ru') + text.slice(1) : text);
+const lowerFirst = (text) => (text ? text[0].toLocaleLowerCase(locale()) + text.slice(1) : text);
 
-const upperFirst = (text) => text[0].toLocaleUpperCase('ru') + text.slice(1);
+const upperFirst = (text) => text[0].toLocaleUpperCase(locale()) + text.slice(1);
 
 // A live run whose report has not been rewritten for a while may have died silently.
 function quietOf(run) {
   if (run?.status !== 'running' || !Number.isFinite(run.quietMs)) return null;
-  if (run.quietMs > LOST_MS) return { tone: 'danger', label: 'Похоже, прервался' };
-  if (run.quietMs > QUIET_MS) return { tone: 'warn', label: `Нет вестей ${Math.floor(run.quietMs / 60_000)}\u00a0мин` };
+  if (run.quietMs > LOST_MS) return { tone: 'danger', label: t('runs.lost') };
+  if (run.quietMs > QUIET_MS) return { tone: 'warn', label: t('runs.quiet', { minutes: Math.floor(run.quietMs / 60_000) }) };
   return null;
 }
 
@@ -138,8 +143,8 @@ function leadChoice(run, catalog) {
     (event.kind === 'skipped' || event.kind === 'fallback') && event.reason && sameModel(event.model, proposed));
   return {
     smart,
-    basis: smart ? ['Интеллектуальный', reason, tags.join(', ')].filter(Boolean).join(' · ')
-      : tags.length ? `По тегам · ${tags.join(', ')}` : reason && `Выбор Primary Agent · ${reason}`,
+    basis: smart ? [t('runs.smartMode'), reason, tags.join(', ')].filter(Boolean).join(' · ')
+      : tags.length ? t('runs.byTags', { tags: tags.join(', ') }) : reason && t('runs.leadReason', { reason }),
     title: [tags.join(', '), reason].filter(Boolean).join('\n'),
     replaced,
     cause: left ? reasonText(left.reason) : replaced ? fallbackText(run.fallback) : '',
@@ -147,7 +152,7 @@ function leadChoice(run, catalog) {
 }
 
 const isDefaultEffort = (effort) => effort == null || effort === 'default';
-const effortText = (effort) => (isDefaultEffort(effort) ? 'по умолчанию' : effortLabel(effort));
+const effortText = (effort) => (isDefaultEffort(effort) ? t('runs.effortDefault') : effortLabel(effort));
 const turnsOf = (run) => (Array.isArray(run.effortTurns) ? run.effortTurns.filter(Boolean) : []);
 
 // The effort chosen last, or null when the report says nothing about it.
@@ -163,7 +168,7 @@ function sessionFacts(run) {
   const phases = turns.map((turn) => phaseLabel(turn.phase)).filter(Boolean)
     .filter((phase, i, list) => phase !== list[i - 1]);
   return [
-    turns.length > 1 && counted(turns.length, 'обращение', 'обращения', 'обращений'),
+    turns.length > 1 && t('runs.turns', { count: turns.length }),
     phases.join(' → '),
   ].filter(Boolean).join(' · ');
 }
@@ -182,21 +187,21 @@ function RunUsage({ run, teams, names, catalog }) {
   const worker = routeTitle(run, names, catalog);
   return (
     <section className="ap-section ap-run-usage" data-testid="run-usage">
-      <h3>Расход и доступ</h3>
-      {worker && <p className="ap-run-note">Исполнитель — {worker}</p>}
-      {team && <p className="ap-run-note">Чат — {[team.project, formatShortDateTime(team.startedAt)].filter(Boolean).join(', ')}</p>}
-      {!recorded ? <p className="ap-run-note">В отчёте нет расхода и отказов, вероятно, он старый</p> : (
+      <h3>{t('runs.usageTitle')}</h3>
+      {worker && <p className="ap-run-note">{t('runs.worker', { worker })}</p>}
+      {team && <p className="ap-run-note">{t('runs.chat', { chat: [team.project, formatShortDateTime(team.startedAt)].filter(Boolean).join(', ') })}</p>}
+      {!recorded ? <p className="ap-run-note">{t('runs.noMetrics')}</p> : (
         <>
           {usage ? (
             <dl>
-              {[['fresh', 'Новый ввод'], ['cached', 'Из кэша'], ['output', 'Ответ']].map(([key, label]) => (
-                <div key={key}><dt>{label}</dt><dd>{usage[key] === null ? 'нет данных' : formatTokens(usage[key])}</dd></div>
+              {[['fresh', t('runs.freshInput')], ['cached', t('runs.cachedInput')], ['output', t('runs.output')]].map(([key, label]) => (
+                <div key={key}><dt>{label}</dt><dd>{usage[key] === null ? t('runs.noData') : formatTokens(usage[key])}</dd></div>
               ))}
             </dl>
-          ) : <p className="ap-run-note">{active ? 'Расход пока неизвестен' : 'Расход не измерен'}</p>}
-          {usage && run.usageEstimated && <p className="ap-run-note">Расход при продолжении сессии оценён по счётчикам исполнителя</p>}
-          {usage && run.incompleteUsage && <p className="ap-run-note">Расход известен только для части обращений</p>}
-          <p className="ap-run-note" data-tone={denials?.tone}>{upperFirst(denials?.text || 'данных об отказах нет')}</p>
+          ) : <p className="ap-run-note">{active ? t('runs.usagePending') : t('runs.usageMissing')}</p>}
+          {usage && run.usageEstimated && <p className="ap-run-note">{t('runs.usageEstimated')}</p>}
+          {usage && run.incompleteUsage && <p className="ap-run-note">{t('runs.usagePartial')}</p>}
+          <p className="ap-run-note" data-tone={denials?.tone}>{upperFirst(denials?.text || t('runs.noDenialData'))}</p>
         </>
       )}
     </section>
@@ -220,19 +225,22 @@ function StatusMark({ run }) {
 function resetDetail({ resetsAt, estimated }, nowMs) {
   const reset = formatShortDateTime(resetsAt);
   if (!reset) return '';
-  if (estimated !== true) return `сброс ${reset}`;
+  if (estimated !== true) return t('runs.resets', { reset });
   const today = new Date(resetsAt).toDateString() === new Date(nowMs).toDateString();
-  return `проверю в ${formatTimeHM(resetsAt)}${today ? '' : ` (${formatShortDate(resetsAt)})`}`;
+  const time = formatTimeHM(resetsAt);
+  return today ? t('runs.checkAtTime', { time }) : t('runs.checkAtDate', { time, date: formatShortDate(resetsAt) });
 }
+
+const movedText = (why) => (why ? t('runs.moved', { reason: lowerFirst(why) }) : t('runs.movedNext'));
 
 function timelineSteps(run, names, catalog, nowMs) {
   const steps = [];
   const quiet = quietOf(run);
   const ended = Boolean(run.finishedAt);
-  const holdingDetail = () => (run.status === 'running' ? quiet?.label || 'Выполняет задачу'
-    : ended ? 'Взяла задачу' : STATUS_LABELS[run.status] || STATUS_LABELS.other);
+  const holdingDetail = () => (run.status === 'running' ? quiet?.label || t('runs.working')
+    : ended ? t('runs.tookTask') : STATUS_LABELS[run.status] || STATUS_LABELS.other);
   if (run.startedAt && run.orchestrator) {
-    steps.push({ at: run.startedAt, title: agentLabel(run.orchestrator, catalog), detail: 'Начало запуска' });
+    steps.push({ at: run.startedAt, title: agentLabel(run.orchestrator, catalog), detail: t('runs.runStart') });
   }
 
   let holder = null;
@@ -250,18 +258,18 @@ function timelineSteps(run, names, catalog, nowMs) {
     }
     if (holder && event.executor && event.executor === holder.executor) {
       // The card that held the task gave it up: a move says so, a limit or an error says why.
-      holder.detail = event.kind === 'fallback' ? `Переезд: ${lowerFirst(why) || 'к следующему субагенту'}`
+      holder.detail = event.kind === 'fallback' ? movedText(why)
         : why || EVENT_KINDS[event.kind];
       holder.tone = event.kind === 'failed' ? 'danger' : undefined;
       holder.took = took(holder.at, event.at);
       holder = null;
     } else if (event.kind === 'skipped') {
       steps.push({ at: event.at, title: title || EVENT_KINDS.skipped, model: event.model, kind: 'skipped',
-        detail: why ? `Пропущен: ${lowerFirst(why)}` : EVENT_KINDS.skipped });
+        detail: why ? t('runs.skipped', { reason: lowerFirst(why) }) : EVENT_KINDS.skipped });
     } else if (event.kind === 'failed') {
       steps.push({ at: event.at, title: title || EVENT_KINDS.failed, detail: why || EVENT_KINDS.failed, tone: 'danger' });
     } else if (title) {
-      steps.push({ at: event.at, title, model: event.model, detail: `Переезд: ${lowerFirst(why) || 'к следующему субагенту'}` });
+      steps.push({ at: event.at, title, model: event.model, detail: movedText(why) });
     } else {
       steps.push({ at: event.at, title: event.model ? modelLabel(event.model, catalog) : EVENT_KINDS.fallback, detail: why || EVENT_KINDS.fallback });
     }
@@ -280,7 +288,7 @@ function timelineSteps(run, names, catalog, nowMs) {
       steps.push(move.model
         ? { title: modelLabel(move.model, catalog), detail: fallbackText(run.fallback) }
         : { title: card ? routeTitle(card, names, catalog) : EVENT_KINDS.fallback,
-          detail: card ? `Переезд: ${lowerFirst(fallbackText(run.fallback))}` : fallbackText(run.fallback) });
+          detail: card ? movedText(fallbackText(run.fallback)) : fallbackText(run.fallback) });
     }
     const title = routeTitle(run, names, catalog);
     if (title) {
@@ -310,7 +318,7 @@ function RunTimeline({ run, names, catalog, nowMs }) {
 
   return (
     <section className="ap-section">
-      <h3>Маршрут задачи</h3>
+      <h3>{t('runs.route')}</h3>
       <ol className="ap-run-timeline" data-testid="run-timeline">
         {steps.map((step, index) => (
           <li
@@ -325,7 +333,7 @@ function RunTimeline({ run, names, catalog, nowMs }) {
             <div>
               <div className="ap-run-step-head">
                 <strong>{step.title}</strong>
-                {step.took && <span className="ap-run-took" title="Сколько задача была у этого субагента">{step.took}</span>}
+                {step.took && <span className="ap-run-took" title={t('runs.heldFor')}>{step.took}</span>}
               </div>
               {step.model && step.model !== run.model && <small>{modelLabel(step.model, catalog)}</small>}
               {step.detail && <p>{step.detail}</p>}
@@ -338,7 +346,7 @@ function RunTimeline({ run, names, catalog, nowMs }) {
 }
 
 // The answer is the first thing people look for; a long one starts folded.
-function RunSummary({ text, title = 'Итог' }) {
+function RunSummary({ text, title = t('runs.result') }) {
   const [open, setOpen] = useState(false);
   const long = text.length > LONG_SUMMARY;
   return (
@@ -347,7 +355,7 @@ function RunSummary({ text, title = 'Итог' }) {
       <p className={long && !open ? 'is-folded' : undefined}>{text}</p>
       {long && (
         <button type="button" className="ap-link ap-run-unfold" aria-expanded={open} onClick={() => setOpen(!open)}>
-          {open ? 'Свернуть' : 'Показать полностью'}
+          {open ? t('runs.collapse') : t('runs.showFull')}
         </button>
       )}
     </section>
@@ -360,17 +368,17 @@ function EffortTurn({ turn, index, showModel, catalog }) {
   return (
     <>
       <div className="ap-run-step-head">
-        <strong>{index ? `Продолжение ${index}` : 'Первое обращение'}</strong>
+        <strong>{index ? t('runs.followUp', { index }) : t('runs.firstTurn')}</strong>
         <time dateTime={turn.at || undefined}>{formatShortDate(turn.at)}, {timeLabel(turn.at)}</time>
       </div>
-      {turn.status && <p>{[turn.reused && 'Продолжение сессии',
-        turn.status === 'unavailable' ? 'Исполнитель недоступен' : STATUS_LABELS[turn.status],
-        Number.isFinite(turn.ms) && `${(turn.ms / 1000).toFixed(1)} с`,
+      {turn.status && <p>{[turn.reused && t('runs.sessionContinued'),
+        turn.status === 'unavailable' ? t('runs.workerUnavailable') : STATUS_LABELS[turn.status],
+        Number.isFinite(turn.ms) && t('runs.seconds', { seconds: (turn.ms / 1000).toFixed(1) }),
       ].filter(Boolean).join(' · ')}</p>}
-      {turn.phase && <p>Этап — {phaseLabel(turn.phase)}</p>}
-      <p>Выбрано — {effortText(turn.requested)}</p>
-      {chosen && turn.applied === null && <p data-tone="warn">Не поддерживается</p>}
-      {differs && <p data-tone={chosen ? 'warn' : undefined}>Применено — {effortText(turn.applied)}</p>}
+      {turn.phase && <p>{t('runs.phase', { phase: phaseLabel(turn.phase) })}</p>}
+      <p>{t('runs.effortChosen', { effort: effortText(turn.requested) })}</p>
+      {chosen && turn.applied === null && <p data-tone="warn">{t('runs.unsupported')}</p>}
+      {differs && <p data-tone={chosen ? 'warn' : undefined}>{t('runs.effortApplied', { effort: effortText(turn.applied) })}</p>}
       {showModel && turn.model && <small>{modelLabel(turn.model, catalog)}</small>}
     </>
   );
@@ -386,7 +394,7 @@ function RunEffort({ run, catalog }) {
   const showModel = turns.some((turn) => turn.model && !sameModel(turn.model, run.model));
   return (
     <section className="ap-section ap-run-effort">
-      <h3>Рассуждение (effort)</h3>
+      <h3>{t('runs.effortTitle')}</h3>
       {turns.length ? (
         <ol data-testid="run-effort-turns">
           {turns.map((turn, index) => (!long || open || index === 0 || index >= lastFrom) && (
@@ -395,10 +403,10 @@ function RunEffort({ run, catalog }) {
             </li>
           ))}
         </ol>
-      ) : <p className="ap-run-note">В отчёте — {effortText(run.effort)}</p>}
+      ) : <p className="ap-run-note">{t('runs.effortReported', { effort: effortText(run.effort) })}</p>}
       {long && (
         <button type="button" className="ap-link ap-run-unfold" aria-expanded={open} onClick={() => setOpen(!open)}>
-          {open ? 'Свернуть' : `Показать все обращения · ${turns.length}`}
+          {open ? t('runs.collapse') : t('runs.showAllTurns', { total: turns.length })}
         </button>
       )}
     </section>
@@ -410,7 +418,7 @@ function RunDetails({ runs, run, teams, onPick, onNavigate, onClose, names, cata
   const blocked = run.status === 'blocked';
   const quiet = quietOf(run);
   const index = runs.indexOf(run);
-  const title = active && !run.agent ? 'Подбор субагента' : STATUS_LABELS[run.status] || STATUS_LABELS.other;
+  const title = active && !run.agent ? t('runs.picking') : STATUS_LABELS[run.status] || STATUS_LABELS.other;
   const selection = run.selection;
   const lead = leadChoice(run, catalog);
   const requested = selection?.requestedModel && selection.requestedModel !== run.model
@@ -423,26 +431,26 @@ function RunDetails({ runs, run, teams, onPick, onNavigate, onClose, names, cata
   const error = typeof run.error === 'string' ? run.error.trim() : '';
 
   return (
-    <aside className="ap-side ap-run-inspector" aria-label="Подробности запуска" data-testid="run-inspector">
+    <aside className="ap-side ap-run-inspector" aria-label={t('runs.details')} data-testid="run-inspector">
       <header className="ap-side-title">
         <Activity size={21} />
         <h2>{title}</h2>
         <span className="ap-grow" />
         {runs.length > 1 && (
-          <div className="ap-run-pager" aria-label="Навигация по запускам">
-            <button type="button" className="icon-btn" aria-label="Предыдущий запуск"
+          <div className="ap-run-pager" aria-label={t('runs.pager')}>
+            <button type="button" className="icon-btn" aria-label={t('runs.previous')}
               disabled={index <= 0} onClick={() => onPick(runs[index - 1].id)}>
               <ArrowLeft size={16} />
             </button>
             <span>{index + 1} / {runs.length}</span>
-            <button type="button" className="icon-btn" aria-label="Следующий запуск"
+            <button type="button" className="icon-btn" aria-label={t('runs.nextRun')}
               disabled={index >= runs.length - 1} onClick={() => onPick(runs[index + 1].id)}>
               <ArrowRight size={16} />
             </button>
           </div>
         )}
         {onClose && (
-          <button type="button" className="icon-btn" aria-label="Закрыть сведения о запуске" onClick={onClose}>
+          <button type="button" className="icon-btn" aria-label={t('runs.closeDetails')} onClick={onClose}>
             <X size={20} />
           </button>
         )}
@@ -451,32 +459,32 @@ function RunDetails({ runs, run, teams, onPick, onNavigate, onClose, names, cata
         <section className="ap-section ap-run-intro">
           <div className="ap-row ap-run-meta">
             <StatusMark run={run} />
-            <span title={run.cwd || undefined}>{run.cwd ? shortFolderName(run.cwd) : 'Поручение'}</span>
+            <span title={run.cwd || undefined}>{run.cwd ? shortFolderName(run.cwd) : t('runs.task')}</span>
             <span className="ap-grow" />
             <span className="ap-run-elapsed">{formatClock(elapsedMs(run, nowMs))}</span>
           </div>
-          <h3>{run.task || 'Поручение без названия'}</h3>
+          <h3>{run.task || t('runs.untitled')}</h3>
           {typeof run.readOnly === 'boolean' && (
             <div className="ap-row ap-run-access">
               <ScopeIcon size={16} />
-              {run.readOnly ? 'Только чтение' : run.fullAccess ? 'Полный доступ' : 'Правки разрешены'}
+              {run.readOnly ? t('runs.readOnly') : run.fullAccess ? t('runs.fullAccess') : t('runs.editsAllowed')}
             </div>
           )}
           {quiet && <p className="ap-run-note" data-tone={quiet.tone}>{quiet.label}</p>}
           {(run.status === 'stale' || run.status === 'abandoned') && run.updatedAt && (
-            <p className="ap-run-note">Последняя запись {formatShortDateTime(run.updatedAt)}</p>
+            <p className="ap-run-note">{t('runs.lastEntry', { time: formatShortDateTime(run.updatedAt) })}</p>
           )}
         </section>
         {error && (
           <section className="ap-section ap-run-result">
-            <h3>{blocked ? 'Почему заблокирован' : ENDED_BADLY.has(run.status) ? 'Почему не получилось' : 'Ошибка'}</h3>
+            <h3>{blocked ? t('runs.whyBlocked') : ENDED_BADLY.has(run.status) ? t('runs.whyFailed') : t('runs.error')}</h3>
             <p className={blocked ? undefined : 'ap-run-error'}>{error}</p>
           </section>
         )}
-        {summary && <RunSummary key={run.id} text={summary} title={blocked ? 'Частичный результат' : undefined} />}
+        {summary && <RunSummary key={run.id} text={summary} title={blocked ? t('runs.partial') : undefined} />}
         {(run.model || hasSelection) && (
           <section className="ap-section ap-run-model">
-            <h3>{selection?.reason && !requested ? 'Почему эта модель' : hasSelection ? 'Выбор модели' : 'Модель'}</h3>
+            <h3>{selection?.reason && !requested ? t('runs.whyModel') : hasSelection ? t('runs.modelChoice') : t('runs.model')}</h3>
             {run.model && (
               <button type="button" className="ap-link ap-run-model-link" onClick={() => onNavigate('models', run.model)}>
                 <ModelGlyph modelId={run.model} agentId={run.agent} size={27} catalog={catalog} />
@@ -486,20 +494,20 @@ function RunDetails({ runs, run, teams, onPick, onNavigate, onClose, names, cata
             )}
             {requested && (
               <p className="ap-run-note">
-                {lead?.smart ? 'Primary Agent выбрал' : selection.mode === 'explicit' ? 'Запрошена' : 'Изначально предложена'} {modelLabel(requested, catalog)}
+                {t(lead?.smart ? 'runs.leadChose' : selection.mode === 'explicit' ? 'runs.requested' : 'runs.proposed', { model: modelLabel(requested, catalog) })}
               </p>
             )}
             {lead?.smart && !requested && <p className="ap-run-note">{mode}</p>}
             {lead?.replaced && (
-              <p className="ap-run-note" data-tone="warn">Модель заменена{lead.cause && `: ${lowerFirst(lead.cause)}`}</p>
+              <p className="ap-run-note" data-tone="warn">{lead.cause ? t('runs.replacedWhy', { reason: lowerFirst(lead.cause) }) : t('runs.replaced')}</p>
             )}
             {lead && tags.length > 0 && (
               <p className="ap-run-note">
-                {lead.replaced ? 'Теги предложенной модели' : lead.smart ? 'Совпавшие теги' : 'Primary Agent выбрал по тегам'}
+                {lead.replaced ? t('runs.proposedTags') : lead.smart ? t('runs.matchedTags') : t('runs.leadByTags')}
               </p>
             )}
             {tags.length > 0 && (
-              <ul className="ap-run-tags" aria-label="Учтённые теги">
+              <ul className="ap-run-tags" aria-label={t('runs.usedTags')}>
                 {tags.map((tag) => <li className="ap-tag match" key={tag}>{tag}</li>)}
               </ul>
             )}
@@ -514,7 +522,7 @@ function RunDetails({ runs, run, teams, onPick, onNavigate, onClose, names, cata
       {run.executor && cardIds.has(run.executor) && (
         <footer className="ap-run-footer">
           <button type="button" className="ap-button" onClick={() => onNavigate('executor', run.executor)}>
-            <ListOrdered size={17} aria-hidden="true" /> Открыть субагента
+            <ListOrdered size={17} aria-hidden="true" /> {t('runs.openSubagent')}
           </button>
         </footer>
       )}
@@ -526,7 +534,7 @@ function RunDetails({ runs, run, teams, onPick, onNavigate, onClose, names, cata
 // `placeholder` replaces the list and the details when there is nothing to show.
 export function RunsView({
   runs = EMPTY_RUNS, total, period, pagingDisabled = false, onLoadMore, runId, onPick, onNavigate, onClose, scheme, catalog, nowMs = Date.now(),
-  teams = EMPTY_RUNS, title = 'Запуски', actions, before, after, placeholder,
+  teams = EMPTY_RUNS, title = t('runs.title'), actions, before, after, placeholder,
 }) {
   const [activeOnly, setActiveOnly] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(true);
@@ -590,7 +598,7 @@ export function RunsView({
     try {
       await onLoadMore(request.signal);
     } catch (err) {
-      if (!request.signal.aborted) setMoreError(err?.message || 'ошибка чтения');
+      if (!request.signal.aborted) setMoreError({ message: err?.message });
     } finally {
       if (!request.signal.aborted) setLoadingMore(false);
     }
@@ -605,33 +613,33 @@ export function RunsView({
         </header>
         {before}
         {placeholder || (
-          <section className="ap-run-section" aria-label="Запуски субагентов" ref={listRef}>
+          <section className="ap-run-section" aria-label={t('runs.listLabel')} ref={listRef}>
             <header className="ap-run-list-head">
-              <h2>Запуски</h2>
-              <div className="ap-run-filters" role="group" aria-label="Фильтр запусков">
+              <h2>{t('runs.title')}</h2>
+              <div className="ap-run-filters" role="group" aria-label={t('runs.filterLabel')}>
                 <button type="button" aria-pressed={!activeOnly} onClick={() => setActiveOnly(false)}>
-                  Все <span>· {allCount}</span>
+                  {t('runs.all')} <span>· {allCount}</span>
                 </button>
                 <button type="button" aria-pressed={activeOnly} onClick={() => setActiveOnly(true)}>
-                  В работе <span>· {activeRuns.length}</span>
+                  {t('runs.running')} <span>· {activeRuns.length}</span>
                 </button>
               </div>
             </header>
             {!visible.length ? (
               <div className="ap-run-list-empty">
                 <Activity size={23} />
-                <p>{activeOnly ? 'Сейчас субагенты не запущены.' : 'Пока нет запусков субагентов.'}</p>
+                <p>{activeOnly ? t('runs.noneActive') : t('runs.empty')}</p>
               </div>
             ) : (
               <table className="ap-run-table">
                 <colgroup><col /><col /><col /><col /><col /></colgroup>
                 <thead>
-                  <tr><th scope="col">Поручение</th><th scope="col">Модель</th><th scope="col">Аккаунт</th>
-                    <th scope="col">Начало</th><th scope="col">Время</th></tr>
+                  <tr><th scope="col">{t('runs.task')}</th><th scope="col">{t('runs.model')}</th><th scope="col">{t('runs.account')}</th>
+                    <th scope="col">{t('runs.started')}</th><th scope="col">{t('runs.duration')}</th></tr>
                 </thead>
                 <tbody>
                   {shown.map((run) => {
-                    const task = run.task || 'Поручение без названия';
+                    const task = run.task || t('runs.untitled');
                     const subtitle = [run.orchestrator && agentLabel(run.orchestrator, catalog),
                       run.cwd && shortFolderName(run.cwd)].filter(Boolean).join(' · ');
                     const name = modelLabel(run.model, catalog);
@@ -672,24 +680,24 @@ export function RunsView({
                         </span>
                           {lead?.replaced && (
                             <small className="ap-run-replaced" data-tone="warn" title={lead.cause || undefined}>
-                              Вместо {lead.replaced}
+                              {t('runs.insteadOf', { model: lead.replaced })}
                             </small>
                           )}
                           {effort && (
                             <small className="ap-run-effort-cell" title={run.effortTurns?.length
-                              ? `Обращений — ${run.effortTurns.length}. Последний выбор — ${effortText(effort)}`
-                              : `В отчёте — ${effortText(effort)}`}>
-                              Effort · {isDefaultEffort(effort) ? effortText(effort) : effort}
+                              ? t('runs.effortHistory', { total: run.effortTurns.length, effort: effortText(effort) })
+                              : t('runs.effortReported', { effort: effortText(effort) })}>
+                              {t('runs.effortCell', { effort: isDefaultEffort(effort) ? effortText(effort) : effort })}
                             </small>
                           )}
                         </td>
-                        <td className="ap-run-source" title={from ? `${account}, переезд с ${from}` : account}>
+                        <td className="ap-run-source" title={from ? t('runs.accountMoved', { account, from }) : account}>
                           {account}
                           {/* Several agents share one local server, so the row names the one that ran. */}
                           {run.agent && names.local.has(sourceOf(run, names)) && (
                             <small className="ap-run-agent"><AgentGlyph agentId={run.agent} size={12} /> {agentLabel(run.agent, catalog)}</small>
                           )}
-                          {from && <small>переезд с {from}</small>}
+                          {from && <small>{t('runs.movedFrom', { from })}</small>}
                         </td>
                         <td>
                           <time dateTime={run.startedAt || undefined} title={formatShortDateTime(run.startedAt) || undefined}>
@@ -709,11 +717,11 @@ export function RunsView({
             )}
             {(hidden > 0 || unloaded > 0) && (
               <div className="ap-run-more">
-                <span data-testid="runs-count">Показаны {shown.length} из {visibleCount}</span>
-                {moreError && <span className="ap-run-more-error" role="alert">Не удалось загрузить: {moreError}</span>}
+                <span data-testid="runs-count">{t('runs.shown', { shown: shown.length, total: visibleCount })}</span>
+                {moreError && <span className="ap-run-more-error" role="alert">{t('runs.loadFailed', { error: moreError.message || t('runs.readError') })}</span>}
                 {next > 0 && (
                   <button type="button" className="ap-button" aria-disabled={moreDisabled || undefined} onClick={showMore}>
-                    {loadingMore ? 'Загружаю…' : `Показать ещё ${next}`}
+                    {loadingMore ? t('runs.loading') : t('runs.showMore', { next })}
                   </button>
                 )}
               </div>

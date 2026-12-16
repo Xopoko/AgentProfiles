@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { clearCatalogCache, resolveAgentBinary } from './catalog.mjs';
 import { HIDDEN_ENV, createContext, isFile, readJsonFile } from './paths.mjs';
+import { message } from './messages.mjs';
 
 const CHECK_CACHE_MS = 60 * 60_000;
 const CHECK_TIMEOUT_MS = 20_000;
@@ -64,10 +65,10 @@ async function npmInstall(ctx, agentId, bin) {
 async function firstLine(ctx, cmd, args) {
   const res = await ctx.runCommand(cmd, args, { env: probeEnv(ctx), timeoutMs: CHECK_TIMEOUT_MS });
   if (res.exitCode !== 0) {
-    throw new Error((res.stderr || res.stdout || '').trim().slice(0, 400) || `Код выхода ${res.exitCode}.`);
+    throw new Error((res.stderr || res.stdout || '').trim().slice(0, 400) || message('core.updateExitCode', 'Код выхода {code}.', { code: res.exitCode }));
   }
   const text = `${res.stdout}\n${res.stderr}`.trim();
-  if (!versionNumber(text)) throw new Error('Не удалось узнать версию программы.');
+  if (!versionNumber(text)) throw new Error(message('core.updateVersionUnknown', 'Не удалось узнать версию программы.'));
   return text;
 }
 
@@ -79,7 +80,7 @@ async function checkAgent(ctx, agentId) {
   if (npm) {
     const res = await firstLine(ctx, npmCommand(ctx), ['view', npm.pkg, 'version']);
     const latest = versionNumber(res);
-    if (!versionNumber(npm.current)) throw new Error('Не удалось узнать установленную версию.');
+    if (!versionNumber(npm.current)) throw new Error(message('core.updateInstalledUnknown', 'Не удалось узнать установленную версию.'));
     return { installed: true, via: 'npm', current: npm.current, latest, available: isNewer(latest, npm.current) };
   }
 
@@ -102,13 +103,13 @@ async function checkAgent(ctx, agentId) {
       current,
       latest: failed ? null : current,
       available: failed,
-      ...(failed && { error: last.message || 'Не удалось обновить программу.' }),
+      ...(failed && { error: last.message || message('core.updateFailed', 'Не удалось обновить программу.') }),
       ...(failed && typeof last.message === 'string' ? { note: last.message } : {}),
     };
   }
 
   const res = await firstLine(ctx, bin, ['--version']);
-  return { installed: true, via: 'self', current: versionNumber(res), latest: null, available: false, note: 'Обновляется самостоятельно.' };
+  return { installed: true, via: 'self', current: versionNumber(res), latest: null, available: false, note: message('core.updateAutomatic', 'Обновляется самостоятельно.') };
 }
 
 /**
@@ -142,9 +143,9 @@ export async function checkUpdates(envOpts = {}) {
  */
 export async function updateAgent(agentId, envOpts = {}) {
   const ctx = createContext(envOpts);
-  if (!UPDATERS[agentId]) return { ok: false, error: 'Этот агент отсюда не обновляется.' };
+  if (!UPDATERS[agentId]) return { ok: false, error: message('core.updateUnsupported', 'Этот агент отсюда не обновляется.') };
   const bin = await resolveAgentBinary(ctx, agentId);
-  if (!bin) return { ok: false, error: 'Агент не установлен.' };
+  if (!bin) return { ok: false, error: message('core.updateNotInstalled', 'Агент не установлен.') };
 
   const npm = await npmInstall(ctx, agentId, bin);
   const [cmd, args] = npm ? [npmCommand(ctx), ['install', '-g', `${npm.pkg}@latest`]] : [bin, ['update']];
@@ -158,6 +159,6 @@ export async function updateAgent(agentId, envOpts = {}) {
     clearCatalogCache();
   }
   const output = `${res.stdout}\n${res.stderr}`.trim().slice(-2000);
-  if (res.exitCode !== 0) return { ok: false, error: output || `Обновление завершилось с кодом ${res.exitCode}.` };
+  if (res.exitCode !== 0) return { ok: false, error: output || message('core.updateExit', 'Обновление завершилось с кодом {code}.', { code: res.exitCode }) };
   return { ok: true, output };
 }

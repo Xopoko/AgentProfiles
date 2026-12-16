@@ -1,6 +1,8 @@
 @import '@fontsource-variable/onest';
 
 :root {
+  --inline-sign: 1;
+  --inline-end: to right;
   color-scheme: light dark;
   --titlebar-h: 64px;
   --titlebar-bg: light-dark(#f6f7fb, #18191f);
@@ -159,7 +161,7 @@ svg { flex: none; display: block; }
   content: "";
   position: absolute;
   top: 2px;
-  left: 2px;
+  inset-inline-start: 2px;
   width: 14px;
   height: 14px;
   border-radius: 50%;
@@ -169,10 +171,10 @@ svg { flex: none; display: block; }
 }
 
 .switch[aria-checked="true"] { background: var(--switch-on); }
-.switch[aria-checked="true"]::after { transform: translateX(14px); }
+.switch[aria-checked="true"]::after { transform: translateX(calc(14px * var(--inline-sign))); }
 .switch.sm { width: 26px; height: 16px; border-radius: 8px; }
 .switch.sm::after { width: 12px; height: 12px; }
-.switch.sm[aria-checked="true"]::after { transform: translateX(10px); }
+.switch.sm[aria-checked="true"]::after { transform: translateX(calc(10px * var(--inline-sign))); }
 
 .notice {
   display: flex;
@@ -216,7 +218,7 @@ svg { flex: none; display: block; }
 .error-box-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 4px; }
 .error-box .btn svg { color: inherit; }
 .app-crash { height: 100%; border-radius: 0; box-shadow: none; }
-.inspector { border-left: 1px solid var(--line); }
+.inspector { border-inline-start: 1px solid var(--line); }
 .inspector {
   min-width: 0;
   min-height: 0;
@@ -412,7 +414,7 @@ svg { flex: none; display: block; }
   font-variant-numeric: tabular-nums;
 }
 .insp-stat-line span { color: var(--text-3); }
-.insp-stat-line strong { font-weight: 550; text-align: right; }
+.insp-stat-line strong { font-weight: 550; text-align: end; }
 .insp-stat-line.is-danger strong { color: var(--danger); }
 
 .rules-editor { display: flex; flex-direction: column; gap: 8px; }
@@ -542,3 +544,18 @@ svg { flex: none; display: block; }
 .app-banner .btn { flex: none; }
 .app-banner[data-tone="info"] { background: var(--surface); }
 .app-banner[data-tone="info"] > svg { color: var(--accent); }
+
+:root[dir="rtl"] {
+  --inline-sign: -1;
+  --inline-end: to left;
+}
+
+[dir="rtl"] :is(.lucide-arrow-left, .lucide-arrow-right, .lucide-chevron-right,
+  .lucide-chevron-left, .lucide-panel-right-close, .lucide-undo-2, .lucide-redo-2) {
+  scale: -1 1;
+}
+
+[dir="rtl"] :is(code, kbd, input[type="url"], .hv-chart-body svg) {
+  direction: ltr;
+  unicode-bidi: isolate;
+}

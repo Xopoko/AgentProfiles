@@ -15,7 +15,7 @@
 
 /* Title */
 .accounts-view .ap-side-title { flex: none; min-height: 60px; padding: 8px 12px 8px var(--ap-pad); gap: 10px; }
-.accounts-view .ap-side-title:has([data-testid="accounts-back"]) { padding-left: 10px; }
+.accounts-view .ap-side-title:has([data-testid="accounts-back"]) { padding-inline-start: 10px; }
 .accounts-view .ap-side-title .icon-btn { width: 32px; height: 32px; }
 .accounts-view .ap-side-title h2 { font-size: 18px; font-weight: 610; line-height: 1.3; letter-spacing: -.025em; }
 .accounts-view .ap-side-title h2:focus { outline: none; }
@@ -31,7 +31,7 @@
   color: var(--text-3);
   font-size: 12.5px;
 }
-.accounts-refresh { gap: 6px; min-height: 28px; margin-right: -8px; padding: 4px 8px; font-size: 12.5px; }
+.accounts-refresh { gap: 6px; min-height: 28px; margin-inline-end: -8px; padding: 4px 8px; font-size: 12.5px; }
 .accounts-refresh:disabled { color: var(--text-3); }
 .accounts-view .accounts-status .accounts-message { margin-top: 2px; overflow-wrap: anywhere; }
 
@@ -40,7 +40,7 @@
 .accounts-search svg {
   position: absolute;
   top: 50%;
-  left: 11px;
+  inset-inline-start: 11px;
   translate: 0 -50%;
   pointer-events: none;
   color: var(--text-3);
@@ -53,7 +53,8 @@
   border: 1px solid var(--line-strong);
   border-radius: 9px;
   background: var(--well);
-  padding: 6px 10px 6px 34px;
+  padding: 6px 10px;
+  padding-inline-start: 34px;
   color: var(--text);
   font-size: 13.5px;
 }
@@ -86,8 +87,8 @@
   content: "";
   position: absolute;
   top: 0;
-  right: 10px;
-  left: 48px;
+  inset-inline-end: 10px;
+  inset-inline-start: 48px;
   border-top: 1px solid var(--line);
 }
 .accounts-source-main { flex: 1; min-width: 0; }
@@ -104,7 +105,7 @@
   border-radius: 5px;
   background: none;
   color: inherit;
-  text-align: left;
+  text-align: start;
 }
 .accounts-view .accounts-source-open:focus-visible { outline-offset: 2px; }
 .accounts-source-open strong { flex: 1; min-width: 0; font-size: 14.5px; font-weight: 560; letter-spacing: -.02em; }
@@ -128,8 +129,8 @@
 /* Services and programs */
 .accounts-service { display: flex; flex-wrap: wrap; align-items: center; gap: 1px 10px; padding: 7px 0; }
 .accounts-service strong { font-size: 14px; font-weight: 540; }
-.accounts-service-state { margin-left: auto; color: var(--text-2); font-size: 13px; }
-.accounts-service small { flex-basis: 100%; padding-left: 18px; overflow-wrap: anywhere; }
+.accounts-service-state { margin-inline-start: auto; color: var(--text-2); font-size: 13px; }
+.accounts-service small { flex-basis: 100%; padding-inline-start: 18px; overflow-wrap: anywhere; }
 .ap-dot[data-up="false"] { background: var(--danger); }
 .ap-dot[data-up="false"] ~ .accounts-service-state { color: var(--danger); font-weight: 520; }
 
@@ -189,9 +190,9 @@
 .accounts-view .accounts-limits.lb-text:has(.lb-dash, .lb-mark) { display: flex; }
 .accounts-view .lb-regular { grid-template-columns: minmax(48px, max-content) minmax(60px, 1fr) 42px minmax(44px, auto); font-size: 13px; }
 .accounts-model-limit { margin-top: 10px; font-size: 13px; }
-.accounts-model-limit span:last-child { text-align: right; text-wrap: balance; }
+.accounts-model-limit span:last-child { text-align: end; text-wrap: balance; }
 .accounts-shared { flex-wrap: wrap; gap: 0 4px; margin-top: 12px; color: var(--text-2); font-size: 13px; }
-.accounts-shared .ap-link { max-width: 100%; padding: 4px 6px; font-size: 13px; white-space: normal; text-align: left; }
+.accounts-shared .ap-link { max-width: 100%; padding: 4px 6px; font-size: 13px; white-space: normal; text-align: start; }
 .accounts-view .accounts-detail { overflow-wrap: anywhere; }
 .accounts-detail-list { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 12px; margin-top: 10px; font-size: 13px; }
 .accounts-detail-list dt { color: var(--text-2); }
@@ -210,11 +211,11 @@
   border-radius: 8px;
   background: none;
   color: var(--text);
-  text-align: left;
+  text-align: start;
 }
 .accounts-model-link > span:not(.agent-glyph) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .accounts-model-link small { display: block; margin-top: 1px; }
-.accounts-model-link > svg { margin-left: auto; color: var(--text-3); }
+.accounts-model-link > svg { margin-inline-start: auto; color: var(--text-3); }
 .accounts-model-link:hover { background: var(--inset); }
 .accounts-model-link:hover > svg { color: var(--accent); }
 .accounts-view .accounts-add-agent { margin-top: 12px; max-width: 100%; padding-block: 6px; white-space: normal; }
@@ -234,7 +235,7 @@
 .accounts-reserve::-webkit-slider-runnable-track {
   height: 5px;
   border-radius: 5px;
-  background: linear-gradient(to right, var(--accent) var(--reserve-fill, 0%), var(--reserve-track) 0);
+  background: linear-gradient(var(--inline-end), var(--accent) var(--reserve-fill, 0%), var(--reserve-track) 0);
 }
 .accounts-reserve::-webkit-slider-thumb {
   appearance: none;

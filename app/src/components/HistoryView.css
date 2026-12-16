@@ -95,7 +95,7 @@
   color: var(--text-3);
   font-size: 13px;
   font-weight: 470;
-  text-align: left;
+  text-align: start;
   white-space: nowrap;
 }
 .hv-table th:first-child { width: auto; }
@@ -107,7 +107,7 @@
   vertical-align: middle;
 }
 .hv-table tbody tr:first-child td { border-top: 0; }
-.hv-table .num { text-align: right; white-space: nowrap; }
+.hv-table .num { text-align: end; white-space: nowrap; }
 .hv-table td strong, .hv-table td small {
   display: block;
   overflow: hidden;

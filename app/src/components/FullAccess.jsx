@@ -1,13 +1,14 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { ShieldAlert } from 'lucide-react';
 import { cardAccess } from '../domain/access.js';
+import { t } from '../i18n/index.js';
 import './Dialog.css';
 import './FullAccess.css';
 
-const OVER_HINTS = {
-  'read-only': 'в общих настройках выбрано «Только чтение».',
-  tasks: 'субагент берёт только задачи на чтение.',
-};
+function overHint(over, personal) {
+  if (over === 'read-only') return personal ? t('editor.accessIdleReadOnly') : t('editor.accessBlockedReadOnly');
+  return personal ? t('editor.accessIdleTasks') : t('editor.accessBlockedTasks');
+}
 
 function ConfirmDialog({ title, onCancel, onConfirm }) {
   const ref = useRef(null);
@@ -36,23 +37,23 @@ function ConfirmDialog({ title, onCancel, onConfirm }) {
         onCancel();
       }}
     >
-      <h2 id={`${uid}-title`}>Включить полный доступ?</h2>
+      <h2 id={`${uid}-title`}>{t('editor.accessConfirmTitle')}</h2>
       <div id={`${uid}-text`}>
         <p><strong>{title}</strong></p>
-        <p>Любая модель этого субагента сможет без подтверждения выполнять действия с правами вашей учётной записи.</p>
+        <p>{t('editor.accessConfirmText')}</p>
         <ul>
-          <li>Читать и менять файлы, в том числе вне проекта.</li>
-          <li>Удалять файлы и папки.</li>
-          <li>Запускать любые команды.</li>
+          <li>{t('editor.accessConfirmFiles')}</li>
+          <li>{t('editor.accessConfirmDelete')}</li>
+          <li>{t('editor.accessConfirmCommands')}</li>
         </ul>
         <p className="fa-note">
-          Задачи на чтение останутся без права записи. Отключение доступа не остановит уже запущенные команды.
+          {t('editor.accessConfirmNote')}
         </p>
       </div>
       <div className="ap-row">
         <div className="ap-grow" />
-        <button type="button" className="ap-button" data-autofocus="" onClick={onCancel}>Отмена</button>
-        <button type="button" className="ap-button fa-confirm" onClick={onConfirm}>Включить</button>
+        <button type="button" className="ap-button" data-autofocus="" onClick={onCancel}>{t('editor.cancel')}</button>
+        <button type="button" className="ap-button fa-confirm" onClick={onConfirm}>{t('editor.accessConfirm')}</button>
       </div>
     </dialog>
   );
@@ -69,25 +70,26 @@ export function FullAccess({ executor, sandbox, codexLead, title, onChange }) {
   if (over === 'global') {
     return (
       <section className="insp-section fa" data-testid="full-access">
-        <h3 className="insp-title"><ShieldAlert size={16} aria-hidden="true" /> Полный доступ у всех</h3>
-        <p className="row-hint">Включён в общих настройках, в том числе для этого субагента.</p>
+        <h3 className="insp-title"><ShieldAlert size={16} aria-hidden="true" /> {t('editor.accessGlobal')}</h3>
+        <p className="row-hint">{t('editor.accessGlobalHint')}</p>
         {personal && (
           <div>
-            <p className="row-hint">После смены общего режима у субагента останется своё разрешение.</p>
-            <button type="button" className="link-btn insp-link" onClick={() => onChange(false)}>Снять личное разрешение</button>
+            <p className="row-hint">{t('editor.accessPersonalKept')}</p>
+            <button type="button" className="link-btn insp-link" onClick={() => onChange(false)}>{t('editor.accessPersonalRemove')}</button>
           </div>
         )}
       </section>
     );
   }
 
-  const hint = over ? `${personal ? 'Сейчас не действует' : 'Недоступен'}, поскольку ${OVER_HINTS[over]}`
-    : `Разрешить запись вне проекта и выполнение команд без подтверждения. Только для задач с правом записи.${
-      codexLead ? ' В Codex требуется полный доступ.' : executor.agent === 'claude-code' ? ' Встроенные субагенты Claude наследуют права главного агента.' : ''}`;
+  const hint = over ? overHint(over, personal) : [
+    t('editor.accessHint'),
+    codexLead ? t('editor.accessHintCodex') : executor.agent === 'claude-code' ? t('editor.accessHintClaude') : '',
+  ].filter(Boolean).join(' ');
   return (
     <section className={`insp-section fa${active ? ' is-active' : ''}`} data-testid="full-access">
       <div className="switch-row">
-        <h3 className="insp-title" id={`${uid}-label`}><ShieldAlert size={16} aria-hidden="true" /> Полный доступ</h3>
+        <h3 className="insp-title" id={`${uid}-label`}><ShieldAlert size={16} aria-hidden="true" /> {t('editor.access')}</h3>
         <button
           type="button"
           className="switch"

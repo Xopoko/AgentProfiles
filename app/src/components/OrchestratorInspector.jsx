@@ -10,6 +10,7 @@ import {
   modelEfforts,
   modelLabel,
 } from '../domain/catalog.js';
+import { t } from '../i18n/index.js';
 import { AgentGlyph } from './nodes/AgentGlyph.jsx';
 
 export function OrchestratorInspector({ orchestrator, sources, catalog, headingId, onClose, onMutate }) {
@@ -46,7 +47,7 @@ export function OrchestratorInspector({ orchestrator, sources, catalog, headingI
       <div className="panel-head">
         <AgentGlyph agentId={orchestrator.agent} size={21} />
         <h2 id={headingId} ref={headingRef} tabIndex={-1}>{name}</h2>
-        <button type="button" className="icon-btn" onClick={onClose} aria-label="Закрыть инспектор">
+        <button type="button" className="icon-btn" onClick={onClose} aria-label={t('catalog.close')}>
           <X size={15} />
         </button>
       </div>
@@ -55,10 +56,10 @@ export function OrchestratorInspector({ orchestrator, sources, catalog, headingI
         <div className="insp-section">
           <div className="switch-row">
             <div>
-              <div className="row-label" id={`${headingId}-switch`}>Запускать субагентов из {name}</div>
+              <div className="row-label" id={`${headingId}-switch`}>{t('catalog.primary.allow', { name })}</div>
               <div className="row-hint" id={`${headingId}-switch-hint`}>
-                Выключено — {name} выполняет поручения сам.
-                {isCodex && ' Включение добавляет MCP-мост в ~/.codex/config.toml.'}
+                {t('catalog.primary.offHint', { name })}
+                {isCodex && ` ${t('catalog.primary.codexBridge')}`}
               </div>
             </div>
             <button
@@ -70,7 +71,7 @@ export function OrchestratorInspector({ orchestrator, sources, catalog, headingI
               aria-describedby={`${headingId}-switch-hint`}
               onClick={() =>
                 updateOrch(
-                  isOff ? `${name} запускает субагентов` : `${name} больше не запускает субагентов`,
+                  isOff ? t('catalog.primary.enabled', { name }) : t('catalog.primary.disabled', { name }),
                   (o) => {
                     if (isOff) delete o.off;
                     else o.off = true;
@@ -83,23 +84,23 @@ export function OrchestratorInspector({ orchestrator, sources, catalog, headingI
 
         <div className="insp-section insp-fields">
           <div className="field">
-            <span>Агент</span>
+            <span>{t('catalog.agent.generic')}</span>
             <div className="insp-static">{name}</div>
           </div>
 
           <label className="field">
-            <span>Аккаунт</span>
+            <span>{t('catalog.primary.account')}</span>
             <select
               value={orchestrator.source || ''}
               onChange={(e) =>
-                updateOrch('Аккаунт Primary Agent изменён', (o) => {
+                updateOrch(t('catalog.primary.accountChanged'), (o) => {
                   o.source = e.target.value;
                 })
               }
             >
               {!sourceList.some((s) => s.id === orchestrator.source) && (
                 <option value={orchestrator.source || ''} disabled>
-                  {orchestrator.source ? `Аккаунт не найден: ${orchestrator.source}` : 'Аккаунт не выбран'}
+                  {orchestrator.source ? t('catalog.primary.accountMissing', { id: orchestrator.source }) : t('catalog.primary.accountNone')}
                 </option>
               )}
               {sourceList.map((s) => (
@@ -113,11 +114,11 @@ export function OrchestratorInspector({ orchestrator, sources, catalog, headingI
 
         <div className="insp-section">
           <div className="field-row">
-            <span className="sec-label">{isCodex ? 'Модель и рассуждение' : 'Цепочка моделей'}</span>
+            <span className="sec-label">{isCodex ? t('catalog.primary.modelEffort') : t('catalog.primary.chain')}</span>
           </div>
-          {isCodex && <div className="row-hint">Первая модель и рассуждение записываются в ~/.codex/config.toml.</div>}
+          {isCodex && <div className="row-hint">{t('catalog.primary.codexConfig')}</div>}
           {orchestrator.agent === 'claude-code' && (
-            <div className="row-hint">Первая модель станет моделью Claude Code по умолчанию (~/.claude/settings.json).</div>
+            <div className="row-hint">{t('catalog.primary.claudeConfig')}</div>
           )}
 
           <div className="chain-editor">
@@ -132,9 +133,9 @@ export function OrchestratorInspector({ orchestrator, sources, catalog, headingI
                       className="switch sm"
                       role="switch"
                       aria-checked={!entry.off}
-                      aria-label={`${modelLabel(entry.model, catalog)}: вкл/выкл`}
+                      aria-label={t('catalog.primary.modelToggle', { model: modelLabel(entry.model, catalog) })}
                       onClick={() =>
-                        updateOrch('Цепочка обновлена', (o) => {
+                        updateOrch(t('catalog.primary.chainUpdated'), (o) => {
                           if (o.models[idx].off) delete o.models[idx].off;
                           else o.models[idx].off = true;
                         })
@@ -149,11 +150,11 @@ export function OrchestratorInspector({ orchestrator, sources, catalog, headingI
                             className="icon-btn xs"
                             disabled={idx === 0}
                             onClick={() =>
-                              updateOrch('Порядок цепочки изменён', (o) => {
+                              updateOrch(t('catalog.primary.chainReordered'), (o) => {
                                 [o.models[idx - 1], o.models[idx]] = [o.models[idx], o.models[idx - 1]];
                               })
                             }
-                            aria-label="Выше"
+                            aria-label={t('catalog.primary.up')}
                           >
                             <ArrowUp size={12} />
                           </button>
@@ -162,11 +163,11 @@ export function OrchestratorInspector({ orchestrator, sources, catalog, headingI
                             className="icon-btn xs"
                             disabled={idx === models.length - 1}
                             onClick={() =>
-                              updateOrch('Порядок цепочки изменён', (o) => {
+                              updateOrch(t('catalog.primary.chainReordered'), (o) => {
                                 [o.models[idx + 1], o.models[idx]] = [o.models[idx], o.models[idx + 1]];
                               })
                             }
-                            aria-label="Ниже"
+                            aria-label={t('catalog.primary.down')}
                           >
                             <ArrowDown size={12} />
                           </button>
@@ -177,11 +178,11 @@ export function OrchestratorInspector({ orchestrator, sources, catalog, headingI
                         className="icon-btn xs"
                         disabled={models.length <= 1}
                         onClick={() =>
-                          updateOrch(`Убрана модель ${modelLabel(entry.model, catalog)}`, (o) => {
+                          updateOrch(t('catalog.primary.modelRemoved', { model: modelLabel(entry.model, catalog) }), (o) => {
                             o.models.splice(idx, 1);
                           })
                         }
-                        aria-label="Удалить из цепочки"
+                        aria-label={t('catalog.primary.removeModel')}
                       >
                         <Trash2 size={12} />
                       </button>
@@ -190,18 +191,18 @@ export function OrchestratorInspector({ orchestrator, sources, catalog, headingI
 
                   {(effList.length > 0 || entry.effort) && (
                     <div className="chain-row-effort">
-                      <span>рассуждение</span>
+                      <span>{t('catalog.primary.effort')}</span>
                       <select
                         value={entry.effort || ''}
                         onChange={(e) => {
                           const val = e.target.value;
-                          updateOrch('Рассуждение изменено', (o) => {
+                          updateOrch(t('catalog.primary.effortChanged'), (o) => {
                             if (val) o.models[idx].effort = val;
                             else delete o.models[idx].effort;
                           });
                         }}
                       >
-                        <option value="">по умолчанию</option>
+                        <option value="">{t('catalog.primary.defaultEffort')}</option>
                         {(effList.length ? effList : EFFORTS).map((ef) => (
                           <option key={ef} value={ef}>
                             {effortLabel(ef)}
@@ -217,7 +218,7 @@ export function OrchestratorInspector({ orchestrator, sources, catalog, headingI
 
           <div className="add-row">
             <select value={addValue} onChange={(e) => setAddModelId(e.target.value)} disabled={!addable.length}>
-              {!addable.length && <option value="">Нет моделей для добавления</option>}
+              {!addable.length && <option value="">{t('catalog.primary.noModels')}</option>}
               {addable.map((m) => (
                 <option key={m.id} value={m.id}>
                   {modelLabel(m.id, catalog)}
@@ -228,10 +229,10 @@ export function OrchestratorInspector({ orchestrator, sources, catalog, headingI
               type="button"
               className="btn btn-sm"
               disabled={!addValue}
-              aria-label="Добавить модель в цепочку"
+              aria-label={t('catalog.primary.addModel')}
               onClick={() => {
                 if (!addValue) return;
-                updateOrch(`Добавлена модель ${modelLabel(addValue, catalog)}`, (o) => {
+                updateOrch(t('catalog.primary.modelAdded', { model: modelLabel(addValue, catalog) }), (o) => {
                   if (o.models.some((m) => m?.model === addValue)) return;
                   const defEff = isCodex ? defaultEffortFor(addValue, orchestrator.agent, catalog) : undefined;
                   o.models.push(defEff ? { model: addValue, effort: defEff } : { model: addValue });

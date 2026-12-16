@@ -1,11 +1,13 @@
+import { t } from '../i18n/index.js';
+
 function Outcomes({ label, stats }) {
   if (!stats?.n) return null;
   const { n, blocked, failed, p50s, session, effort } = stats;
   return (
     <div className="ms-group">
       <strong>{label} · {n}</strong>
-      {p50s != null && <span>Медиана {p50s} с</span>}
-      <small>Блокировки {blocked} · Ошибки {failed} · Повторы {session?.reused?.n ?? 0}</small>
+      {p50s != null && <span>{t('history.statsMedian', { seconds: p50s })}</span>}
+      <small>{t('history.statsOutcomes', { blocked, failed, reused: session?.reused?.n ?? 0 })}</small>
       {Object.keys(effort).length > 1 && (
         <small>{Object.entries(effort).map(([level, row]) => `${level} × ${row.n}`).join(' · ')}</small>
       )}
@@ -19,24 +21,24 @@ export function ModelStats({ data }) {
   const { terminal, sweep, rewrite } = benchmarks ?? {};
   return (
     <details className="ms" data-testid="model-stats">
-      <summary>История и бенчмарки</summary>
-      <Outcomes label="Чтение" stats={read} />
-      <Outcomes label="Запись" stats={write} />
-      <p>{read.n + write.n ? 'За 30 дней, до 200 отчётов. Медиана по завершённым задачам. Завершение не гарантирует правильность.' : 'За 30 дней нет данных о запусках.'}</p>
+      <summary>{t('history.statsTitle')}</summary>
+      <Outcomes label={t('history.statsRead')} stats={read} />
+      <Outcomes label={t('history.statsWrite')} stats={write} />
+      <p>{read.n + write.n ? t('history.statsScope') : t('history.statsNoRuns')}</p>
       {calibration && (
         <div className="ms-group">
           <strong>ExampleApp · {calibration.effort}</strong>
-          <small>Тесты × 3 · медиана {calibration.testSeconds} с</small>
-          <small>Правка с тестами × 1 · {calibration.editSeconds} с</small>
+          <small>{t('history.calibrationTests', { seconds: calibration.testSeconds })}</small>
+          <small>{t('history.calibrationEdit', { seconds: calibration.editSeconds })}</small>
         </div>
       )}
       {terminal && <p title={terminal.url}>Terminal-Bench 4.1 · {terminal.score}% ({terminal.effort})</p>}
-      {sweep && <p title={sweep.url}>SWE-sweep · {sweep.reward}%{sweep.parallel && ' с параллельным поиском'}</p>}
+      {sweep && <p title={sweep.url}>SWE-sweep · {sweep.reward}%{sweep.parallel && ` ${t('history.parallelSearch')}`}</p>}
       {rewrite && (
         <>
           <table>
             <caption title={rewrite.url}>VulcanBench · Frontier v4</caption>
-            <thead><tr><th>Effort</th><th>Прошли</th><th>Код</th><th>Мин</th></tr></thead>
+            <thead><tr><th>{t('history.colEffort')}</th><th>{t('history.colPassed')}</th><th>{t('history.colCode')}</th><th>{t('history.colMinutes')}</th></tr></thead>
             <tbody>{rewrite.levels.map((level, i) => (
               <tr key={level}>
                 <td>{level}</td><td>{rewrite.passed[i]}/{rewrite.n}</td>
@@ -45,11 +47,11 @@ export function ModelStats({ data }) {
             ))}</tbody>
           </table>
           <p>{rewrite.cli} · {benchmarks.asOf}</p>
-          {rewrite.opus48ReplyPct && <p>До 47,8% ответов дал Opus 4.8.</p>}
-          {rewrite.judged && <p>Для low и xhigh оценили код 22 из 23 решений.</p>}
+          {rewrite.opus48ReplyPct && <p>{t('history.opusReplies')}</p>}
+          {rewrite.judged && <p>{t('history.judgedCode')}</p>}
         </>
       )}
-      {!benchmarks && <p>Для этой модели и CLI нет сопоставимых публичных замеров.</p>}
+      {!benchmarks && <p>{t('history.noBenchmarks')}</p>}
     </details>
   );
 }

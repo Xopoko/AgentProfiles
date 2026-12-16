@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
+import { setAppMessages } from '../core/messages.mjs';
 import {
   loadScheme,
   readUsage,
@@ -55,6 +56,19 @@ function validScheme(home) {
 }
 
 describe('scheme load, validate, save, and usage locking', () => {
+  it('uses desktop translations for validation and restores standalone messages', () => {
+    const input = { version: 2, sources: [{ id: '$&/{id}', kind: 'unknown' }] };
+    const original = validateScheme(input);
+    try {
+      setAppMessages({ 'core.sourceKindUnknown': 'Unknown source type for {id}.' });
+      assert.ok(validateScheme(input).includes('Unknown source type for $&/{id}.'));
+      assert.deepEqual(validateScheme(null), ['Схема должна быть объектом с version = 2.']);
+    } finally {
+      setAppMessages(null);
+    }
+    assert.deepEqual(validateScheme(input), original);
+  });
+
   it('loads seeded scheme with etag=none when scheme.json does not exist', async () => {
     const tmp = await makeTempHome();
     try {

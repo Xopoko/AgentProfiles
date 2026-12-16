@@ -63,6 +63,9 @@ test('macOS install replaces only our bundle and includes the standalone launche
       'Resources/launcher/core/index.mjs', 'Resources/launcher/mcp.mjs', 'Resources/launcher/runners/index.mjs']) {
       expect(fs.existsSync(path.join(contents, file))).toBe(true);
     }
+    const language = JSON.parse(fs.readFileSync(path.join(contents, 'Resources/app/src/i18n/locales/fr.json'), 'utf8'));
+    expect(language['native.view']).toBe('Présentation');
+    expect(language['core.schemeVersion']).toBeTruthy();
     execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', bundle]);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });

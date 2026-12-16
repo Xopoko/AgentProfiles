@@ -34,7 +34,7 @@
   display: flex;
   align-items: center;
   gap: 14px;
-  text-align: left;
+  text-align: start;
   background: transparent;
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -69,7 +69,7 @@
 .add-agent small { color: var(--text-3); font-size: 13px; font-weight: 425; }
 .add-agent .add-list { flex: auto; min-height: 80px; overflow: auto; border: 1px solid var(--line); border-radius: 11px; }
 .add-account, .add-selected, .add-connect, .add-loading, .add-single {
-  display: flex; align-items: center; width: 100%; gap: 12px; padding: 10px 14px; text-align: left;
+  display: flex; align-items: center; width: 100%; gap: 12px; padding: 10px 14px; text-align: start;
 }
 .add-account, .add-connect, .add-programs button { border: 0; }
 .add-account + .add-account { border-top: 1px solid var(--line); }
@@ -97,6 +97,6 @@
 .add-agent .field, .add-agent select { min-width: 0; max-width: 100%; }
 .add-single { font-size: 14px; }
 .add-single svg { color: var(--accent); }
-.add-single small { margin-left: auto; }
+.add-single small { margin-inline-start: auto; }
 .add-loading, .add-problem { color: var(--text-2); font-size: 14px; line-height: 1.5; }
 .add-problem .ap-link { margin-top: 8px; }

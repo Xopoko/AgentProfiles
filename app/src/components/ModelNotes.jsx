@@ -3,6 +3,7 @@ import { Minus, Plus, X } from 'lucide-react';
 import { modelLabel, sameModel } from '../domain/catalog.js';
 import { routeMode } from '../domain/queue.js';
 import { buildProfiles, suggestedTags, updateModelProfile } from '../domain/selection.js';
+import { t } from '../i18n/index.js';
 import './ModelNotes.css';
 
 const MAX_TAGS = 32;
@@ -107,7 +108,7 @@ export function ModelNotes({ scheme, catalog, model, onMutate }) {
   function save(message, patch) {
     let enabled = false;
     if (patch.tags) tagsRef.current = patch.tags;
-    onMutate(() => (enabled ? 'Включён выбор по тегам' : message), (draft) => {
+    onMutate(() => (enabled ? t('editor.selectionOn') : message), (draft) => {
       enabled = updateModelProfile(draft, model, patch);
     });
   }
@@ -120,14 +121,14 @@ export function ModelNotes({ scheme, catalog, model, onMutate }) {
   function addTags(list) {
     const { added, left } = planTags(tagsRef.current, list);
     if (added.length) {
-      save(added.length === 1 ? `Тег «${added[0]}» добавлен` : `Добавлено тегов — ${added.length}`,
+      save(added.length === 1 ? t('editor.tagAdded', { tag: added[0] }) : t('editor.tagsAdded', { count: added.length }),
         { tags: [...tagsRef.current, ...added] });
     }
     return left;
   }
 
   function removeTag(index) {
-    save(`Тег «${tags[index]}» удалён`, { tags: tags.filter((_, position) => position !== index) });
+    save(t('editor.tagRemoved', { tag: tags[index] }), { tags: tags.filter((_, position) => position !== index) });
     inputRef.current?.focus();
   }
 
@@ -181,17 +182,17 @@ export function ModelNotes({ scheme, catalog, model, onMutate }) {
   const keepFocus = (event) => event.preventDefault();
 
   const { left } = planTags(tags, parseTags(value));
-  let hint = profile.executors.length > 1 ? `Общие для всех субагентов ${name}.` : 'Primary Agent сверяет с ними поручение.';
-  if (selection?.mode === 'local') hint = 'Локальная модель сверяет с ними поручение.';
-  if (selection?.mode === 'smart') hint = 'Primary Agent учитывает их вместе с измерениями и историей.';
-  if (left.some((tag) => tag.length > MAX_TAG_LENGTH)) hint = `Тег длиннее ${MAX_TAG_LENGTH} символов — сократите.`;
-  else if (left.length) hint = `Можно до ${MAX_TAGS} тегов. Сверх лимита — ${left.length}.`;
-  else if (value.trim()) hint = 'Enter — добавить, Esc — отменить. Можно через запятую.';
-  else if (!byTags) hint = selection ? 'В режиме «По порядку» теги не учитываются.' : 'Первый новый тег включит выбор по тегам.';
+  let hint = profile.executors.length > 1 ? t('editor.notesShared', { model: name }) : t('editor.notesPrimary');
+  if (selection?.mode === 'local') hint = t('editor.notesLocal');
+  if (selection?.mode === 'smart') hint = t('editor.notesSmart');
+  if (left.some((tag) => tag.length > MAX_TAG_LENGTH)) hint = t('editor.tagTooLong', { max: MAX_TAG_LENGTH });
+  else if (left.length) hint = t('editor.tagsOverLimit', { max: MAX_TAGS, extra: left.length });
+  else if (value.trim()) hint = t('editor.tagKeys');
+  else if (!byTags) hint = selection ? t('editor.tagsIgnored') : t('editor.firstTagEnables');
 
   return (
     <section className="mn" aria-labelledby="mn-title">
-      <h3 id="mn-title">Теги модели</h3>
+      <h3 id="mn-title">{t('editor.modelTags')}</h3>
       <p className={`mn-help${left.length ? ' is-warn' : ''}`} id="mn-help" aria-live="polite">{hint}</p>
       <form className="mn-tags" data-testid="model-tags" onSubmit={(event) => {
         event.preventDefault();
@@ -200,7 +201,7 @@ export function ModelNotes({ scheme, catalog, model, onMutate }) {
         {tags.map((tag, index) => (
           <span className="ap-tag match" key={`${tag}-${index}`}>
             <span title={tag}>{tag}</span>
-            <button type="button" className="icon-btn" aria-label={`Удалить тег «${tag}»`}
+            <button type="button" className="icon-btn" aria-label={t('editor.removeTag', { tag })}
               onMouseDown={keepFocus} onClick={() => removeTag(index)}>
               <X size={13} aria-hidden="true" />
             </button>
@@ -212,11 +213,11 @@ export function ModelNotes({ scheme, catalog, model, onMutate }) {
           autoComplete="off"
           value={value}
           readOnly={!canAdd && !value}
-          placeholder={canAdd ? '+ Тег' : `Лимит — ${MAX_TAGS}`}
-          aria-label="Новый тег"
+          placeholder={canAdd ? t('editor.addTag') : t('editor.tagLimit', { max: MAX_TAGS })}
+          aria-label={t('editor.newTag')}
           aria-describedby="mn-help"
           aria-invalid={left.length > 0}
-          title="Теги через запятую"
+          title={t('editor.tagsByComma')}
           data-testid="model-tag-input"
           onChange={(event) => setDraft(event.target.value)}
           onPaste={pasteTags}
@@ -238,11 +239,11 @@ export function ModelNotes({ scheme, catalog, model, onMutate }) {
           ))}
         </div>
       )}
-      {byTags && selection.useNotes === false && <p className="mn-help">Заметки сохранены, но сейчас при выборе учитываются только теги.</p>}
-      <NoteField key={`${profile.model}:strong`} field="strong" label="Сильные стороны" icon={Plus} value={profile.strong}
-        placeholder="Какие задачи лучше поручать этой модели?" onSave={(strong) => save('Заметка сохранена', { strong })} />
-      <NoteField key={`${profile.model}:avoid`} field="avoid" label="Ограничения" icon={Minus} value={profile.avoid}
-        placeholder="Когда лучше выбрать другую модель?" onSave={(avoid) => save('Заметка сохранена', { avoid })} />
+      {byTags && selection.useNotes === false && <p className="mn-help">{t('editor.notesUnused')}</p>}
+      <NoteField key={`${profile.model}:strong`} field="strong" label={t('editor.strengths')} icon={Plus} value={profile.strong}
+        placeholder={t('editor.strengthsPlaceholder')} onSave={(strong) => save(t('editor.noteSaved'), { strong })} />
+      <NoteField key={`${profile.model}:avoid`} field="avoid" label={t('editor.limitations')} icon={Minus} value={profile.avoid}
+        placeholder={t('editor.limitationsPlaceholder')} onSave={(avoid) => save(t('editor.noteSaved'), { avoid })} />
     </section>
   );
 }

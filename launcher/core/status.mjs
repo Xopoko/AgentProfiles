@@ -23,6 +23,7 @@ import {
   sourceReserve,
 } from './reserve.mjs';
 import { DEFAULT_STRATA_URL, planFromCodexAuth } from './seed.mjs';
+import { message } from './messages.mjs';
 
 const PROBE_TIMEOUT_MS = 15_000;
 const PROBE_CACHE_MS = 60_000;
@@ -157,7 +158,8 @@ async function probeCodexRateLimitsRpc(ctx, codexBin, codexHome) {
     };
 
     const timer = setTimeout(() => {
-      finish(reject, new Error('Таймаут опроса codex app-server (15 с).'));
+      const error = new Error(message('core.statusCodexTimeout', 'Таймаут опроса codex app-server (15 с).'));
+      finish(reject, Object.assign(error, { problem: 'timeout' }));
     }, PROBE_TIMEOUT_MS);
 
     child.on?.('error', (err) => {
@@ -171,7 +173,7 @@ async function probeCodexRateLimitsRpc(ctx, codexBin, codexHome) {
 
     child.on?.('exit', (code) => {
       if (!settled) {
-        const msg = stderr.trim() || `codex app-server завершился с кодом ${code}`;
+        const msg = stderr.trim() || message('core.statusCodexExit', 'codex app-server завершился с кодом {code}', { code });
         finish(reject, new Error(msg));
       }
     });
@@ -196,7 +198,7 @@ async function probeCodexRateLimitsRpc(ctx, codexBin, codexHome) {
         }
         if (msg?.id === 1) {
           if (msg.error) {
-            finish(reject, new Error(msg.error.message || 'Ошибка initialize'));
+            finish(reject, new Error(msg.error.message || message('core.statusCodexInitialize', 'Ошибка initialize')));
             return;
           }
           try {
@@ -210,7 +212,7 @@ async function probeCodexRateLimitsRpc(ctx, codexBin, codexHome) {
           }
         } else if (msg?.id === 2) {
           if (msg.error) {
-            finish(reject, new Error(msg.error.message || 'Ошибка чтения лимитов'));
+            finish(reject, new Error(msg.error.message || message('core.statusCodexLimits', 'Ошибка чтения лимитов')));
             return;
           }
           finish(resolve, msg.result);
@@ -301,7 +303,7 @@ export function parseAgyUsage(stdout) {
 
   const windows = [...primary, ...extra];
   if (windows.length === 0) {
-    return { ok: false, error: 'Не удалось разобрать вывод agy usage.' };
+    return { ok: false, error: message('core.statusAgyParse', 'Не удалось разобрать вывод agy usage.') };
   }
   return { ok: true, windows };
 }
@@ -312,7 +314,7 @@ export function parseAgyUsage(stdout) {
  */
 export function parseCopilotUserQuota(data) {
   if (!data || typeof data !== 'object') {
-    return { ok: false, error: 'Пустой ответ copilot_internal/user.' };
+    return { ok: false, error: message('core.statusCopilotEmpty', 'Пустой ответ copilot_internal/user.') };
   }
 
   const plan = capitalize(data.copilot_plan);
@@ -474,15 +476,15 @@ async function quotaProbe(ctx, key, fn) {
 
 async function probeGoogleQuota(ctx, agyBin) {
   return quotaProbe(ctx, 'google:agy', async () => {
-    if (!agyBin) return { ok: false, problem: 'not-installed', error: 'agy CLI не найден.' };
+    if (!agyBin) return { ok: false, problem: 'not-installed', error: message('core.statusAgyMissing', 'agy CLI не найден.') };
     try {
       const res = await ctx.runCommand(agyBin, ['usage'], {
         env: { ...ctx.env, ...HIDDEN_ENV },
         timeoutMs: PROBE_TIMEOUT_MS,
       });
-      if (res.exitCode === null) return { ok: false, problem: 'timeout', error: 'Не ответил вовремя' };
+      if (res.exitCode === null) return { ok: false, problem: 'timeout', error: message('core.statusTimeout', 'Не ответил вовремя') };
       if (res.exitCode !== 0) {
-        return { ok: false, error: res.stderr.trim() || `agy usage вернул код ${res.exitCode}` };
+        return { ok: false, error: res.stderr.trim() || message('core.statusAgyExit', 'agy usage вернул код {code}', { code: res.exitCode }) };
       }
       return parseAgyUsage(res.stdout);
     } catch (err) {
@@ -493,10 +495,10 @@ async function probeGoogleQuota(ctx, agyBin) {
 
 function copilotQuotaError(error, code) {
   if (code === 'ENOENT' || /spawn gh(?:\.exe)? ENOENT/i.test(error)) {
-    return { ok: false, problem: 'usage-not-reported', error: 'Остаток Copilot читается через GitHub CLI (gh), а он не установлен' };
+    return { ok: false, problem: 'usage-not-reported', error: message('core.statusGhMissing', 'Остаток Copilot читается через GitHub CLI (gh), а он не установлен') };
   }
   if (/\b(?:gh auth login|HTTP 401|not logged in|authentication required|bad credentials)\b/i.test(error)) {
-    return { ok: false, problem: 'usage-not-reported', error: 'Остаток Copilot читается через GitHub CLI (gh): войдите командой gh auth login' };
+    return { ok: false, problem: 'usage-not-reported', error: message('core.statusGhSignIn', 'Остаток Copilot читается через GitHub CLI (gh): войдите командой gh auth login') };
   }
   return { ok: false, error };
 }
@@ -512,9 +514,9 @@ async function probeCopilotQuota(ctx) {
     } catch (err) {
       return copilotQuotaError(err?.message ?? String(err), err?.code);
     }
-    if (res.exitCode === null) return { ok: false, problem: 'timeout', error: 'Не ответил вовремя' };
+    if (res.exitCode === null) return { ok: false, problem: 'timeout', error: message('core.statusTimeout', 'Не ответил вовремя') };
     if (res.exitCode !== 0) {
-      return copilotQuotaError(res.stderr.trim() || `gh api вернул код ${res.exitCode}`);
+      return copilotQuotaError(res.stderr.trim() || message('core.statusGhExit', 'gh api вернул код {code}', { code: res.exitCode }));
     }
     try {
       return parseCopilotUserQuota(JSON.parse(res.stdout));
@@ -598,15 +600,15 @@ async function probeOpenAiSource(ctx, codexBin, home, now, identity) {
   return quotaProbe(ctx, `openai:${home}:${identity ?? ''}`, async () => {
     const plan = await planFromCodexAuth(home);
     if (!(await isDir(home))) {
-      return { ok: false, ...(plan ? { plan } : {}), problem: 'home-missing', error: 'Папка аккаунта не найдена.' };
+      return { ok: false, ...(plan ? { plan } : {}), problem: 'home-missing', error: message('core.statusHomeMissing', 'Папка аккаунта не найдена.') };
     }
     if (!codexBin) {
-      return { ok: false, ...(plan ? { plan } : {}), problem: 'not-installed', error: 'Codex CLI не найден.' };
+      return { ok: false, ...(plan ? { plan } : {}), problem: 'not-installed', error: message('core.statusCodexMissing', 'Codex CLI не найден.') };
     }
     try {
       const rpcRes = await probeCodexRateLimitsRpc(ctx, codexBin, home);
       if (identity && identity !== await codexQuotaIdentity(home)) {
-        return { ok: false, error: 'Аккаунт Codex сменился во время проверки лимита.' };
+        return { ok: false, error: message('core.statusCodexChanged', 'Аккаунт Codex сменился во время проверки лимита.') };
       }
       return mapCodexRateLimits(rpcRes, { plan, now });
     } catch (err) {
@@ -614,6 +616,8 @@ async function probeOpenAiSource(ctx, codexBin, home, now, identity) {
         ok: false,
         ...(plan ? { plan } : {}),
         ...(!identity && !await readJsonFile(path.join(home, 'auth.json')) && { problem: 'not-logged-in' }),
+        // Set by our own timeout, whose text depends on the language.
+        ...(err?.problem && { problem: err.problem }),
         error: err instanceof Error ? err.message : String(err),
       };
     }
@@ -802,7 +806,7 @@ export async function status(envOpts = {}) {
         const key = src.keyEnv && await ctx.setting(src.keyEnv);
         return [src.id, {
           ok: false, problem: key ? 'usage-not-reported' : 'key-missing',
-          error: key ? 'нет данных' : src.keyEnv ? 'не задана переменная ' + src.keyEnv : 'Нет ключа',
+          error: key ? message('core.statusNoData', 'нет данных') : src.keyEnv ? message('core.statusKeyEnvMissing', 'не задана переменная {name}', { name: src.keyEnv }) : message('core.statusKeyMissing', 'Нет ключа'),
         }];
       }
 
@@ -842,7 +846,7 @@ export async function status(envOpts = {}) {
           {
             ok: false,
             problem: 'no-usage-yet',
-            error: 'нет данных',
+            error: message('core.statusNoData', 'нет данных'),
             exhaustedUntil: exh.exhaustedUntil,
             ...(hasLimits ? { models: claudeLimits } : {}),
           },
@@ -873,7 +877,7 @@ export async function status(envOpts = {}) {
         const result = await cachedProbe(ctx, `ollama:${url}`, async () => {
           const resp = await fetchJson(ctx, `${url}/api/tags`, 3000);
           if (!resp.ok || !resp.data || !Array.isArray(resp.data.models)) {
-            return { ok: false, error: resp.error || 'не отвечает' };
+            return { ok: false, error: resp.error || message('core.statusNoResponse', 'не отвечает') };
           }
           return {
             ok: true,
@@ -883,7 +887,7 @@ export async function status(envOpts = {}) {
         return [src.id, { ...result, exhaustedUntil: exh.exhaustedUntil }];
       }
 
-      return [src.id, { ok: false, error: 'нет данных' }];
+      return [src.id, { ok: false, error: message('core.statusNoData', 'нет данных') }];
     }),
   );
 

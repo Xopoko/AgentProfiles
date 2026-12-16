@@ -1,6 +1,7 @@
 // Shared pieces of the UI tests: the fixture, a fake window.api and queue helpers.
 import { expect } from '@playwright/test';
 import fs from 'node:fs';
+import { LANGUAGE_KEY } from '../src/i18n/index.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -10,11 +11,12 @@ export const STORED = fixture.scheme.subagents.levels.flatMap((level) => level.e
 
 // The fake bridge answers like the main process. `load` adds fields to the load
 // reply; `saveReplies` are returned by the next saves instead of a plain 200.
-export async function installFakeApi(page, data = fixture, { load = {}, saveReplies = [], statusPending = false, routePreview } = {}) {
+export async function installFakeApi(page, data = fixture, { load = {}, saveReplies = [], statusPending = false, routePreview, language = 'ru' } = {}) {
   // Limits in the fixture are read at the moment of its status snapshot.
   await page.clock.setFixedTime(new Date(fixture.status.at));
   await page.emulateMedia({ reducedMotion: 'reduce' });
-  await page.addInitScript(([data, loadExtra, replies, pending, preview]) => {
+  await page.addInitScript(([data, loadExtra, replies, pending, preview, key, language]) => {
+    if (language && !localStorage.getItem(key)) localStorage.setItem(key, language);
     let currentScheme = JSON.parse(JSON.stringify(data.scheme));
     let etag = 'etag-1';
     let saveCount = 0;
@@ -66,7 +68,7 @@ export async function installFakeApi(page, data = fixture, { load = {}, saveRepl
       onStatusUpdated: () => () => {},
       ...(preview && { routePreview: async () => JSON.parse(JSON.stringify(preview)) }),
     };
-  }, [data, load, saveReplies, statusPending, routePreview ?? null]);
+  }, [data, load, saveReplies, statusPending, routePreview ?? null, LANGUAGE_KEY, language]);
 }
 
 export async function open(page) {

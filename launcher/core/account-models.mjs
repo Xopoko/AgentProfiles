@@ -3,6 +3,7 @@ import { copilotModelsByProvider, humanModelName, parseAgyModels, readFreehandSt
 import { loginEnvironment } from './login.mjs';
 import { loopbackStrata } from './local-agents.mjs';
 import { prepareSpawnCommand, stopChild } from '../runners/common.mjs';
+import { message } from './messages.mjs';
 
 const TIMEOUT = 15_000;
 const failure = (error) => ({ programs: [], error });
@@ -115,7 +116,7 @@ function serverBase(url) {
 async function localPrograms(ctx, source) {
   const strata = loopbackStrata(source);
   const fallback = strata ? 'http://127.0.0.1:8081' : source.vendor === 'ollama' ? 'http://127.0.0.1:11434' : null;
-  if (!source.url && !fallback) return failure('В настройках аккаунта не указан адрес сервера.');
+  if (!source.url && !fallback) return failure(message('core.modelsServerMissing', 'В настройках аккаунта не указан адрес сервера.'));
   const base = serverBase(source.url || fallback);
   const get = async (path) => {
     const res = await ctx.fetch(base + path, { redirect: 'error', signal: AbortSignal.timeout(4000) });
@@ -128,7 +129,7 @@ async function localPrograms(ctx, source) {
     readJsonFile(ctx.copilotProvidersPath),
   ]);
   const served = new Set((result.data || result.models || []).map((m) => m.id || m.name).filter(Boolean));
-  if (!served.size) return failure('Сервер не вернул ни одной модели. Проверьте, что модель загружена.');
+  if (!served.size) return failure(message('core.modelsServerEmpty', 'Сервер не вернул ни одной модели. Проверьте, что модель загружена.'));
   const programs = [];
   if (strata) {
     const freehand = await readFreehandStrataModels(ctx);
@@ -144,30 +145,30 @@ async function localPrograms(ctx, source) {
   }
   const installed = await Promise.all(programs.map((p) => p.models.length && resolveAgentBinary(ctx, p.agent)));
   const matched = programs.filter((_, i) => installed[i]);
-  return matched.length ? { programs: matched } : failure('Ни одна установленная программа не настроена на модели этого сервера.');
+  return matched.length ? { programs: matched } : failure(message('core.modelsServerUnmatched', 'Ни одна установленная программа не настроена на модели этого сервера.'));
 }
 
 export async function accountModels(source, opts = {}) {
-  if (!source || source.off) return failure('Аккаунт выключен или удалён.');
-  if (source.kind === 'api') return failure('Запуск субагентов по ключу пока недоступен.');
+  if (!source || source.off) return failure(message('core.modelsAccountOff', 'Аккаунт выключен или удалён.'));
+  if (source.kind === 'api') return failure(message('core.modelsApiUnavailable', 'Запуск субагентов по ключу пока недоступен.'));
   const ctx = createContext(opts);
   try {
     if (source.kind === 'local') return await localPrograms(ctx, source);
     const agent = vendors.get(source.vendor);
-    if (!agent || source.kind !== 'subscription') return failure('Для этого аккаунта нет подходящей программы.');
+    if (!agent || source.kind !== 'subscription') return failure(message('core.modelsNoProgram', 'Для этого аккаунта нет подходящей программы.'));
     const bin = await resolveAgentBinary(ctx, agent);
-    if (!bin) return failure('Программа для этого аккаунта не установлена.');
+    if (!bin) return failure(message('core.modelsProgramMissing', 'Программа для этого аккаунта не установлена.'));
     const home = agent === 'codex' ? source.home || ctx.codexHome : undefined;
-    if (home && !(await isDir(home))) return failure('Папка профиля Codex не найдена.');
+    if (home && !(await isDir(home))) return failure(message('core.modelsHomeMissing', 'Папка профиля Codex не найдена.'));
     const entries = await queryCli(ctx, bin, agent, home);
     const models = [];
     for (const { id, name, hidden } of entries) {
       if (hidden || typeof id !== 'string' || !id.trim() || models.some((m) => m.id === id)) continue;
       models.push({ id, name: name || humanModelName(id) });
     }
-    return models.length ? { programs: [{ agent, models }] } : failure('Программа не вернула моделей для этого аккаунта.');
+    return models.length ? { programs: [{ agent, models }] } : failure(message('core.modelsEmpty', 'Программа не вернула моделей для этого аккаунта.'));
   } catch {
-    return failure(source.kind === 'local' ? 'Не удалось получить модели сервера. Проверьте адрес и подключение.'
-      : 'Не удалось получить модели. Проверьте вход в аккаунт и повторите запрос.');
+    return failure(source.kind === 'local' ? message('core.modelsServerFailed', 'Не удалось получить модели сервера. Проверьте адрес и подключение.')
+      : message('core.modelsFailed', 'Не удалось получить модели. Проверьте вход в аккаунт и повторите запрос.'));
   }
 }

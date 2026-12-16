@@ -2,6 +2,10 @@ import { expect, test } from '@playwright/test';
 import { executorStatus } from '../src/domain/executorStatus.js';
 import { estimatedMark, quotaView } from '../src/domain/limits.js';
 import { card, fixture, installFakeApi, open } from './support.js';
+import { setLanguage } from '../src/i18n/index.js';
+
+test.beforeAll(() => setLanguage('ru'));
+test.afterAll(() => setLanguage('en'));
 
 const now = Date.parse(fixture.status.at);
 const after = (minutes) => new Date(now + minutes * 60_000).toISOString();

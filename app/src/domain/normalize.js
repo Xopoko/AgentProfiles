@@ -1,5 +1,6 @@
 import { AGENT_META, KNOWN_MODELS, inferModelVendor } from './catalog.js';
 import { shortFolderName } from './format.js';
+import { locale, t } from '../i18n/index.js';
 import { fallbackText, isLimitReason, reasonText } from './reasons.js';
 
 function isNestedAgentModelMap(obj) {
@@ -59,7 +60,7 @@ export function normalizeCatalog(raw) {
       vendors: a.vendors,
     }));
   }
-  agents.sort((a, b) => Number(b.installed) - Number(a.installed) || a.name.localeCompare(b.name, 'ru'));
+  agents.sort((a, b) => Number(b.installed) - Number(a.installed) || a.name.localeCompare(b.name, locale()));
 
   const modelsRaw = raw?.models;
   const modelsByAgentSource = {};
@@ -69,7 +70,7 @@ export function normalizeCatalog(raw) {
     const id = typeof item === 'string' ? item : item?.id;
     if (!id) return;
     const known = KNOWN_MODELS.find((k) => k.id === id);
-    const label = (typeof item === 'object' && (item.name || item.label || item.displayName)) || known?.label || id;
+    const ownLabel = typeof item === 'object' && (item.name || item.label || item.displayName);
     const vendor =
       (typeof item === 'object' && item.vendor) ||
       known?.vendor ||
@@ -84,7 +85,7 @@ export function normalizeCatalog(raw) {
     if (!existing) {
       modelMap.set(id, {
         id,
-        label,
+        get label() { return ownLabel || known?.label || id; },
         vendor: vendor === 'strata' || vendor === 'ollama' ? 'local' : vendor,
         efforts,
         hidden,
@@ -127,7 +128,7 @@ export function normalizeCatalog(raw) {
 
   let models = [...modelMap.values()];
   if (!models.length) {
-    models = KNOWN_MODELS.map((m) => ({ ...m }));
+    models = KNOWN_MODELS.map((m) => ({ ...m, get label() { return m.label; } }));
   }
 
   const sourcesRaw = raw?.sources;
@@ -149,7 +150,9 @@ export function withAccountModels(catalog, sourceId, { agent, models }) {
   for (const model of fresh.models) {
     const old = merged.get(model.id);
     if (!old) merged.set(model.id, model);
-    else merged.set(model.id, { ...old, hidden: false, agents: [...new Set([...(old.agents || []), agent])] });
+    else merged.set(model.id, {
+      ...old, get label() { return old.label; }, hidden: false, agents: [...new Set([...(old.agents || []), agent])],
+    });
   }
   const byAgent = catalog.modelsByAgentSource;
   return {
@@ -225,9 +228,10 @@ function fillDays(byDay, days, to) {
 // "Second (reset)" from a report's `Usage resets` line names the account that was reset.
 function resetDetail(detail) {
   const account = String(detail || '').replace(/\s*\([^)]*\)\s*$/, '').trim();
-  return account ? `Аккаунт ${account}` : 'Сброс лимита';
+  return account ? t('catalog.history.account', { name: account }) : t('catalog.history.limitReset');
 }
 
+// Details are getters: normalized history stays in state while the language may change.
 // Fallbacks and limits come from the routing events of each run, with their own time.
 // A limit seen by several runs is shown once, at the moment it was first met.
 function routingEvents(runs) {
@@ -237,14 +241,14 @@ function routingEvents(runs) {
     if (!run || typeof run !== 'object') return;
     const list = Array.isArray(run.events) ? run.events.filter((e) => e && typeof e === 'object' && e.at) : [];
     list.forEach((e, i) => {
-      const base = { source: e.source || null, executor: e.executor || null, from: null, to: null, detail: reasonText(e.reason) };
+      const base = { source: e.source || null, executor: e.executor || null, from: null, to: null };
       if (e.kind === 'fallback') {
-        events.push({ id: `fb-${run.id || r}-${i}`, at: e.at, type: 'fallback', ...base });
+        events.push({ id: `fb-${run.id || r}-${i}`, at: e.at, type: 'fallback', ...base, get detail() { return reasonText(e.reason); } });
       } else if (e.kind === 'skipped' && isLimitReason(e.reason)) {
         const key = [e.source, e.reason, e.resetsAt || ''].join('|');
         const seen = limits.get(key);
         if (!seen || Date.parse(e.at) < Date.parse(seen.at)) {
-          limits.set(key, { id: `lm-${key}`, at: e.at, type: 'limit', ...base });
+          limits.set(key, { id: `lm-${key}`, at: e.at, type: 'limit', ...base, get detail() { return reasonText(e.reason); } });
         }
       }
     });
@@ -252,7 +256,7 @@ function routingEvents(runs) {
     if (run.fallback && at && !list.some((e) => e.kind === 'fallback')) {
       events.push({
         id: `fb-${run.id || r}`, at, type: 'fallback', source: run.source || null, executor: run.executor || null,
-        from: null, to: null, detail: fallbackText(run.fallback),
+        from: null, to: null, get detail() { return fallbackText(run.fallback); },
       });
     }
   });
@@ -529,7 +533,7 @@ export function normalizeHistory(raw, days = 7) {
           executor: null,
           from: null,
           to: null,
-          detail: resetDetail(e.detail),
+          get detail() { return resetDetail(e.detail); },
         });
       }
     } else if (Array.isArray(raw.resets)) {
@@ -576,7 +580,7 @@ export function normalizeHistory(raw, days = 7) {
           executor: null,
           from: null,
           to: null,
-          detail: `${fallbackText(reason)} (${count})`,
+          get detail() { return `${fallbackText(reason)} (${count})`; },
         });
       }
     }

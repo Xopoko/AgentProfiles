@@ -74,7 +74,7 @@
   border: 0;
   border-radius: 8px;
   background: none;
-  text-align: left;
+  text-align: start;
   transition: background-color 120ms var(--ease);
 }
 
