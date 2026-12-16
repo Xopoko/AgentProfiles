@@ -1557,6 +1557,7 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
   const accessAdvice = 'For external reads pass exact read_dirs to agent_read. Mac readers can request Git HEAD diff/show, ./dev check and ./dev test changed --plan. Set apple_build on each trusted Xcode test/build turn. Request test results, let the worker choose commands. On blocked, address the reported cause before resuming the same id. Never count partial work as verified.';
   const effortAdvice = 'Choose effort afresh for each task and follow-up. Honor explicit requests. Use the lowest reliable level for the reasoning and risk involved. Raise it for unresolved uncertainty or failed attempts.';
   const batchAdvice = 'Batch independent tasks in jobs with shared cwd. Use agent_read for readers, agent_start for edits or mixed jobs (read_only=true for readers). Use wait_sec=300 instead of polling. Jobs allow fallback by default. Pin explicit requests with allow_model_fallback=false.';
+  const continuity = 'Keep delegating throughout complex work. At integration, review, testing, fixes and final verification, send remaining independent work back to its owners before doing it yourself. Prefer existing IDs: jobs:[{id,task,effort,phase}] or agent_message; send only the delta. Name owners consistently. Use a different reviewer for independent review. Record decisions and next checks in checkpoint. After compaction call agent_list(context=true) before rereading or starting new agents. Stop when verified.';
   const rawModelRules = Array.isArray(rules.models) ? rules.models : [];
 
   const offeredModelRules = rawModelRules.filter(
@@ -1573,6 +1574,7 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
     return {
       instructions: [
         'Delegate heavy reading to agent_read, edits to agent_start. Send paths, goal & checks once. Use parts only for one shared task at the same effort. Reuse id for related tasks.',
+        continuity,
         batchAdvice,
         'Handle trivial work directly. Verify key changes and blockers with targeted checks. Skip repeated reads and log dumps.',
         accessAdvice, effortAdvice, !selection && modelLines.length ? modelLines.join('\n') : routing, guide,
@@ -1599,7 +1601,7 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
     firstLine,
     '',
     '## Tools',
-    batchAdvice, accessAdvice, effortAdvice,
+    continuity, batchAdvice, accessAdvice, effortAdvice,
     '- `agent_read`: use for all read-only tasks. Pass cwd, task and wait_sec. This is the only launch tool to use in a read-only sandbox.',
     '- `agent_start`: launch a write-capable subagent. For a single task without wait_sec it returns `{ id, executor, agent, source, model, effort, level }` immediately.',
     '- `agent_models`: optional manual refresh after settings change or when the launch tool requests it. Skip for normal delegation.',

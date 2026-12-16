@@ -8,7 +8,9 @@ import { formatClock, formatShortDate, formatShortDateTime, formatTimeHM, shortF
 import { queueExecutors } from '../domain/queue.js';
 import { replacedModel } from '../domain/selection.js';
 import { EVENT_KINDS, fallbackText, parseFallback, reasonText } from '../domain/reasons.js';
+import { normalizePermissions, normalizeUsage } from '../domain/normalize.js';
 import { ModelGlyph } from './nodes/AgentGlyph.jsx';
+import { counted, denialsOf, formatTokens, isUnlinkedTeam, phaseLabel } from './usageText.js';
 import './RunsView.css';
 
 const EMPTY_RUNS = [];
@@ -61,6 +63,8 @@ function elapsedMs(run, nowMs) {
 }
 
 const lowerFirst = (text) => (text ? text[0].toLocaleLowerCase('ru') + text.slice(1) : text);
+
+const upperFirst = (text) => text[0].toLocaleUpperCase('ru') + text.slice(1);
 
 // A live run whose report has not been rewritten for a while may have died silently.
 function quietOf(run) {
@@ -142,6 +146,52 @@ function chosenEffort(run) {
   const last = turnsOf(run).at(-1);
   if (last) return last.requested ?? 'default';
   return run.effort || null;
+}
+
+// How often the session was used and which phases it went through, in order.
+function sessionFacts(run) {
+  const turns = turnsOf(run);
+  const phases = turns.map((turn) => phaseLabel(turn.phase)).filter(Boolean)
+    .filter((phase, i, list) => phase !== list[i - 1]);
+  return [
+    turns.length > 1 && counted(turns.length, 'обращение', 'обращения', 'обращений'),
+    phases.join(' → '),
+  ].filter(Boolean).join(' · ');
+}
+
+// Reports written before metrics existed have none of these fields, not even empty ones.
+const hasMetrics = (run) => [run.usage, run.permissions, run.parentThreadId].some((value) => value !== undefined)
+  || turnsOf(run).some((turn) => turn.phase !== undefined);
+
+function RunUsage({ run, teams, names, catalog }) {
+  const recorded = hasMetrics(run);
+  const active = run.status === 'running';
+  if (active && !recorded) return null;
+  const usage = normalizeUsage(run.usage);
+  const denials = denialsOf(normalizePermissions(run.permissions));
+  const team = run.parentThreadId ? teams.find((item) => item.id === run.parentThreadId && !isUnlinkedTeam(item)) : null;
+  const worker = routeTitle(run, names, catalog);
+  return (
+    <section className="ap-section ap-run-usage" data-testid="run-usage">
+      <h3>Расход и доступ</h3>
+      {worker && <p className="ap-run-note">Исполнитель — {worker}</p>}
+      {team && <p className="ap-run-note">Чат — {[team.project, formatShortDateTime(team.startedAt)].filter(Boolean).join(', ')}</p>}
+      {!recorded ? <p className="ap-run-note">В отчёте нет расхода и отказов, вероятно, он старый</p> : (
+        <>
+          {usage ? (
+            <dl>
+              {[['fresh', 'Новый ввод'], ['cached', 'Из кэша'], ['output', 'Ответ']].map(([key, label]) => (
+                <div key={key}><dt>{label}</dt><dd>{usage[key] === null ? 'нет данных' : formatTokens(usage[key])}</dd></div>
+              ))}
+            </dl>
+          ) : <p className="ap-run-note">{active ? 'Расход пока неизвестен' : 'Расход не измерен'}</p>}
+          {usage && run.usageEstimated && <p className="ap-run-note">Расход при продолжении сессии оценён по счётчикам исполнителя</p>}
+          {usage && run.incompleteUsage && <p className="ap-run-note">Расход известен только для части обращений</p>}
+          <p className="ap-run-note" data-tone={denials?.tone}>{upperFirst(denials?.text || 'данных об отказах нет')}</p>
+        </>
+      )}
+    </section>
+  );
 }
 
 function StatusMark({ run }) {
@@ -304,6 +354,7 @@ function EffortTurn({ turn, index, showModel, catalog }) {
         <strong>{index ? `Продолжение ${index}` : 'Первое обращение'}</strong>
         <time dateTime={turn.at || undefined}>{formatShortDate(turn.at)}, {timeLabel(turn.at)}</time>
       </div>
+      {turn.phase && <p>Этап — {phaseLabel(turn.phase)}</p>}
       <p>Выбрано — {effortText(turn.requested)}</p>
       {chosen && turn.applied === null && <p data-tone="warn">Не поддерживается</p>}
       {differs && <p data-tone={chosen ? 'warn' : undefined}>Применено — {effortText(turn.applied)}</p>}
@@ -341,7 +392,7 @@ function RunEffort({ run, catalog }) {
   );
 }
 
-function RunDetails({ runs, run, onPick, onNavigate, onClose, names, catalog, nowMs, cardIds }) {
+function RunDetails({ runs, run, teams, onPick, onNavigate, onClose, names, catalog, nowMs, cardIds }) {
   const active = run.status === 'running';
   const blocked = run.status === 'blocked';
   const quiet = quietOf(run);
@@ -440,6 +491,7 @@ function RunDetails({ runs, run, onPick, onNavigate, onClose, names, catalog, no
               : mode && !(lead && tags.length) && <p className="ap-run-note">{mode}</p>}
           </section>
         )}
+        <RunUsage {...{ run, teams, names, catalog }} />
         <RunEffort key={`effort-${run.id}`} run={run} catalog={catalog} />
         <RunTimeline run={run} names={names} catalog={catalog} nowMs={nowMs} />
       </div>
@@ -458,7 +510,7 @@ function RunDetails({ runs, run, onPick, onNavigate, onClose, names, catalog, no
 // `placeholder` replaces the list and the details when there is nothing to show.
 export function RunsView({
   runs = EMPTY_RUNS, total, period, pagingDisabled = false, onLoadMore, runId, onPick, onNavigate, onClose, scheme, catalog, nowMs = Date.now(),
-  title = 'Запуски', actions, before, after, placeholder,
+  teams = EMPTY_RUNS, title = 'Запуски', actions, before, after, placeholder,
 }) {
   const [activeOnly, setActiveOnly] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(true);
@@ -574,6 +626,8 @@ export function RunsView({
                     // The model cell already names the replaced model.
                     const from = lead?.replaced && left === lead.replaced ? null : left;
                     const quiet = quietOf(run);
+                    const facts = sessionFacts(run);
+                    const denials = denialsOf(normalizePermissions(run.permissions));
                     const started = parseTime(run.startedAt);
                     const earlier = Number.isFinite(started)
                       && new Date(started).toDateString() !== new Date(nowMs).toDateString();
@@ -589,6 +643,10 @@ export function RunsView({
                               <strong title={task}>{task}</strong>
                               {subtitle && <small title={subtitle}>{subtitle}</small>}
                               {lead?.basis && <small className="ap-run-basis" title={lead.title}>{lead.basis}</small>}
+                              {facts && <small className="ap-run-facts" title={facts}>{facts}</small>}
+                              {denials && !denials.none && (
+                                <small className="ap-run-denials" data-tone={denials.tone} title={denials.text}>{upperFirst(denials.text)}</small>
+                              )}
                             </span>
                           </button>
                         </td>
@@ -648,6 +706,7 @@ export function RunsView({
         <RunDetails
           runs={visible}
           run={picked}
+          teams={teams}
           onPick={pick}
           onClose={() => { setInspectorOpen(false); onClose?.(); }}
           {...{ onNavigate, names, catalog, nowMs, cardIds }}

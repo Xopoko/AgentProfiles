@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { readCopilotProviders, resolveAgentBinary } from '../core/catalog.mjs';
 import { isFile, writeFileAtomic } from '../core/paths.mjs';
+import { callStatus, createCopilotMetrics } from '../core/worker-metrics.mjs';
 import {
   COPILOT_HIDDEN_ENV,
   isLimitError,
@@ -156,6 +157,7 @@ export async function runCopilot(ctx, opts) {
     };
 
     let committedThread = opts.threadId || undefined;
+    const metrics = createCopilotMetrics({ resumed: Boolean(opts.threadId) });
 
     const run = await runStreamingProcess(
       ctx,
@@ -164,6 +166,7 @@ export async function runCopilot(ctx, opts) {
         signal: opts.signal,
         onProgress: opts.onProgress,
         onEvent: (ev, r) => {
+          metrics.push(ev);
           let note;
           if (
             !committedThread &&
@@ -216,6 +219,7 @@ export async function runCopilot(ctx, opts) {
     );
 
     const aborted = Boolean(opts.signal?.aborted);
+    opts.onProgress?.({ metrics: metrics.finish(callStatus(run, { aborted })) });
     const quotaText =
       run.quotaError ||
       (!run.isComplete && isLimitError(run.stderrTail) ? run.stderrTail : undefined);

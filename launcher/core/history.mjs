@@ -3,6 +3,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createContext } from './paths.mjs';
 import { slugify } from './seed.mjs';
+import { enrichHistory, parseMetrics } from './team-metrics.mjs';
+import { PHASES } from './jobs.mjs';
 
 const MAX_SANE_DURATION_MS = 24 * 60 * 60_000;
 const RECENT_RUN_LIMIT = 100;
@@ -32,6 +34,8 @@ function parseEffortTurns(raw) {
     return [{
       at, requested: reportText(turn.requested, 32), applied: reportText(turn.applied, 32),
       model: reportText(turn.model),
+      ...(PHASES.includes(turn.phase) && { phase: turn.phase }),
+      ...(typeof turn.reused === 'boolean' && { reused: turn.reused }),
     }];
   });
 }
@@ -232,6 +236,9 @@ export function parseReportHeader(headerText, meta) {
     failure: reportText(fields.get('Failure'), 400),
     effort: reportText(fields.get('Effort')),
     effortTurns: parseEffortTurns(fields.get('Effort turns')),
+    parentThreadId: reportText(fields.get('Orchestrator thread')),
+    teamId: reportText(fields.get('Team')),
+    metrics: parseMetrics(fields.get('Metrics')),
     profile: reportText(fields.get('Profile')),
     files: fields.get('Files changed')?.split(', ').filter(Boolean),
     timestampMs,
@@ -276,6 +283,11 @@ export function reportRun(rec) {
       ? { error: rec.failure || reportText(rec.summary, 400) } : {}),
     ...(rec.effort && { effort: rec.effort }),
     ...(rec.effortTurns?.length && { effortTurns: rec.effortTurns }),
+    ...(rec.parentThreadId && { parentThreadId: rec.parentThreadId }),
+    ...(rec.usage && { usage: rec.usage }),
+    ...(rec.usageEstimated && { usageEstimated: true }),
+    ...(rec.incompleteUsage && { incompleteUsage: true }),
+    ...(rec.permissions && { permissions: rec.permissions }),
     ...(rec.profile && { profile: rec.profile }),
     ...(rec.files && { files: [...rec.files] }),
   };
@@ -588,6 +600,7 @@ export async function history(options = {}, envOpts) {
       // The report may disappear between listing and paging.
     }
   }
+  const teams = await enrichHistory(ctx, records, projectOf);
   const recentRuns = page.map((rec) => structuredClone(reportRun(rec)));
 
   return {
@@ -614,6 +627,7 @@ export async function history(options = {}, envOpts) {
     runsOffset,
     runsLimit,
     activeIds,
+    teams,
     recentRuns,
   };
 }

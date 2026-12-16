@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { localRoute, reserveLocalAgent, startsCyberfrost, ensureCyberfrost } from '../core/local-agents.mjs';
 import { createContext } from '../core/paths.mjs';
+import { appendMetrics } from '../core/team-metrics.mjs';
 import {
   ORCHESTRATION_DISABLED_MESSAGE,
   assignedSelectionModels,
@@ -187,9 +188,13 @@ function assignmentEvents(route, at) {
   ].slice(-8);
 }
 
-function effortTurn(at, requested, route) {
-  return { at, requested: requested || null, applied: route.effort || null, model: route.model };
+function effortTurn(at, requested, route, phase, reused) {
+  return { at, requested: requested || null, applied: route.effort || null, model: route.model,
+    ...(phase && { phase }), ...(reused !== undefined && { reused }) };
 }
+
+const parentId = value => typeof value === 'string' && /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(value)
+  ? value.toLowerCase() : undefined;
 
 function formatProgressNote(agent, nowMs) {
   const startedMs = Date.parse(agent.startedAt);
@@ -231,6 +236,7 @@ export class AgentManager {
     this.ctx = createContext(opts);
     this.orchestrator = opts.orchestrator || 'codex';
     this.defaultCwd = opts.defaultCwd || process.cwd();
+    this.teamId = crypto.randomUUID();
     /** @type {Map<string, any>} */
     this.agents = new Map();
     /** @type {Set<() => void>} */
@@ -328,7 +334,7 @@ export class AgentManager {
    *   cwd?: string,
    * }} params
    */
-  async start(params, { signal, callerSandbox } = {}) {
+  async start(params, { signal, callerSandbox, parentThreadId, autoReuse = true } = {}) {
     if (!params || typeof params.task !== 'string' || !params.task.trim()) {
       throw new Error('Parameter "task" is required and must be a non-empty string.');
     }
@@ -366,6 +372,23 @@ export class AgentManager {
     const staleRecommendation = scheme.rules?.selection?.mode !== 'lead'
       && params.allow_model_fallback === true && (params.matched_tags || params.selection_reason);
     const requestedModel = taggedChoice || (staleRecommendation ? undefined : paramModel) || tagged.model;
+    const parent = parentId(parentThreadId) ?? parentId(this.ctx.env.CODEX_THREAD_ID);
+    const owner = typeof params.name === 'string' ? params.name.trim() : '';
+    const sandbox = scheme.subagents?.sandbox || 'workspace-write';
+    // A named follow-up is an explicit ownership signal. Never guess from
+    // similar task prose, or repurpose a writer for an independent review.
+    if (autoReuse && owner && ['integrate', 'test', 'fix', 'verify'].includes(params.phase) && !readDirs?.length) {
+      const matches = [...this.agents.values()].filter(a =>
+        a.owner === owner && a.cwd === cwd && a.readOnly === readOnly && a.parentThreadId === parent &&
+        a.sandbox === sandbox && a.requestedProfile === profile && a.extended === (params.extended === true) &&
+        !a.readDirs?.length && JSON.stringify(a.schemeSnapshot.subagents) === JSON.stringify(scheme.subagents) &&
+        (!requestedModel || resolveModelAlias(requestedModel) === resolveModelAlias(a.route.model)));
+      const match = matches[0];
+      if (matches.length === 1 && match.threadId && match.status === 'completed') {
+        return this.message({ id: match.id, message: taskText, effort: requestedEffort, phase: params.phase,
+          apple_build: params.apple_build, requireReadOnly: readOnly }, { signal, callerSandbox, parentThreadId });
+      }
+    }
     const routingTask = {
       text: taskText,
       model: requestedModel,
@@ -401,6 +424,9 @@ export class AgentManager {
     const agent = {
       id,
       name,
+      owner,
+      parentThreadId: parent,
+      requestedProfile: profile,
       task: taskText,
       cwd,
       readOnly,
@@ -411,7 +437,7 @@ export class AgentManager {
       extended: params.extended === true,
       readDirs,
       appleBuild: params.apple_build === true,
-      sandbox: scheme.subagents?.sandbox || 'workspace-write',
+      sandbox,
       route,
       status: 'running',
       startedAt,
@@ -428,7 +454,7 @@ export class AgentManager {
         : null,
       routingSelection: route.selectionPlan?.metadata,
       routingEvents: assignmentEvents(route, startedAt),
-      effortTurns: [effortTurn(startedAt, requestedEffort, route)],
+      effortTurns: [effortTurn(startedAt, requestedEffort, route, params.phase)],
       queue: [],
       abortController: null,
       turnPromise: null,
@@ -446,6 +472,7 @@ export class AgentManager {
     return {
       id: agent.id,
       name: agent.name,
+      phase: params.phase,
       executor: route.executor,
       agent: route.agent,
       source: route.source,
@@ -473,6 +500,9 @@ export class AgentManager {
       model: agent.route.model,
       effort: agent.route.effort,
       effortTurns: [...agent.effortTurns],
+      parentThreadId: agent.parentThreadId,
+      teamId: this.teamId,
+      metrics: agent.metrics,
       checks: agent.checks?.slice(),
       profile: agent.profile,
       profileMissingFor: agent.profileMissingFor,
@@ -533,14 +563,14 @@ export class AgentManager {
   }
 
   _nextMessage(agent) {
-    const { text, effort, readDirs, appleBuild } = agent.queue.shift();
+    const { text, effort, readDirs, appleBuild, phase } = agent.queue.shift();
     if (readDirs !== undefined) agent.readDirs = readDirs;
     agent.appleBuild = appleBuild;
     if (effort) {
       agent.routingTask.effort = effort;
       agent.route = withTaskEffort(agent.route, effort);
     }
-    agent.effortTurns.push(effortTurn(new Date(this.ctx.now()).toISOString(), effort, agent.route));
+    agent.effortTurns.push(effortTurn(new Date(this.ctx.now()).toISOString(), effort, agent.route, phase, Boolean(agent.threadId)));
     return text;
   }
 
@@ -674,6 +704,8 @@ export class AgentManager {
           signal: controller.signal,
           customRunner: this.opts.customRunner,
           onProgress: (info) => {
+            // Final counters can arrive after cancellation while the CLI drains stdout.
+            if (info.metrics) agent.metrics = appendMetrics(agent.metrics, agent.route.model, info.metrics);
             if (controller.signal.aborted) return;
             if (info.activity) agent.activity = info.activity;
             if (info.check) (agent.checks ??= []).push(info.check);
@@ -842,7 +874,7 @@ export class AgentManager {
     agent.route = next;
     // A fallback continues the same request, possibly at a different supported level.
     const turn = agent.effortTurns.at(-1);
-    agent.effortTurns[agent.effortTurns.length - 1] = effortTurn(turn.at, turn.requested, next);
+    agent.effortTurns[agent.effortTurns.length - 1] = effortTurn(turn.at, turn.requested, next, turn.phase, false);
     agent.threadId = null;
     agent.fallbackReason = reason === 'source-exhausted' ? `${failedExecutor} exhausted` : `${failedExecutor}: ${reason}`;
     agent.activity = `migrating to ${next.executor}`;
@@ -865,13 +897,20 @@ export class AgentManager {
    * Send a follow-up message to a finished or running agent (queued if running).
    * Returns immediately.
    */
-  async message({ id, message, effort, read_dirs, apple_build, requireReadOnly = false }, { signal, callerSandbox } = {}) {
+  async message({ id, message, effort, phase, cwd, read_dirs, apple_build, requireReadOnly = false },
+    { signal, callerSandbox, parentThreadId } = {}) {
     const agent = this.agents.get(id);
     if (!agent) {
       throw new Error(`Unknown agent id: ${id}`);
     }
     if (requireReadOnly && !agent.readOnly) {
       throw new Error('agent_read can only continue a read-only agent.');
+    }
+    if (cwd !== undefined && (typeof cwd !== 'string' || path.resolve(this.defaultCwd, cwd.trim()) !== agent.cwd)) {
+      throw new Error('Cannot resume an agent from a different cwd.');
+    }
+    if (parentId(parentThreadId) && agent.parentThreadId && parentId(parentThreadId) !== agent.parentThreadId) {
+      throw new Error('Cannot resume a different Codex thread.');
     }
     if (typeof message !== 'string' || !message.trim()) {
       throw new Error('Parameter "message" is required and must be a non-empty string.');
@@ -892,7 +931,7 @@ export class AgentManager {
     }
     signal?.throwIfAborted();
     if (agent.status === 'running') {
-      agent.queue.push({ text, effort, readDirs, appleBuild: apple_build === true });
+      agent.queue.push({ text, effort, phase, readDirs, appleBuild: apple_build === true });
       this._notifyWaiters();
       return {
         id: agent.id,
@@ -912,7 +951,7 @@ export class AgentManager {
     agent.notice = null;
     agent.activity = 'resuming';
     // Messages queued before a failed turn still run first, in the order they were sent.
-    agent.queue.push({ text, effort, readDirs, appleBuild: apple_build === true });
+    agent.queue.push({ text, effort, phase, readDirs, appleBuild: apple_build === true });
     await this._startTurn(agent, this._nextMessage(agent), true);
 
     return {
@@ -1040,6 +1079,8 @@ export class AgentManager {
       level: agent.route.level,
       thread_id: agent.threadId,
       elapsed_sec: elapsedSec,
+      phase: agent.effortTurns.at(-1)?.phase,
+      turns: agent.effortTurns.length,
       report: agent.reportPath,
       ...(agent.routingSelection ? { selection: agent.routingSelection } : {}),
     };
@@ -1063,9 +1104,35 @@ export class AgentManager {
     };
   }
 
-  /**
-   * List all tracked agents with their current status and progress.
-   */
+  // One reminder per batch. Never dispatch work merely because a phase ended.
+  nextStep(items) {
+    if (items.some(x => x.status === 'running')) return;
+    const ready = items.filter(x => x.status === 'completed' && this.agents.get(x.id)?.threadId);
+    if (!ready.length || (this.agents.size < 2 && !ready.some(x => x.phase))) return;
+    const phase = ready.at(-1).phase;
+    if (phase === 'verify') return;
+    if (phase === 'review' || phase === 'test') return 'Send failures to owner IDs for fixes, then reuse reviewers or testers to verify.';
+    if (phase === 'fix') return 'Reuse existing tester IDs for targeted verification.';
+    return 'If work remains, delegate integration, independent review and tests in parallel. Reuse jobs with {id,task,effort,phase}.';
+  }
+
+  teamContext() {
+    const short = (s, n) => s?.replace(/\s+/g, ' ').trim().slice(0, n) || undefined;
+    const agents = [...this.agents.values()];
+    const budget = Math.max(48, Math.min(180, Math.floor(2400 / Math.max(1, agents.length))));
+    return { checkpoint: this.checkpoint, agents: agents.map(a => ({
+      id: a.id, name: short(a.name, 64), model: a.route.model, status: a.status,
+      access: a.readOnly ? 'read' : 'write', phase: a.effortTurns.at(-1)?.phase,
+      turns: a.effortTurns.length, reusable: Boolean(a.threadId),
+      ...(!a.files.length && a.owner && { task: short(a.task, Math.min(100, budget)) }),
+      ...(a.cwd !== this.defaultCwd && { cwd: a.cwd }),
+      files: a.files.filter(f => !f.split(/[\\/]/).includes('.build')).slice(0, 3)
+        .map(f => short(path.isAbsolute(f) ? path.relative(a.cwd, f) : f, 100)),
+      checks: a.checks?.slice(-2).map(c => [short(c.command, 80), c.exitCode]),
+      result: short(a.error || a.lastAnswer, budget),
+    })) };
+  }
+
   list() {
     const nowMs = this.ctx.now();
     return {

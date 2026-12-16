@@ -3,17 +3,17 @@ export function economyTools(tools, mode) {
   const descriptions = {
     agent_models: 'Optional refresh after settings changes or on catalog overflow. Skip for normal launches.',
     agent_read: 'Inspect only. Pass id to continue a reader.',
-    agent_start: 'Delegate edits.',
+    agent_start: 'Delegate across phases. Prefer jobs with existing IDs. Same name + new phase can reuse its owner.',
     agent_message: 'Send only changes to an existing session. Queues if busy.',
     agent_wait: 'Wait for pending results or specified ids. Use full with ids for unabridged reports.',
-    agent_list: 'Session status.',
+    agent_list: 'Session status. After compaction use context=true for the team map.',
     agent_stop: 'Cancel and discard queued messages.',
   };
   for (const tool of tools) {
     tool.description = descriptions[tool.name];
     const props = tool.inputSchema.properties;
     for (const [name, prop] of Object.entries(props)) {
-      if (!['effort', 'read_dirs', 'apple_build'].includes(name)) delete prop.description;
+      if (!['effort', 'read_dirs', 'apple_build', 'checkpoint'].includes(name)) delete prop.description;
     }
     if (tool.name === 'agent_read' || tool.name === 'agent_start') {
       if (mode !== 'lead') {
@@ -51,6 +51,8 @@ export function compactResult(result, list = false, jobs = false) {
     const { id, status, model, effort, substituted, queued, queued_messages, resumed, fallback, notice, error } = item;
     const out = { id, status, model, effort, substituted, queued, queued_messages, resumed, fallback, notice, error };
     if (list) out.name = preview(item.name, 64);
+    if (item.phase) out.phase = item.phase;
+    if (item.turns > 1) out.turns = item.turns;
     if (item.progress) out.progress = preview(item.progress, 120);
     if (id && error) {
       out.error = preview(error, 420);

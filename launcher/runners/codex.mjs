@@ -8,6 +8,7 @@ import {
   readTextFile,
   writeFileAtomic,
 } from '../core/paths.mjs';
+import { callStatus, codexUsage, createCodexMetrics, usageSince } from '../core/worker-metrics.mjs';
 import {
   EXHAUSTION_FALLBACK_MS,
   LaunchFailed,
@@ -53,6 +54,40 @@ const featuresCache = new Map();
 
 export function clearCodexFeatureCache() {
   featuresCache.clear();
+}
+
+/**
+ * Read the running token total from the end. Missing counters stay unknown.
+ */
+async function threadUsage(home, threadId) {
+  if (!home || !threadId) return null;
+  let file;
+  try {
+    const dir = path.join(home, 'sessions');
+    const name = (await fs.readdir(dir, { recursive: true }))
+      .filter((entry) => entry.endsWith(`-${threadId}.jsonl`)).sort().at(-1);
+    if (!name) return null;
+    file = await fs.open(path.join(dir, name), 'r');
+    const { size } = await file.stat();
+    // A missing counter in a large transcript must not allocate the whole file.
+    for (let length = 256 * 1024; length <= 16 * 1024 * 1024; length *= 8) {
+      const buf = Buffer.alloc(Math.min(length, size));
+      await file.read(buf, 0, buf.length, size - buf.length);
+      for (const line of buf.toString('utf8').split('\n').reverse()) {
+        if (!line.includes('"total_token_usage"')) continue;
+        let payload;
+        try { payload = JSON.parse(line).payload; } catch { continue; }
+        const total = payload?.type === 'token_count' && payload.info?.total_token_usage;
+        if (total) return codexUsage(total);
+      }
+      if (length >= size) return null;
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    await file?.close().catch(() => {});
+  }
 }
 
 function codexEnv(ctx, source) {
@@ -401,6 +436,9 @@ export async function runCodex(ctx, opts) {
     arm();
   }
 
+  const metrics = createCodexMetrics();
+  const home = opts.source?.home || ctx.codexHome;
+  const usageBefore = opts.threadId ? await threadUsage(home, opts.threadId) : codexUsage({});
   let usageLimitEvent = false;
   let usageLimitStderr = false;
 
@@ -415,6 +453,7 @@ export async function runCodex(ctx, opts) {
           if (USAGE_LIMIT_RE.test(r.stderrTail)) usageLimitStderr = true;
         },
         onEvent: (ev, r) => {
+          metrics.push(ev);
           if (ev.type === 'thread.started' && typeof ev.thread_id === 'string') {
             r.threadId = ev.thread_id;
             return { note: `Codex thread ${ev.thread_id} started` };
@@ -470,6 +509,13 @@ export async function runCodex(ctx, opts) {
     );
 
     const abortedByUser = Boolean(opts.signal?.aborted);
+    // `turn.completed` is absent after a failure and cumulative on resume. The saved
+    // thread covers both cases.
+    const usage = (!opts.threadId && metrics.turnUsage()) ||
+      usageSince(usageBefore, await threadUsage(home, run.threadId ?? opts.threadId));
+    opts.onProgress?.({ metrics: {
+      usage, permissions: metrics.finish(callStatus(run, { aborted: abortedByUser })),
+    } });
     const exhausted = !abortedByUser && !run.isComplete && (spentByWatch || usageLimitEvent || usageLimitStderr);
     let resetAt = watchResetAt;
     if (exhausted && !resetAt) {

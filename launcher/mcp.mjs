@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { EFFORT_LEVELS, ORCHESTRATION_DISABLED_MESSAGE, orchestrationDisabled } from './core/route.mjs';
 import { compactResult, economyTools } from './core/economy.mjs';
-import { defaultJobWait, describeJobs, parseJobs } from './core/jobs.mjs';
+import { defaultJobWait, describeJobs, parseJobs, PHASES } from './core/jobs.mjs';
 import { AgentManager } from './runners/index.mjs';
 
 const SERVER_INFO = {
@@ -158,7 +158,7 @@ function buildToolDefinitions(startToolDescription) {
         'List all subagents started in this session with their current status, executor, agent, model, elapsed time, and progress.',
       inputSchema: {
         type: 'object',
-        properties: {},
+        properties: { context: { type: 'boolean', description: 'Compact team map after compaction: owners, decisions, evidence and reusable IDs.' } },
       },
     },
     {
@@ -187,6 +187,7 @@ function buildToolDefinitions(startToolDescription) {
     inputSchema: { ...start.inputSchema, properties },
   });
   properties.id = { type: 'string', description: 'Continue this read-only session.' };
+  start.inputSchema.properties.id = { type: 'string', description: 'Continue this session with its existing access and model.' };
   properties.read_dirs = {
     type: 'array', items: { type: 'string' }, maxItems: 8,
     description: 'Exact extra absolute directories to inspect, e.g. /Applications/Example.app. Reader only.',
@@ -197,6 +198,11 @@ function buildToolDefinitions(startToolDescription) {
   };
   start.inputSchema.properties.apple_build = appleBuild;
   tools.find(t => t.name === 'agent_message').inputSchema.properties.apple_build = appleBuild;
+  for (const tool of tools.filter(t => ['agent_start', 'agent_read', 'agent_message'].includes(t.name))) {
+    const fields = tool.inputSchema.properties;
+    fields.phase = { type: 'string', enum: PHASES };
+    fields.checkpoint = { type: 'string', maxLength: 480, description: 'Shared decisions and next checks. Replaces previous note.' };
+  }
   return tools;
 }
 
@@ -216,24 +222,33 @@ function addChoices(tools, choices) {
   }
 }
 
-function codexSandbox(meta) {
+function codexTurn(meta) {
   let turn = meta?.['x-codex-turn-metadata'];
   if (typeof turn === 'string') {
-    try { turn = JSON.parse(turn); } catch { return 'unknown'; }
+    try { turn = JSON.parse(turn); } catch { return {}; }
   }
-  return turn?.sandbox_mode ?? 'unknown';
+  return turn || {};
 }
 
 // Use normal manager operations even for batches so each launch checks routing,
 // permissions and the shared local slot limit before receiving an id.
-async function delegate(manager, name, args, signal, callerSandbox) {
-  const context = { signal, callerSandbox };
+async function delegate(manager, name, params, context) {
+  const { signal } = context;
+  const { checkpoint, ...args } = params;
+  if (checkpoint !== undefined && (typeof checkpoint !== 'string' || checkpoint.length > 480)) {
+    throw new Error('checkpoint must be a short team note (up to 480 characters).');
+  }
+  if (args.phase !== undefined && !PHASES.includes(args.phase)) throw new Error('Unknown work phase.');
   const reader = name === 'agent_read';
   const { parts, jobs } = args;
   const wait = args.wait_sec === undefined && jobs !== undefined ? defaultJobWait : args.wait_sec;
   if (wait !== undefined && (!Number.isFinite(wait) || wait < 0 || wait > 3000)) {
     throw new Error('wait_sec must be between 0 and 3000.');
   }
+  const resume = (task) => manager.message({
+    id: task.id, effort: task.effort, phase: task.phase, read_dirs: task.read_dirs, apple_build: task.apple_build,
+    message: name === 'agent_message' ? task.message : task.task, requireReadOnly: reader, cwd: args.cwd,
+  }, context);
   let batch;
   let launches;
   if (jobs !== undefined) {
@@ -247,12 +262,13 @@ async function delegate(manager, name, args, signal, callerSandbox) {
     if (args.apple_build !== undefined && (reader || typeof args.apple_build !== 'boolean')) {
       throw new Error('apple_build is a boolean for writers only.');
     }
-    if (name === 'agent_message' || (reader && args.id !== undefined)) {
+    if (name === 'agent_message' || args.id !== undefined) {
       if (parts !== undefined) throw new Error('Cannot batch a follow-up.');
-      launches = [await manager.message({
-        id: args.id, effort: args.effort, read_dirs: args.read_dirs, apple_build: args.apple_build,
-        message: reader ? args.task : args.message, requireReadOnly: reader,
-      }, context)];
+      if (name !== 'agent_message' && ['model', 'name', 'read_only', 'profile', 'extended', 'matched_tags',
+        'alternative_models', 'selection_reason', 'allow_model_fallback'].some(key => args[key] !== undefined)) {
+        throw new Error('A follow-up keeps its session settings. Omit routing, name and access overrides with id.');
+      }
+      launches = [await resume(args)];
     } else {
       const task = reader ? { ...args, read_only: true } : args;
       if (parts === undefined) {
@@ -268,9 +284,14 @@ async function delegate(manager, name, args, signal, callerSandbox) {
     }
   }
   if (batch) {
+    // Never collapse independent jobs onto a single conversation. An explicit
+    // id also reserves that owner even if a sibling happens to share its name.
+    const named = batch.map(task => task.name?.trim() || manager.agents.get(task.id)?.owner);
     launches = await Promise.all(batch.map(async task => {
       try {
-        return await manager.start(task, context);
+        if (task.id) return await resume(task);
+        const autoReuse = parts === undefined && named.filter(n => n === task.name?.trim()).length === 1;
+        return await manager.start(task, { ...context, autoReuse });
       } catch (error) {
         return { status: 'failed', error: error.message };
       }
@@ -278,6 +299,7 @@ async function delegate(manager, name, args, signal, callerSandbox) {
   }
 
   const ids = launches.map(a => a.id).filter(Boolean);
+  if (ids.length && checkpoint !== undefined) manager.checkpoint = checkpoint.trim();
   if (wait && ids.length) {
     const waited = await manager.wait({ ids, timeout_sec: wait, signal });
     if (!batch) return waited.agents[0];
@@ -460,12 +482,19 @@ export function createMcpServer(opts = {}) {
           }
           const full = args.full === true && (toolName === 'agent_wait' || toolName === 'agent_list');
           const compact = !full && toolName !== 'agent_stop' && await manager.economyEnabled();
-          const reply = payload => sendResult(id, okToolResult(
-            compact ? compactResult(payload, toolName === 'agent_list', Array.isArray(args.jobs)) : payload, compact,
-          ));
+          const reply = payload => {
+            const result = compact ? compactResult(payload, toolName === 'agent_list', Array.isArray(args.jobs)) : payload;
+            if (toolName !== 'agent_list') {
+              const next = manager.nextStep(payload.agents ?? [payload]);
+              if (next) result.next = next;
+            }
+            sendResult(id, okToolResult(result, compact));
+          };
           if (['agent_start', 'agent_read', 'agent_message'].includes(toolName)) {
-            const callerSandbox = opts.workspaceWriters ? codexSandbox(params._meta) : undefined;
-            reply(await delegate(manager, toolName, args, controller.signal, callerSandbox));
+            const turn = codexTurn(params._meta);
+            const callerSandbox = opts.workspaceWriters ? turn.sandbox_mode ?? 'unknown' : undefined;
+            reply(await delegate(manager, toolName, args, { signal: controller.signal, callerSandbox,
+              parentThreadId: turn.thread_id ?? turn.threadId ?? params._meta?.['x-codex-thread-id'] }));
             return;
           }
           if (toolName === 'agent_wait') {
@@ -479,6 +508,10 @@ export function createMcpServer(opts = {}) {
             return;
           }
           if (toolName === 'agent_list') {
+            if (args.context === true) {
+              sendResult(id, okToolResult(manager.teamContext(), true));
+              return;
+            }
             reply(manager.list());
             return;
           }

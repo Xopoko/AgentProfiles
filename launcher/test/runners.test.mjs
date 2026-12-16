@@ -415,11 +415,12 @@ describe('agent runners and exhaustion migration', () => {
       };
       const manager = new AgentManager({
         home: dir, env: { USERPROFILE: dir }, defaultCwd: dir, scheme,
-        customRunner: async (_route, { prompt, readOnly, signal }) => {
+        customRunner: async (_route, { prompt, readOnly, signal, onProgress }) => {
           assert.equal(readOnly, true);
           if (prompt === 'First') {
             entered.resolve(signal);
             await cancelled.promise;
+            onProgress({ metrics: { usage: { fresh: 21, cached: 70, output: 9 } } });
             return { answer: 'Answer from stopped turn', threadId: 'stopped-session' };
           }
           return { answer: 'Follow-up answer', threadId: 'new-session', isComplete: true };
@@ -438,7 +439,9 @@ describe('agent runners and exhaustion migration', () => {
       assert.equal(run.status, 'completed');
       assert.equal(run.answer, 'Follow-up answer');
       assert.equal(run.thread_id, 'new-session');
-      assert.match(await fs.readFile(run.report, 'utf8'), /- Status: completed/);
+      const report = await fs.readFile(run.report, 'utf8');
+      assert.match(report, /- Status: completed/);
+      assert.match(report, /- Metrics: .*"fresh":21,"cached":70,"output":9/);
     } finally {
       cancelled.resolve();
       await fs.rm(dir, { recursive: true, force: true });

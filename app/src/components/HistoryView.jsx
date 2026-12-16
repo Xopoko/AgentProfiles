@@ -3,6 +3,7 @@ import { Activity, AlertTriangle, RefreshCw } from 'lucide-react';
 import { pluralRu } from '../domain/format.js';
 import { RunsView } from './RunsView.jsx';
 import { HistoryBreakdown, HistoryOverview } from './HistorySections.jsx';
+import { TeamUsage } from './TeamUsage.jsx';
 import './HistoryView.css';
 
 const PERIODS = [7, 30];
@@ -84,6 +85,7 @@ export function HistoryView({
   return (
     <RunsView
       {...{ scheme, catalog, nowMs, runs, runId, onPick, onNavigate }}
+      teams={history?.teams}
       total={(history?.total || 0) + fresh}
       period={days}
       pagingDisabled={shownDays !== days}
@@ -94,6 +96,7 @@ export function HistoryView({
         <>
           {error && <LoadError error={error} />}
           <HistoryOverview scheme={scheme} catalog={catalog} days={shownDays} history={history} />
+          <TeamUsage key={shownDays} teams={history?.teams} catalog={catalog} />
         </>
       )}
       after={<HistoryBreakdown catalog={catalog} history={history} />}

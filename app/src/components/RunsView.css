@@ -150,8 +150,9 @@
 /* A narrow column wraps the effort instead of cutting it off. */
 .ap-run-table .ap-run-effort-cell { white-space: normal; overflow-wrap: anywhere; }
 .ap-run-table .ap-run-replaced { overflow-wrap: anywhere; }
-.ap-run-table .ap-run-basis { color: var(--text-2); }
+.ap-run-table :is(.ap-run-basis, .ap-run-facts, .ap-run-denials) { color: var(--text-2); }
 .ap-run-table small[data-tone="warn"] { color: var(--warn); }
+.ap-run-table .ap-run-denials[data-tone="warn"] { color: var(--warn); }
 .ap-run-table small[data-tone="danger"] { color: var(--danger); }
 
 .ap-run-more {
@@ -295,6 +296,11 @@
 }
 .ap-run-result .ap-run-error { color: var(--text-2); font-family: var(--mono); font-size: 13px; }
 .ap-run-unfold { margin: 6px 0 0 -8px; }
+
+.ap-run-usage dl { display: grid; gap: 6px; margin-top: 12px; }
+.ap-run-usage dl > div { display: flex; justify-content: space-between; gap: 12px; }
+.ap-run-usage dt { color: var(--text-2); }
+.ap-run-usage dd { font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 .ap-run-effort ol { margin: 14px 0 0; padding: 0; list-style: none; }
 .ap-run-effort li { line-height: 1.4; }

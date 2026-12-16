@@ -3,6 +3,7 @@ import { resolveAgentBinary } from '../core/catalog.mjs';
 import { HIDDEN_ENV } from '../core/paths.mjs';
 import { antigravityQuotaGroup } from '../core/reserve.mjs';
 import { geminiEffort } from '../core/route.mjs';
+import { callStatus, createAgyMetrics, usageSince } from '../core/worker-metrics.mjs';
 import {
   EXHAUSTION_FALLBACK_MS,
   isLimitError,
@@ -15,6 +16,23 @@ import {
   runStreamingProcess,
   wrapPrompt,
 } from './common.mjs';
+
+// AGY does not document whether a resumed conversation reports its whole total.
+// Remember the last counters so that a running total is never counted twice.
+const conversationTotals = new Map();
+
+function callUsage(totals, threadId, resumed) {
+  const before = conversationTotals.get(threadId);
+  if (totals && threadId) {
+    if (!before && conversationTotals.size >= 1000) conversationTotals.delete(conversationTotals.keys().next().value);
+    conversationTotals.set(threadId, totals);
+  } else if (threadId) conversationTotals.delete(threadId);
+  if (!resumed || !totals) return totals;
+  if (!before) return null;
+  // A running total cannot shrink, so a smaller counter covers this call alone.
+  const shrank = ['fresh', 'cached', 'output'].some((name) => totals[name] < before[name]);
+  return shrank ? totals : usageSince(before, totals);
+}
 
 function agyEnv(ctx) {
   return {
@@ -137,6 +155,7 @@ export async function runAntigravity(ctx, opts) {
   const content = appleBuild ? `${appleBuild.guide}\n${text}` : text;
   const input = JSON.stringify({ event: 'user', message: { content } }) + '\n';
 
+  const metrics = createAgyMetrics();
   let denied = false;
   let toolAfterText = false;
   let missingReply = false;
@@ -147,6 +166,7 @@ export async function runAntigravity(ctx, opts) {
       signal: opts.signal,
       onProgress: opts.onProgress,
       onEvent: (ev, r) => {
+        metrics.push(ev);
         const conversation =
           ev.event === 'init'
             ? ev.conversation_id
@@ -208,15 +228,20 @@ export async function runAntigravity(ctx, opts) {
 
   const aborted = Boolean(opts.signal?.aborted);
   if (missingReply) run.isComplete = false;
+  const refused = missingReply && (denied || /headless mode cannot prompt|auto-denied/i.test(run.stderrTail));
+  opts.onProgress?.({ metrics: {
+    usage: callUsage(metrics.totals(), run.threadId ?? opts.threadId, Boolean(opts.threadId)),
+    ...(opts.threadId && { usageEstimated: true }),
+    permissions: metrics.finish(callStatus(run, { aborted, blocked: refused && !run.quotaError }), run.stderrTail),
+  } });
   if (missingReply && !aborted && !run.quotaError && !isLimitError(run.stderrTail)) {
-    const blocked = denied || /headless mode cannot prompt|auto-denied/i.test(run.stderrTail);
-    const reason = blocked
+    const reason = refused
       ? 'AGY не получил разрешение на вызов инструмента в фоновом режиме. Проверьте уже внесённые изменения.'
       : 'AGY завершился без итогового ответа. Проверьте изменения и запросите итог в той же сессии.';
     return {
       threadId: run.threadId ?? opts.threadId, files: run.files, commands: run.commands,
-      answer: blocked ? run.answer.trim() : '', isComplete: false, exhausted: false,
-      error: reason, ...(blocked && { blocked: reason }),
+      answer: refused ? run.answer.trim() : '', isComplete: false, exhausted: false,
+      error: reason, ...(refused && { blocked: reason }),
     };
   }
   const quotaText =

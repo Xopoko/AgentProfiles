@@ -1,6 +1,10 @@
 import { EFFORT_LEVELS } from './route.mjs';
 
+export const PHASES = ['develop', 'integrate', 'review', 'test', 'fix', 'verify'];
+
 const fields = {
+  id: { type: 'string', minLength: 1 },
+  phase: { type: 'string', enum: PHASES },
   task: { type: 'string', minLength: 1 },
   effort: { type: 'string', enum: EFFORT_LEVELS },
   model: { type: 'string', minLength: 1 },
@@ -11,6 +15,7 @@ const fields = {
   read_only: { type: 'boolean' },
   apple_build: { type: 'boolean' },
 };
+const resumeFields = ['id', 'task', 'effort', 'phase', 'apple_build'];
 const maxJobs = 32;
 export const defaultJobWait = 300;
 
@@ -19,10 +24,12 @@ export const defaultJobWait = 300;
 export function describeJobs(tool) {
   const schema = tool.inputSchema;
   const properties = Object.fromEntries(Object.entries(fields)
-    .filter(([key]) => Object.hasOwn(schema.properties, key)));
+    .filter(([key]) => key === 'id' || key === 'phase' || Object.hasOwn(schema.properties, key)));
+  const allowed = resumeFields.filter(key => key !== 'id' && Object.hasOwn(properties, key));
+  properties.id = { ...fields.id, description: `Continue a session. Only with ${allowed.join(', ')}.` };
   schema.properties.jobs = {
     type: 'array', minItems: 1, maxItems: maxJobs,
-    description: 'Instead of task+effort, run independent jobs in parallel. Only cwd and wait_sec shared. Results in order. Model allows fallback unless false.',
+    description: 'Run independent jobs in parallel. Share cwd, wait_sec and checkpoint. Results in order. Model allows fallback unless false.',
     items: { type: 'object', properties, required: ['task', 'effort'], additionalProperties: false },
   };
   delete schema.required;
@@ -47,15 +54,16 @@ function validValue(spec, value) {
 export function parseJobs(name, args) {
   const { jobs, cwd } = args;
   if (name === 'agent_message' || Object.keys(args).some(k => !['jobs', 'cwd', 'wait_sec'].includes(k))) {
-    throw new Error('Use jobs only with cwd and wait_sec. Follow-ups use a separate call.');
+    throw new Error('Use jobs only with cwd, wait_sec and checkpoint. To continue a session, set id in its job.');
   }
   if (cwd !== undefined && (typeof cwd !== 'string' || !cwd.trim())) throw new Error('Invalid cwd.');
   if (!Array.isArray(jobs) || !jobs.length || jobs.length > maxJobs) {
     throw new Error('Supply 1–32 independent jobs.');
   }
   const reader = name === 'agent_read';
+  const ids = new Set();
   return jobs.map((job, index) => {
-    const fail = key => { throw new Error(`Invalid jobs[${index}].${key}`); };
+    const fail = (key, hint = '') => { throw new Error(`Invalid jobs[${index}].${key}${hint}`); };
     if (!job || typeof job !== 'object' || Array.isArray(job)) fail('task');
     for (const key of ['task', 'effort']) if (!Object.hasOwn(job, key)) fail(key);
     for (const [key, value] of Object.entries(job)) {
@@ -63,6 +71,14 @@ export function parseJobs(name, args) {
     }
     if (reader && job.read_only === false) fail('read_only');
     if ((reader || job.read_only) && job.apple_build !== undefined) fail('apple_build');
+    if (Object.hasOwn(job, 'id')) {
+      const extra = Object.keys(job).find(key => !resumeFields.includes(key));
+      if (extra) fail(extra, ': not allowed with id');
+      if (ids.has(job.id)) fail('id', ': duplicate session');
+      ids.add(job.id);
+      // The caller checks the session's access and cwd, then sends a follow-up.
+      return { ...job };
+    }
     return {
       ...job, cwd, read_only: reader || job.read_only === true,
       allow_model_fallback: job.allow_model_fallback ?? (job.model ? true : undefined),

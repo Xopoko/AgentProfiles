@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, it } from 'node:test';
+import { parseJobs, PHASES } from '../core/jobs.mjs';
 import { createMcpServer } from '../mcp.mjs';
 
 const SOL = 'gpt-6.2-sol';
@@ -73,8 +74,48 @@ describe('economy jobs batches', { timeout: 30_000 }, () => {
       assert.deepEqual([properties.jobs.minItems, properties.jobs.maxItems], [1, 32], name);
       assert.deepEqual([...properties.jobs.items.required].sort(), ['effort', 'task'], name);
       assert.ok(!required.includes('task') && !required.includes('effort'), name);
+      const job = properties.jobs.items.properties;
+      assert.deepEqual(job.phase.enum, PHASES, name);
+      assert.equal(job.id.type, 'string', name);
+      assert.equal(job.id.description.includes('apple_build'), name === 'agent_start');
+      assert.equal(Object.hasOwn(job, 'apple_build'), name === 'agent_start');
     }
   });
+
+  for (const name of TOOLS) {
+    it(`${name} parses follow-ups mixed with new jobs`, () => {
+      const base = { task: 'next', effort: 'low' };
+      const resume = { ...base, id: 'a1', phase: 'fix' };
+      const parse = (...jobs) => parseJobs(name, { jobs, cwd: '/repo' });
+      const [old, fresh, other] = parse(resume, { ...base, model: SOL, phase: 'review' }, { ...base, id: 'a2' });
+      assert.deepEqual(old, resume);
+      assert.deepEqual(other, { ...base, id: 'a2' });
+      assert.deepEqual(fresh, {
+        ...base, model: SOL, phase: 'review', cwd: '/repo',
+        read_only: name === 'agent_read', allow_model_fallback: true,
+      });
+      for (const phase of PHASES) assert.equal(parse({ ...base, phase })[0].phase, phase);
+
+      const extras = {
+        model: SOL, allow_model_fallback: true, matched_tags: ['code'], selection_reason: 'x',
+        name: 'x', read_only: true, cwd: '/repo', read_dirs: ['/x'],
+      };
+      for (const [key, value] of Object.entries(extras)) {
+        assert.throws(() => parse({ ...resume, [key]: value }), new RegExp(`jobs\\[0\\]\\.${key}`));
+      }
+      assert.throws(() => parse(resume, base, resume), /jobs\[2\]\.id: duplicate/);
+      for (const id of ['', ' ', null, undefined, 1]) assert.throws(() => parse({ ...base, id }), /jobs\[0\]\.id/);
+      for (const job of [base, resume]) {
+        assert.throws(() => parse({ ...job, phase: 'deploy' }), /jobs\[0\]\.phase/);
+      }
+      assert.throws(() => parse({ id: 'a1', task: 'next' }), /jobs\[0\]\.effort/);
+      assert.throws(() => parse({ id: 'a1', effort: 'low' }), /jobs\[0\]\.task/);
+
+      const apple = { ...resume, apple_build: true };
+      if (name === 'agent_read') assert.throws(() => parse(apple), /jobs\[0\]\.apple_build/);
+      else assert.deepEqual(parse(apple), [apple]);
+    });
+  }
 
   it('runs different jobs in parallel and returns them in input order', async t => {
     const allRunning = Promise.withResolvers();

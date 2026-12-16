@@ -2,6 +2,7 @@ import { prepareAppleBuild } from './apple-build.mjs';
 import { BLOCKED_INSTRUCTION } from '../core/task-access.mjs';
 import { resolveAgentBinary } from '../core/catalog.mjs';
 import { GATEWAY_LOCAL_MODEL, gatewayUrl } from '../core/route.mjs';
+import { callStatus, createClaudeMetrics } from '../core/worker-metrics.mjs';
 import {
   CLAUDE_CHILD_HIDDEN_ENV,
   isLimitError,
@@ -104,6 +105,8 @@ export async function runClaudeCode(ctx, opts) {
     if (appleBuild) input = `${appleBuild.guide}\n${input}`;
     input = `Use separate simple sandboxed commands in cwd, no pipelines or shell variables. Keep scratch files under .build in cwd.\n${input}`;
   }
+  if (!isReadOnly) input = `Edit files with Edit/Write, not sed or scripts.\n${input}`;
+  const metrics = createClaudeMetrics();
   let denial;
   let hadSuccess = false;
   const testCommands = new Map();
@@ -114,6 +117,7 @@ export async function runClaudeCode(ctx, opts) {
       signal: opts.signal,
       onProgress: opts.onProgress,
       onEvent: (ev, r) => {
+        metrics.push(ev);
         if (typeof ev.session_id === 'string' && ev.session_id) {
           const isNew = !r.threadId;
           r.threadId = ev.session_id;
@@ -211,6 +215,7 @@ export async function runClaudeCode(ctx, opts) {
   // the agent worked around must not invalidate an otherwise verified answer.
   const blocked = denial && (!run.isComplete || !run.answer || (!hadSuccess && UNFINISHED.test(run.answer))
     || (DENIED.test(run.answer) && UNFINISHED.test(run.answer)));
+  opts.onProgress?.({ metrics: metrics.finish(callStatus(run, { aborted, blocked: blocked && !exhausted })) });
   return {
     ...(blocked && !aborted && !exhausted && { blocked: denial }),
     answer: run.answer,

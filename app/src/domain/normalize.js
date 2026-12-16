@@ -242,6 +242,52 @@ function routingEvents(runs) {
   return [...events, ...limits.values()];
 }
 
+const isRecord = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+// A metric the report does not carry stays null: zero would claim that it was measured.
+const metric = (value) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null);
+
+function metrics(raw, keys) {
+  if (!isRecord(raw)) return null;
+  const values = Object.fromEntries(keys.map((key) => [key, metric(raw[key])]));
+  return keys.some((key) => values[key] !== null) ? values : null;
+}
+
+export const normalizeUsage = (raw) => metrics(raw, ['fresh', 'cached', 'output']);
+export const normalizePermissions = (raw) => metrics(raw, ['denied', 'recovered', 'unresolved', 'unknown']);
+
+function normalizeTeams(raw) {
+  if (!Array.isArray(raw)) return [];
+  const startOf = (team) => Date.parse(team.startedAt) || 0;
+  return raw.filter(isRecord).map((team, i) => ({
+    id: team.id ?? `team-${i}`,
+    model: team.model || null,
+    startedAt: team.startedAt || null,
+    project: team.project || (team.cwd ? shortFolderName(team.cwd) : null),
+    cwd: team.cwd || null,
+    usage: normalizeUsage(team.usage),
+    compactions: metric(team.compactions),
+    compactionUsage: normalizeUsage(team.compactionUsage),
+    workers: (Array.isArray(team.workers) ? team.workers : []).filter(isRecord).map((worker) => {
+      const measured = metric(worker.measured);
+      return {
+        model: worker.model || null,
+        count: metric(worker.count),
+        measured,
+        // Sums over no measured agents are not a zero spend.
+        usage: measured === 0 ? null : normalizeUsage(worker.usage),
+        ...(worker.usageEstimated === true && { usageEstimated: true }),
+        ...(worker.incompleteUsage === true && { incompleteUsage: true }),
+      };
+    }),
+    total: metric(team.total),
+    reused: metric(team.reused),
+    followUps: metric(team.followUps),
+    permissions: normalizePermissions(team.permissions),
+    phases: (Array.isArray(team.phases) ? team.phases : []).filter((item) => isRecord(item) && metric(item.count) > 0)
+      .map((item) => ({ phase: item.phase || null, count: item.count })),
+  })).sort((a, b) => startOf(b) - startOf(a));
+}
+
 const isCompleted = (run) => run.ok !== false && !['failed', 'error', 'blocked'].includes(run.status);
 
 export function normalizeHistory(raw, days = 7) {
@@ -261,6 +307,7 @@ export function normalizeHistory(raw, days = 7) {
       events: [],
       activeIds: [],
       recentRuns: [],
+      teams: [],
     };
   }
 
@@ -550,6 +597,7 @@ export function normalizeHistory(raw, days = 7) {
     byProject,
     activeIds: Array.isArray(raw.activeIds) ? raw.activeIds : [],
     recentRuns: Array.isArray(raw.recentRuns) ? raw.recentRuns : [],
+    teams: normalizeTeams(raw.teams),
     events,
   };
 }
