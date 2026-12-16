@@ -1,6 +1,7 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, ArrowRightLeft, ChevronDown, ChevronRight, GripVertical, Pencil, Plus, RotateCcw, ShieldAlert, Tags, UsersRound,
+  AlertTriangle, ArrowRightLeft, Check, ChevronDown, ChevronRight, Cpu, GripVertical, ListOrdered,
+  Pencil, Plus, RotateCcw, ShieldAlert, Sparkles, Tags, UsersRound,
 } from 'lucide-react';
 import { cardAccess } from '../domain/access.js';
 import { TASK_SCOPES, agentLabel, effortName, liveModelLabel, modelLabel, sameModel } from '../domain/catalog.js';
@@ -26,27 +27,31 @@ const MODES = [
   {
     id: 'lead',
     label: 'По тегам',
-    hint: 'Primary Agent сопоставляет задачу с тегами. Если несколько моделей подходят одинаково или выбранная недоступна, решает порядок субагентов.',
+    Icon: Tags,
+    hint: 'Primary Agent сверяет задачу с тегами. При равном совпадении решает порядок в очереди.',
   },
   {
     id: 'smart',
     label: 'Интеллектуальный',
-    hint: 'Primary Agent сам выбирает модель и effort под каждую задачу. Если он не назвал модель или выбранная недоступна, решает порядок субагентов.',
+    Icon: Sparkles,
+    hint: 'Primary Agent сам выбирает модель и effort под задачу.',
   },
   {
     id: 'local',
     label: 'Локальной моделью',
-    hint: 'Локальная модель Strata читает поручение и выбирает модель по тегам. Если она не ответила, задачу берёт первый субагент.',
+    Icon: Cpu,
+    hint: 'Strata подбирает модель по тегам. Если нет ответа, действует очередь.',
   },
   {
     id: 'priority',
     label: 'По порядку',
-    hint: 'Задачу берёт первый субагент. Когда у него заканчивается лимит, задачу берёт следующий.',
+    Icon: ListOrdered,
+    hint: 'Задачу берёт первый доступный субагент. Когда лимит исчерпан, очередь переходит к следующему.',
   },
 ];
 
 const SMART_FACTORS = [
-  ['Теги', 'для каких задач подходит модель, её сильные стороны и ограничения'],
+  ['Теги', 'для каких задач подходит модель'],
   ['Измерения', 'бенчмарки для той же модели и CLI'],
   ['История', 'сбои, блокировки и время для чтения и записи'],
   ['Переиспользование', 'для связанных задач предпочтительно продолжать сессию'],
@@ -96,6 +101,26 @@ function leadSummary(scheme, catalog) {
     }));
 }
 
+function HeaderAgent({ label, model, via, alternates, children, ...props }) {
+  return (
+    <button type="button" className="sa-head-agent" {...props}>
+      {children}
+      <span className="sa-head-agent-body">
+        <span className="sa-head-agent-label">{label} <ChevronRight size={14} aria-hidden="true" /></span>
+        <span className="sa-head-agent-name">
+          <strong>{model}</strong>
+          {via && <span className="sa-head-agent-via"><span aria-hidden="true"> · </span>{via}</span>}
+        </span>
+        {alternates?.length > 0 && (
+          <span className="sa-head-chain">
+            {alternates.map((name, index) => <span key={index}>→ {name}</span>)}
+          </span>
+        )}
+      </span>
+    </button>
+  );
+}
+
 function RouteHeadline({ summary, catalog, selectedId, onOpen }) {
   return (
     <section
@@ -105,32 +130,30 @@ function RouteHeadline({ summary, catalog, selectedId, onOpen }) {
       aria-live="polite"
       aria-busy={summary.pending ? 'true' : undefined}
     >
-      {summary.lines.length ? summary.lines.map((line) => (
-        <p className="sa-route-line" key={line.label}>
-          <span className="sa-route-label">{line.label} </span>
-          <button
-            type="button"
-            className="sa-route-who"
+      <div className="sa-destinations">
+        {summary.lines.length ? summary.lines.map((line) => (
+          <HeaderAgent
+            key={line.label}
+            label={line.label}
+            model={line.model}
+            via={line.via}
+            data-destination={line.id}
             aria-pressed={selectedId === line.id}
             title="Открыть субагента"
             onClick={() => onOpen(line.id)}
           >
-            <ModelGlyph modelId={line.modelId} agentId={line.agent} size={26} catalog={catalog} />
-            <span className="sa-route-name">
-              <strong>{line.model}</strong>
-              <span className="sa-route-via"> · {line.via}</span>
-            </span>
-          </button>
-        </p>
-      )) : <p className="sa-route-text">{summary.gap || summary.text}</p>}
-      {summary.lines.length > 0 && summary.gap && <p className="sa-route-gap">{summary.gap}</p>}
-      {summary.next.map((line) => <p className="sa-route-next" key={line}>{line}</p>)}
-      {summary.skipped.length > 0 && (
-        <p className="sa-route-skipped">
-          {summary.skipped.length === 1 ? 'Пропущена ' : 'Пропущены: '}{summary.skipped.join('; ')}.
-        </p>
-      )}
-      {summary.warnings.map((line) => <p className="sa-route-warning" key={line}>{line}</p>)}
+            <ModelGlyph modelId={line.modelId} agentId={line.agent} size={32} catalog={catalog} />
+          </HeaderAgent>
+        )) : <p className="sa-route-text">{summary.gap || summary.text}</p>}
+      </div>
+      <div className="sa-route-details">
+        {summary.lines.length > 0 && summary.gap && <p className="sa-route-gap">{summary.gap}</p>}
+        {summary.next.map((line) => <p key={line}>{line}</p>)}
+        {summary.skipped.length > 0 && (
+          <p>{summary.skipped.length === 1 ? 'Пропущена ' : 'Пропущены: '}{summary.skipped.join('; ')}.</p>
+        )}
+        {summary.warnings.map((line) => <p className="sa-route-warning" key={line}>{line}</p>)}
+      </div>
     </section>
   );
 }
@@ -466,6 +489,7 @@ export function SubagentsView({
   });
   const running = (runs || []).filter((run) => run.status === 'running');
   const selectedCard = selected?.type === 'executor' ? selected.id : null;
+  const selectedLead = selected?.type === 'orchestrator' ? selected.id : null;
   const pickerCard = picker && order.find((executor) => executor.id === picker.id);
   const gap = modeGap(mode, scheme, status, profiles);
   // An older window left a choice by tags switched to order: it still keeps the rules from the lead.
@@ -477,7 +501,7 @@ export function SubagentsView({
       : ` Primary Agent может сам назвать модель по правилам в «Указаниях для Primary Agent» (${ruleCount}).`;
   }
 
-  // Focus follows the keyboard user: back to the card or lead a closed panel belonged to.
+  // If the route changed while editing, the queue entry is still a valid focus target.
   function focusLater(selector) {
     requestAnimationFrame(() => rootRef.current?.querySelector(selector)?.focus());
   }
@@ -496,8 +520,10 @@ export function SubagentsView({
   function closePanel() {
     const current = selected;
     onSelect(null);
-    if (current?.type === 'executor') focusLater(cardButton(current.id));
-    else if (current?.type === 'orchestrator' && current.id) focusLater(`[data-lead="${CSS.escape(current.id)}"]`);
+    if (current?.type === 'executor') {
+      const destination = current.fromHeader ? `[data-destination="${CSS.escape(current.id)}"], ` : '';
+      focusLater(destination + cardButton(current.id));
+    } else if (current?.type === 'orchestrator' && current.id) focusLater(`[data-lead="${CSS.escape(current.id)}"]`);
   }
 
   function deleteExecutor(id) {
@@ -609,106 +635,111 @@ export function SubagentsView({
       <div className="ap-main sa-main">
         <header className="sa-head">
           <h1 className="sa-sr">Субагенты</h1>
-          <div className="sa-head-row">
-            <RouteHeadline
-              summary={summary}
-              catalog={catalog}
-              selectedId={selectedCard}
-              onOpen={(id) => onSelect(selectedCard === id ? null : { type: 'executor', id })}
-            />
-            <div className="sa-actions">
-              <button type="button" className="ap-button" data-accounts="" aria-label="Аккаунты"
-                aria-expanded={Boolean(accountsPanel)} onClick={() => accountsPanel ? onSelect(null) : onOpenAccount()}>
-                <UsersRound size={17} aria-hidden="true" /> Аккаунты <span>{scheme.sources.length}</span>
-              </button>
-              <button type="button" className="ap-button sa-create" disabled={!onAddCard}
-                onClick={onAddCard} data-testid="add-card" data-add-card="">
-                <Plus size={17} aria-hidden="true" /> Добавить субагента
-              </button>
-            </div>
-          </div>
-          {leads.length ? leads.map((lead) => (
-            <button
-              key={lead.id}
-              type="button"
-              className="sa-lead"
-              data-lead={lead.id}
-              aria-pressed={selected?.type === 'orchestrator' && selected.id === lead.id}
-              onClick={() => onSelect({ type: 'orchestrator', id: lead.id })}
-            >
-              <AgentGlyph agentId={lead.agent} size={17} />
-              <span>Primary Agent — {lead.name}{lead.chain.length ? ': ' : ''}<strong>{lead.chain.join(' → ')}</strong></span>
-              <ChevronRight size={16} aria-hidden="true" />
-            </button>
-          )) : (
-            <button
-              type="button"
-              className="sa-lead"
-              data-lead={scheme.orchestrators?.[0]?.id}
-              onClick={() => onSelect({ type: 'orchestrator', id: scheme.orchestrators?.[0]?.id })}
-            >
-              <span>Primary Agent выключен</span>
-              <ChevronRight size={16} aria-hidden="true" />
-            </button>
-          )}
-        </header>
-
-        <div className="sa-toolbar">
-          <span className="sa-modes-label" id="sa-modes-label">Как выбирать модель</span>
-          <div className="sa-modes" role="radiogroup" aria-labelledby="sa-modes-label">
-            {MODES.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                role="radio"
-                aria-checked={mode === item.id}
-                tabIndex={mode === item.id ? 0 : -1}
-                onClick={() => {
-                  if (mode !== item.id || (item.id === 'priority' && leftover)) chooseMode(item.id);
-                }}
-                onKeyDown={(event) => {
-                  const next = MODES[radioKey(event, MODES.findIndex((entry) => entry.id === mode), MODES.length)];
-                  if (!next) return;
-                  const group = event.currentTarget.parentElement;
-                  if (next.id !== mode) chooseMode(next.id);
-                  requestAnimationFrame(() => group?.querySelector('[aria-checked="true"]')?.focus());
-                }}
+          <div className="sa-leads">
+            {leads.length ? leads.map((lead) => (
+              <HeaderAgent
+                key={lead.id}
+                label="Primary Agent"
+                model={lead.chain[0] || lead.name}
+                alternates={lead.chain.slice(1)}
+                via={lead.chain.length ? lead.name : null}
+                data-lead={lead.id}
+                aria-pressed={selectedLead === lead.id}
+                onClick={() => onSelect(selectedLead === lead.id ? null : { type: 'orchestrator', id: lead.id })}
               >
-                {item.label}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div className="sa-hint-row">
-          <div className="sa-mode-hint">
-            <p>{hint}</p>
-            {gap && <p className="sa-mode-gap">{gap}</p>}
-            {mode === 'smart' && (
-              <details className="sa-factors">
-                <summary>Что учитывает Primary Agent</summary>
-                <dl>
-                  {SMART_FACTORS.map(([name, text]) => <div key={name}><dt>{name}</dt><dd>{text}</dd></div>)}
-                </dl>
-              </details>
+                <AgentGlyph agentId={lead.agent} size={32} />
+              </HeaderAgent>
+            )) : (
+              <HeaderAgent
+                label="Primary Agent"
+                model="выключен"
+                data-lead={scheme.orchestrators?.[0]?.id}
+                aria-pressed={selectedLead === scheme.orchestrators?.[0]?.id}
+                onClick={() => onSelect(selectedLead ? null : { type: 'orchestrator', id: scheme.orchestrators?.[0]?.id })}
+              />
             )}
           </div>
-          {mode !== 'priority' && (
-            <label className="sa-notes">
-              <input
-                type="checkbox"
-                checked={scheme.rules?.selection?.useNotes !== false}
-                onChange={(event) => {
-                  const use = event.target.checked;
-                  const message = use ? 'Сильные стороны и ограничения учитываются' : 'Сильные стороны и ограничения не учитываются';
-                  onMutate(message, (draft) => {
-                    draft.rules.selection.useNotes = use;
-                  });
-                }}
-              />
-              Учитывать сильные стороны и ограничения
-            </label>
-          )}
-        </div>
+          <RouteHeadline
+            summary={summary}
+            catalog={catalog}
+            selectedId={selectedCard}
+            onOpen={(id) => onSelect(selectedCard === id ? null : { type: 'executor', id, fromHeader: true })}
+          />
+          <div className="sa-actions">
+            <button type="button" className="ap-button" data-accounts="" aria-label="Аккаунты"
+              aria-expanded={Boolean(accountsPanel)} onClick={() => accountsPanel ? onSelect(null) : onOpenAccount()}>
+              <UsersRound size={17} aria-hidden="true" /> Аккаунты <span>{scheme.sources.length}</span>
+            </button>
+            <button type="button" className="ap-button sa-create" disabled={!onAddCard}
+              onClick={onAddCard} data-testid="add-card" data-add-card="">
+              <Plus size={17} aria-hidden="true" /> Добавить субагента
+            </button>
+          </div>
+        </header>
+
+        <section className="sa-routing" aria-labelledby="sa-modes-label">
+          <div className="sa-toolbar">
+            <span className="sa-modes-label" id="sa-modes-label">Выбор модели</span>
+            <div className="sa-modes" role="radiogroup" aria-labelledby="sa-modes-label">
+              {MODES.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={mode === item.id}
+                  tabIndex={mode === item.id ? 0 : -1}
+                  onClick={() => {
+                    if (mode !== item.id || (item.id === 'priority' && leftover)) chooseMode(item.id);
+                  }}
+                  onKeyDown={(event) => {
+                    const next = MODES[radioKey(event, MODES.findIndex((entry) => entry.id === mode), MODES.length)];
+                    if (!next) return;
+                    const group = event.currentTarget.parentElement;
+                    if (next.id !== mode) chooseMode(next.id);
+                    requestAnimationFrame(() => group?.querySelector('[aria-checked="true"]')?.focus());
+                  }}
+                >
+                  <item.Icon size={16} aria-hidden="true" />
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="sa-hint-row">
+            <div className="sa-mode-hint">
+              {mode === 'smart' ? (
+                <details className="sa-factors">
+                  <summary>
+                    {hint}
+                    <span>Критерии <ChevronDown size={14} aria-hidden="true" /></span>
+                  </summary>
+                  <dl>
+                    {SMART_FACTORS.map(([name, text]) => <div key={name}><dt>{name}</dt><dd>{text}</dd></div>)}
+                  </dl>
+                  <p>Если Primary Agent не указал модель или она недоступна, действует порядок субагентов.</p>
+                </details>
+              ) : <p>{hint}</p>}
+              {gap && <p className="sa-mode-gap">{gap}</p>}
+            </div>
+            {mode !== 'priority' && (
+              <label className="sa-notes">
+                <input
+                  type="checkbox"
+                  checked={scheme.rules?.selection?.useNotes !== false}
+                  onChange={(event) => {
+                    const use = event.target.checked;
+                    const message = use ? 'Сильные стороны и ограничения учитываются' : 'Сильные стороны и ограничения не учитываются';
+                    onMutate(message, (draft) => {
+                      draft.rules.selection.useNotes = use;
+                    });
+                  }}
+                />
+                <Check size={13} strokeWidth={3} aria-hidden="true" />
+                Учитывать сильные стороны и ограничения
+              </label>
+            )}
+          </div>
+        </section>
 
         {cards.length ? (
           <ol

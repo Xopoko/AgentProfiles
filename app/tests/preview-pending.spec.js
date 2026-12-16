@@ -35,7 +35,7 @@ for (const edit of ['file access', 'writer scope', 'reader scope']) {
     await installFakeApi(page, data, { routePreview: { writers, readOnly } });
     await open(page);
     const status = page.getByTestId('queue-status');
-    await expect(status).toContainText('Пишущие задачи берёт Sol 6.2 · Codex · Main');
+    await expect(status).toContainText('Для записи Sol 6.2 · Codex · Main');
     await page.evaluate(() => { window.api.routePreview = () => new Promise(() => {}); });
     if (edit === 'file access') {
       await page.getByRole('button', { name: 'Настройки', exact: true }).click();

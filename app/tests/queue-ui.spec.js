@@ -7,6 +7,31 @@ const clock = (iso) => {
   return `${String(time.getHours()).padStart(2, '0')}:${String(time.getMinutes()).padStart(2, '0')}`;
 };
 
+test('the compact header opens the primary agent and each read/write destination', async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 760 });
+  await installFakeApi(page, fixture, { routePreview: {
+    writers: { ok: true, executor: 'codex-main' },
+    readOnly: { ok: true, executor: 'agy' },
+  } });
+  await open(page);
+  const header = page.locator('.sa-head');
+  const primary = header.getByRole('button', { name: /Primary Agent.*Fable/ });
+  const panel = page.getByTestId('inspector');
+  await primary.click();
+  await expect(panel).toContainText('Цепочка моделей');
+  await primary.click();
+  await expect(panel).toHaveCount(0);
+  for (const [label, model] of [['Для записи', 'Sol 6.2'], ['Для чтения', 'Gemini 4 Neon']]) {
+    const target = header.getByRole('button', { name: new RegExp(label) });
+    await target.click();
+    await expect(panel.getByRole('button', { name: `Модель: ${model}. Сменить` })).toBeVisible();
+    await panel.getByRole('button', { name: 'Закрыть настройки субагента' }).press('Escape');
+    await expect(target).toBeFocused();
+  }
+  expect(await header.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  expect(await page.evaluate(() => window.__savedCalls)).toHaveLength(0);
+});
+
 test('the headline says who takes over, and a guessed reset reads as a check', async ({ page }) => {
   const guess = { executor: 'codex-second', reason: 'source-exhausted', model: 'gpt-6.2-sol', resetsAt: '2026-12-11T12:30:00.000Z', estimated: true };
   const plan = {
@@ -171,7 +196,7 @@ test('tag routing distinguishes the default from recent choices and opens the ri
   await installFakeApi(page, data);
   await page.setViewportSize({ width: 1100, height: 760 });
   await open(page);
-  await expect(page.getByTestId('queue-status')).toContainText('Если теги не подошли — Sol 6.2');
+  await expect(page.getByTestId('queue-status')).toContainText('Субагент по умолчанию Sol 6.2');
   await expect(card(page, 'codex-second').locator('.sa-pill')).toHaveText('По умолчанию');
   await expect(card(page, 'claude-local').locator('.sa-model')).toContainText('Qwen 4');
   const row = card(page, 'agy');

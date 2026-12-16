@@ -106,7 +106,7 @@ export function TopBar({
   return (
     <header className="titlebar">
       <div className="topbar-brand">
-        <svg width="34" height="30" viewBox="0 0 34 30" aria-hidden="true">
+        <svg width="28" height="25" viewBox="0 0 34 30" aria-hidden="true">
           <path d="M17 7v4c0 8-12 4-12 13m12-13c0 8 12 4 12 13" fill="none" stroke="currentColor" strokeWidth="3.3" strokeLinecap="round" />
           <rect x="12" y="0" width="10" height="10" rx="2.7" fill="var(--titlebar-mark)" />
           <rect y="19" width="10" height="10" rx="2.7" fill="currentColor" />
@@ -129,7 +129,7 @@ export function TopBar({
             onClick={() => onChangeView(id)}
             onKeyDown={(event) => handleTabKey(event, index)}
           >
-            <Icon size={20} strokeWidth={1.85} aria-hidden="true" />
+            <Icon size={18} strokeWidth={1.85} aria-hidden="true" />
             <span>{label}</span>
             {id === 'subagents' && runningCount > 0 && <small title="Субагентов в работе"><i className="ap-dot" />{runningCount}</small>}
           </button>

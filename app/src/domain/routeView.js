@@ -309,15 +309,15 @@ export function routeSummary(cards, roles, {
   const usable = pending ? previousPreview : preview;
   const lines = [];
   const byTags = mode !== 'priority';
-  const standard = mode === 'smart' ? 'Если Primary Agent не выбрал модель —' : byTags ? 'Если теги не подошли —' : 'Задачи берёт';
+  const standard = byTags ? 'Субагент по умолчанию' : 'Задачи берёт';
   if (usable) {
     const writer = usable.writers.ok ? byId.get(usable.writers.executor) : null;
     const reader = usable.readOnly.ok ? byId.get(usable.readOnly.executor) : null;
     if (writer && reader && writer === reader) {
       lines.push({ label: standard, ...who(writer, catalog, usable.writers.model) });
     } else {
-      const writeLabel = byTags ? 'По умолчанию для записи —' : reader ? 'Пишущие задачи берёт' : standard;
-      const readLabel = byTags ? 'По умолчанию для чтения —' : writer ? 'На чтение —' : 'Задачи на чтение берёт';
+      const writeLabel = byTags ? 'По умолчанию для записи' : 'Для записи';
+      const readLabel = byTags ? 'По умолчанию для чтения' : 'Для чтения';
       if (writer) lines.push({ label: writeLabel, ...who(writer, catalog, usable.writers.model) });
       if (reader) lines.push({ label: readLabel, ...who(reader, catalog, usable.readOnly.model) });
     }

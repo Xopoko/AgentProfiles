@@ -14,7 +14,7 @@
 }
 
 .app-shell[data-platform="darwin"] .titlebar {
-  --titlebar-start: max(78px, env(titlebar-area-x, 0px));
+  --titlebar-start: max(88px, env(titlebar-area-x, 0px));
 }
 
 .titlebar button, .titlebar nav { -webkit-app-region: no-drag; }
@@ -22,13 +22,13 @@
 .topbar-brand {
   display: flex;
   align-items: center;
-  gap: 13px;
+  gap: 10px;
   /* The switch widens the brand: the column grows past its usual width instead of running into the tabs. */
   flex: none;
   min-width: clamp(196px, 14vw, 285px);
-  padding-inline-end: 12px;
-  font-size: 21px;
-  font-weight: 660;
+  padding-inline-end: 24px;
+  font-size: 19px;
+  font-weight: 650;
   letter-spacing: -.5px;
   user-select: none;
 }
@@ -39,6 +39,7 @@
   display: flex;
   align-items: center;
   gap: 7px;
+  margin-left: 4px;
   -webkit-app-region: no-drag;
 }
 /* Off, the brand fades and says so in words: color alone is not the only sign. */
@@ -81,8 +82,8 @@
 .topbar-tabs button[aria-selected="true"]::after {
   content: '';
   position: absolute;
-  inset: auto 0 -1px;
-  height: 3px;
+  inset: auto 8px -1px;
+  height: 2px;
   border-radius: 2px 2px 0 0;
   background: var(--accent);
 }

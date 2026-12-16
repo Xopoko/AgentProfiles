@@ -26,10 +26,10 @@ test('smart mode keeps the tag profiles and the fallback, explains itself and su
   await expect.poll(() => savedSelection(page)).toMatchObject({ mode: 'smart', fallback: SOL });
   expect(tagsOf(await savedSelection(page), SOL)).toEqual(['код']);
 
-  await expect(page.getByTestId('queue-status')).toContainText('Если Primary Agent не выбрал модель — Sol 6.2');
+  await expect(page.getByTestId('queue-status')).toContainText('Субагент по умолчанию Sol 6.2');
   const hint = page.locator('.sa-mode-hint');
   await expect(hint).toContainText('Primary Agent сам выбирает модель и effort');
-  await hint.getByText('Что учитывает Primary Agent').click();
+  await hint.getByText('Критерии').click();
   await expect(hint.locator('dt')).toHaveText(['Теги', 'Измерения', 'История', 'Переиспользование', 'Проверка', 'Экономия']);
   await expect(hint.locator('dd').nth(1)).toBeVisible();
 
