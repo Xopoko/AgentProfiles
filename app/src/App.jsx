@@ -16,7 +16,7 @@ import { formatTimeHM } from './domain/format.js';
 import { applyQueueOrder, deleteCard, duplicateCard, queueExecutors, queueOrder } from './domain/queue.js';
 import { TopBar } from './components/TopBar.jsx';
 import { Toast } from './components/Toast.jsx';
-import { normalizeCatalog, normalizeHistory, normalizeStatus } from './domain/normalize.js';
+import { normalizeCatalog, normalizeHistory, normalizeStatus, withAccountModels } from './domain/normalize.js';
 import { usePageVisible } from './hooks/usePageVisible.js';
 import { APP_OFF_TOAST, APP_ON_TOAST, appEnabled, setAppEnabled } from './domain/appSwitch.js';
 import { joinHistory, useHistoryPages } from './hooks/useHistoryPages.js';
@@ -126,7 +126,6 @@ export default function App() {
   const [view, setView] = useState('subagents');
   const [selected, setSelected] = useState(null);
   const [settings, setSettings] = useState(null);
-  const [sourceId, setSourceId] = useState(null);
   const [runId, setRunId] = useState(null);
   const [dialog, setDialog] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -744,8 +743,12 @@ export default function App() {
 
   const navigate = (target, id) => {
     const next = VIEW_OF[target] || 'subagents';
+    if (next === 'accounts') {
+      setView('subagents');
+      setSelected({ type: 'accounts', id: id ?? null });
+      return;
+    }
     setView(next);
-    if (next === 'accounts' && id) setSourceId(id);
     if (next === 'history') setRunId(id ?? null);
     if (target === 'executor' && id) setSelected({ type: 'executor', id });
     if (target === 'models' && id) {
@@ -762,9 +765,8 @@ export default function App() {
     }
   };
   const openSource = (id, signedIn) => {
-    setDialog(null);
-    setView('accounts');
-    setSourceId(id);
+    setDialog(dialog?.fromAgent ? { kind: 'model', sourceId: id } : null);
+    if (!dialog?.fromAgent) navigate('accounts', id);
     if (signedIn) {
       showToast('Вход выполнен');
       refreshStatus(true, { background: true });
@@ -784,23 +786,26 @@ export default function App() {
     });
     openSource(id);
   };
-  const updateProfile = (id, patch) => {
-    let enabled;
-    mutateScheme(() => enabled ? 'Включён выбор по тегам' : 'Теги модели обновлены', (draft) => {
-      enabled = updateModelProfile(draft, id, patch);
-    });
-    setDialog(null);
+  const loadModels = useCallback(async (id) => {
+    // A new account can still be waiting for the debounced save. The main process
+    // only reads connections from the saved scheme, never from renderer input.
+    if (await flushSave() !== true) return { error: 'Не удалось сохранить аккаунт. Проверьте настройки.' };
+    return api.accounts.models(id, etagRef.current);
+  }, [api, flushSave]);
+  const closeAccounts = () => {
+    setSelected(null);
+    requestAnimationFrame(() => document.querySelector('[data-accounts]')?.focus({ preventScroll: true }));
   };
   const duplicateExecutor = (id) => {
     let copy;
-    mutateScheme('Карточка скопирована', (draft) => {
+    mutateScheme('Субагент скопирован', (draft) => {
       copy = duplicateCard(draft, id);
       return queueOrder(draft);
     });
     if (copy) setSelected({ type: 'executor', id: copy });
   };
   const deleteExecutor = (id) => {
-    mutateScheme('Карточка удалена', (draft) => deleteCard(draft, id));
+    mutateScheme('Субагент удалён', (draft) => deleteCard(draft, id));
     setSelected(null);
   };
   const deleteSource = (id) => {
@@ -982,34 +987,37 @@ export default function App() {
                   runs={runs}
                   events={recentEvents}
                   problems={problems}
+                  accountsPanel={selected?.type === 'accounts' ? (
+                    <AccountsView
+                      scheme={scheme}
+                      catalog={catalog}
+                      status={status}
+                      nowMs={shownNow}
+                      statusUpdatedAt={statusUpdatedAt}
+                      statusLoading={statusLoading || refreshing}
+                      statusError={statusError}
+                      onRefreshStatus={() => refreshStatus(true)}
+                      sourceId={selected.id}
+                      onClose={closeAccounts}
+                      onAddAgent={readOnly ? null : (sourceId) => setDialog({ kind: 'model', sourceId })}
+                      onNavigate={navigate}
+                      onEdit={edit}
+                      onMutate={mutateScheme}
+                      onAddSource={readOnly ? null : (reconnect) => setDialog({ kind: 'source', reconnect })}
+                      agentUpdates={agentUpdates}
+                      updatingAgents={updatingAgents}
+                      onUpdateAgent={updateAgent}
+                    />
+                  ) : null}
                   selected={panel}
                   onSelect={setSelected}
                   onMutate={mutateScheme}
-                  onAddCard={() => setDialog({ kind: 'model', model: '' })}
+                  onAddCard={readOnly ? null : () => setDialog({ kind: 'model' })}
                   onOpenRun={(id) => navigate('history', id)}
                   onOpenAccount={(id) => navigate('accounts', id)}
                   onDuplicateExecutor={duplicateExecutor}
                   onDeleteExecutor={deleteExecutor}
                   onDeleteSource={deleteSource}
-                />
-              ) : view === 'accounts' ? (
-                <AccountsView
-                  scheme={scheme}
-                  catalog={catalog}
-                  status={status}
-                  nowMs={shownNow}
-                  statusUpdatedAt={statusUpdatedAt}
-                  statusLoading={statusLoading || refreshing}
-                  statusError={statusError}
-                  onRefreshStatus={() => refreshStatus(true)}
-                  sourceId={sourceId}
-                  onNavigate={navigate}
-                  onEdit={edit}
-                  onMutate={mutateScheme}
-                  onAddSource={readOnly ? null : (reconnect) => setDialog({ kind: 'source', reconnect })}
-                  agentUpdates={agentUpdates}
-                  updatingAgents={updatingAgents}
-                  onUpdateAgent={updateAgent}
                 />
               ) : (
                 <HistoryView
@@ -1052,14 +1060,19 @@ export default function App() {
 
       {dialog?.kind === 'source' ? (
         <SourceDialog sources={scheme.sources} reconnect={dialog.reconnect}
+          onBack={dialog.fromAgent ? () => setDialog({ kind: 'model' }) : null}
           onCancel={() => setDialog(null)} onAdd={addSource} onOpen={openSource} />
       ) : dialog && (
-        <ModelDialog dialog={dialog} scheme={scheme} catalog={catalog} onCancel={() => setDialog(null)}
-          onTag={updateProfile}
-          onAdd={(model, agent, source, tasks) => {
+        <ModelDialog sourceId={dialog.sourceId} scheme={scheme} catalog={catalog} status={status}
+          loadModels={loadModels} onCancel={() => setDialog(null)}
+          onConnect={() => setDialog({ kind: 'source', fromAgent: true })}
+          onAdd={(model, program, source, tasks, tags) => {
+            const { agent } = program;
+            setCatalog((current) => withAccountModels(current, source, program));
             let id;
-            mutateScheme('Карточка добавлена', (draft) => {
+            mutateScheme('Субагент добавлен', (draft) => {
               id = addBinding(draft, model, agent, source, tasks);
+              if (tags) updateModelProfile(draft, model, { tags });
             });
             setDialog(null);
             setView('subagents');

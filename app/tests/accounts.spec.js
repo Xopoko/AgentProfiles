@@ -5,10 +5,11 @@ import { fixture, installFakeApi, open, lastSaved } from './support.js';
 async function openAccounts(page, data = fixture) {
   await installFakeApi(page, data);
   await open(page);
-  await page.getByRole('tab', { name: 'Аккаунты' }).click();
+  await page.getByRole('button', { name: 'Аккаунты', exact: true }).click();
 }
 
 const details = (page) => page.getByRole('complementary', { name: 'Настройки аккаунта' });
+const backToList = (page) => page.getByTestId('accounts-back').click();
 const savedSource = (page, id) => lastSaved(page).then((scheme) => scheme?.sources.find((source) => source.id === id) ?? null);
 const saveCount = (page) => page.evaluate(() => window.__savedCalls.length);
 
@@ -29,6 +30,7 @@ test('estimated limits show a check time and known resets keep their deadline', 
   const panel = details(page);
   await expect(panel.locator('.accounts-message')).toHaveText(/^Лимит исчерпан · проверю в \d\d:\d\d$/);
 
+  await backToList(page);
   const known = page.getByTestId('source-row-openai-main');
   await expect(known.locator('.accounts-state')).toHaveText(/^Исчерпан до /);
   await known.click();
@@ -101,7 +103,7 @@ test('a folder is saved once, on leaving the field, and only as a full path', as
 test('a card listed on an account opens that very card', async ({ page }) => {
   await openAccounts(page);
   await page.getByTestId('source-row-openai-main').click();
-  await details(page).getByRole('button', { name: /Sol 6\.2.*2-я в очереди/ }).click();
+  await details(page).getByRole('button', { name: /Sol 6\.2.*2-й в очереди/ }).click();
   await expect(page.getByTestId('inspector').getByRole('combobox', { name: 'Аккаунт' })).toHaveValue('openai-main');
 });
 
@@ -113,21 +115,28 @@ test('a missing profile can sign in again by id without adding a duplicate', asy
   await openAccounts(page, data);
   const row = page.getByTestId('source-row-work');
   await expect(row.locator('.accounts-state')).toHaveText(quotaView(null, work, data.status.sources, Date.parse(fixture.status.at)).label);
-  await expect(page.getByRole('table', { name: 'Другие' }).getByTestId('source-row-hand')).toBeVisible();
+  await expect(page.getByRole('list', { name: 'Другие' }).getByTestId('source-row-hand')).toBeVisible();
 
   await row.click();
   await page.evaluate(() => {
-    window.api.accounts = { login: async (...args) => { window.loginArgs = args; return { ok: true }; } };
+    window.api.accounts = { ...window.api.accounts, login: async (...args) => { window.loginArgs = args; return { ok: true }; } };
   });
   await details(page).getByRole('button', { name: 'Войти через ChatGPT' }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Войти через ChatGPT' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   expect(await page.evaluate(() => window.loginArgs)).toEqual(['openai', 'work']);
   expect(await saveCount(page)).toBe(0);
-  await details(page).getByRole('button', { name: /^Карточка Sol 6\.2/ }).click();
+  await details(page).getByRole('button', { name: 'Добавить субагента' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Добавить субагента' });
+  await dialog.getByRole('combobox', { name: 'Модель' }).selectOption('gpt-6.2-sol');
+  await dialog.getByRole('button', { name: 'Добавить субагента' }).click();
+  await expect(dialog).toHaveCount(0);
   await expect.poll(() => lastSaved(page).then((scheme) => scheme?.subagents.levels.flatMap((level) => level.executors)
     .filter((executor) => executor.source === 'work').map((executor) => executor.model))).toEqual(['gpt-6.2-sol']);
-  await expect(page.getByTestId('source-row-work').locator('td').nth(1)).toHaveText('Codex');
+  // The new subagent opens in the side panel; the account list then names its agent.
+  await expect(page.getByTestId('inspector')).toBeVisible();
+  await page.getByRole('button', { name: 'Аккаунты', exact: true }).click();
+  await expect(row.locator('.accounts-source-meta small')).toHaveText(/ · Codex$/);
 });
 
 test('a reserve set on another login of the account explains the larger one in effect', async ({ page }) => {
@@ -184,11 +193,15 @@ test('the provider picker keeps manual import separate, validates its path and r
 test('an account no card uses is deleted from its page', async ({ page }) => {
   await openAccounts(page);
   const remove = details(page).getByRole('button', { name: 'Удалить аккаунт' });
+  await page.getByTestId('source-row-openai-second').click();
   await expect(remove).toBeDisabled();
+  await backToList(page);
   await page.getByTestId('source-row-openrouter').click();
   await remove.click();
   await expect.poll(() => lastSaved(page).then((scheme) => scheme?.sources.map((source) => source.id)))
     .toEqual(fixture.scheme.sources.map((source) => source.id).filter((id) => id !== 'openrouter'));
+  // The list is back, without the deleted account.
+  await expect(page.getByTestId('source-row-openai-second')).toBeVisible();
   await expect(page.getByTestId('source-row-openrouter')).toHaveCount(0);
   await expect(page.getByTestId('toast')).toContainText('Аккаунт «OpenRouter» удалён');
 });
@@ -197,7 +210,7 @@ test('a retry, a duplicate login and a late success after Escape never add an ac
   await openAccounts(page);
   await page.evaluate(() => {
     const replies = [{ error: 'Попробуйте снова' }, { duplicateId: 'openai-main' }];
-    window.api.accounts = {
+    window.api.accounts = { ...window.api.accounts,
       login: () => replies.shift() || new Promise((resolve) => { window.finishLogin = resolve; }),
       cancel: async () => { window.cancelled = true; },
     };
@@ -216,7 +229,8 @@ test('a retry, a duplicate login and a late success after Escape never add an ac
     window.finishLogin({ ok: true, home: '/late' });
     return window.cancelled;
   })).toBe(true);
-  await expect(page.getByTestId('source-detail')).not.toContainText('ChatGPT');
+  await expect(page.getByTestId('source-row-openai-main')).toBeVisible();
+  await expect(page.getByTestId('sources-view')).not.toContainText('ChatGPT');
   expect(await saveCount(page)).toBe(0);
 });
 
@@ -226,7 +240,7 @@ test('shared service login selects its existing account or adds one if absent', 
   await openAccounts(page, data);
   await page.evaluate(() => {
     window.logins = [];
-    window.api.accounts = { login: async (provider) => { window.logins.push(provider); return { ok: true }; } };
+    window.api.accounts = { ...window.api.accounts, login: async (provider) => { window.logins.push(provider); return { ok: true }; } };
   });
   for (const [provider, service, selected] of [['Anthropic', 'Claude', 'Claude'], ['Google', 'Google', 'Google']]) {
     await page.getByRole('button', { name: 'Добавить аккаунт' }).click();
@@ -235,6 +249,7 @@ test('shared service login selects its existing account or adds one if absent', 
     await expect(modal).toContainText('один общий вход');
     await modal.getByRole('button', { name: 'Войти через ' + service }).click();
     await expect(page.getByTestId('source-detail')).toContainText(selected);
+    await backToList(page);
   }
   expect(await page.evaluate(() => window.logins)).toEqual(['anthropic', 'google']);
   await expect.poll(() => lastSaved(page).then((s) => s?.sources)).toEqual([
@@ -246,9 +261,8 @@ test('switching manual methods keeps only the selected server or key variable', 
   await openAccounts(page);
   await page.getByRole('button', { name: 'Добавить аккаунт' }).click();
   const modal = page.getByRole('dialog');
-  await modal.getByText('Дополнительно').click();
-  await modal.getByText('Ключ API').click();
-  await expect(modal).toContainText('Запуск карточек по ключу пока недоступен');
+  await modal.getByRole('button', { name: /Ключ API/ }).click();
+  await expect(modal).toContainText('Запуск субагентов по ключу пока недоступен');
   await modal.getByLabel('Переменная окружения с ключом').fill('not a variable');
   await modal.getByText('Добавить', { exact: true }).click();
   await expect(modal.getByRole('alert')).toContainText('Только латинские буквы');

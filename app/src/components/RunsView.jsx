@@ -250,18 +250,18 @@ function timelineSteps(run, names, catalog, nowMs) {
     }
     if (holder && event.executor && event.executor === holder.executor) {
       // The card that held the task gave it up: a move says so, a limit or an error says why.
-      holder.detail = event.kind === 'fallback' ? `Переезд: ${lowerFirst(why) || 'на следующую карточку'}`
+      holder.detail = event.kind === 'fallback' ? `Переезд: ${lowerFirst(why) || 'к следующему субагенту'}`
         : why || EVENT_KINDS[event.kind];
       holder.tone = event.kind === 'failed' ? 'danger' : undefined;
       holder.took = took(holder.at, event.at);
       holder = null;
     } else if (event.kind === 'skipped') {
       steps.push({ at: event.at, title: title || EVENT_KINDS.skipped, model: event.model, kind: 'skipped',
-        detail: why ? `Пропущена: ${lowerFirst(why)}` : EVENT_KINDS.skipped });
+        detail: why ? `Пропущен: ${lowerFirst(why)}` : EVENT_KINDS.skipped });
     } else if (event.kind === 'failed') {
       steps.push({ at: event.at, title: title || EVENT_KINDS.failed, detail: why || EVENT_KINDS.failed, tone: 'danger' });
     } else if (title) {
-      steps.push({ at: event.at, title, model: event.model, detail: `Переезд: ${lowerFirst(why) || 'на следующую карточку'}` });
+      steps.push({ at: event.at, title, model: event.model, detail: `Переезд: ${lowerFirst(why) || 'к следующему субагенту'}` });
     } else {
       steps.push({ at: event.at, title: event.model ? modelLabel(event.model, catalog) : EVENT_KINDS.fallback, detail: why || EVENT_KINDS.fallback });
     }
@@ -325,7 +325,7 @@ function RunTimeline({ run, names, catalog, nowMs }) {
             <div>
               <div className="ap-run-step-head">
                 <strong>{step.title}</strong>
-                {step.took && <span className="ap-run-took" title="Сколько задача была на этой карточке">{step.took}</span>}
+                {step.took && <span className="ap-run-took" title="Сколько задача была у этого субагента">{step.took}</span>}
               </div>
               {step.model && step.model !== run.model && <small>{modelLabel(step.model, catalog)}</small>}
               {step.detail && <p>{step.detail}</p>}
@@ -410,7 +410,7 @@ function RunDetails({ runs, run, teams, onPick, onNavigate, onClose, names, cata
   const blocked = run.status === 'blocked';
   const quiet = quietOf(run);
   const index = runs.indexOf(run);
-  const title = active && !run.agent ? 'Подбор карточки' : STATUS_LABELS[run.status] || STATUS_LABELS.other;
+  const title = active && !run.agent ? 'Подбор субагента' : STATUS_LABELS[run.status] || STATUS_LABELS.other;
   const selection = run.selection;
   const lead = leadChoice(run, catalog);
   const requested = selection?.requestedModel && selection.requestedModel !== run.model
@@ -514,7 +514,7 @@ function RunDetails({ runs, run, teams, onPick, onNavigate, onClose, names, cata
       {run.executor && cardIds.has(run.executor) && (
         <footer className="ap-run-footer">
           <button type="button" className="ap-button" onClick={() => onNavigate('executor', run.executor)}>
-            <ListOrdered size={17} aria-hidden="true" /> Открыть карточку
+            <ListOrdered size={17} aria-hidden="true" /> Открыть субагента
           </button>
         </footer>
       )}

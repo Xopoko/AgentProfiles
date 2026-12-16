@@ -150,7 +150,7 @@ test('the headline names who takes over, a lead cut off from the queue and old d
   };
   const preview = { writers: plan, readOnly: plan };
   const roles = cardRoles(cards, { preview });
-  expect(roles.get('main')).toMatchObject({ kind: 'next', label: 'Следующая' });
+  expect(roles.get('main')).toMatchObject({ kind: 'next', label: 'Следующий' });
   const leads = [{ agent: 'claude-code' }, { agent: 'codex' }];
   const summary = routeSummary(cards, roles, {
     preview, leads, services: { claudeMod: { installed: true, enabled: false } }, statusStale: { at: Date.parse('2026-12-12T09:05:00Z') },

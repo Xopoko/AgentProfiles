@@ -22,7 +22,16 @@
   gap: 24px;
 }
 
-.sa-head-row > .ap-button { flex: none; }
+.sa-actions { display: flex; gap: 8px; }
+.sa-actions .ap-button { min-height: 36px; padding-inline: 11px; }
+.sa-actions [data-accounts] span { color: var(--text-3); font-variant-numeric: tabular-nums; }
+.sa-actions [aria-expanded="true"] { background: var(--accent-soft); border-color: var(--ap-border); color: var(--accent); }
+.sa-actions .sa-create { background: var(--accent); color: var(--on-ink); border-color: transparent; }
+.sa-actions .sa-create:enabled:hover { background: var(--switch-on); color: white; }
+@media (max-width: 1240px) {
+  .sa-head-row { flex-wrap: wrap; gap: 12px; }
+  .sa-head-row .sa-route { flex-basis: 100%; }
+}
 
 .sa-route {
   display: grid;

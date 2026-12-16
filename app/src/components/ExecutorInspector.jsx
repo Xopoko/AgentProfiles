@@ -53,10 +53,10 @@ const TASK_HINTS = {
 // What the top of the panel says when the queue gave the card no role.
 function cardState(role, { off, routing, appOff, position }) {
   if (role) return role;
-  if (off) return { tone: 'muted', label: 'Выключена', title: 'Карточка пропускается, место в очереди сохраняется' };
+  if (off) return { tone: 'muted', label: 'Выключен', title: 'Субагент пропускается, место в очереди сохраняется' };
   if (appOff) return { tone: 'muted', label: 'AgentProfiles выключен', title: 'Агенты работают со своими встроенными средствами' };
   if (!routing) return { tone: 'muted', label: 'Субагенты выключены', title: 'Поручения выполняет сам Primary Agent' };
-  return { tone: 'muted', label: `${position}-я в очереди · в запасе` };
+  return { tone: 'muted', label: `${position}-й в очереди · в запасе` };
 }
 
 function accountName(source) {
@@ -67,7 +67,7 @@ function retargetNote(result, sources, catalog) {
   if (!result.switched) return '';
   const source = sources.find((s) => s.id === result.source);
   const title = executorDisplayTitle({ agent: result.agent }, source, catalog);
-  return `${modelLabel(result.model, catalog)} запускает ${agentLabel(result.agent, catalog)} — карточка переведена на ${title}`;
+  return `${modelLabel(result.model, catalog)} запускает ${agentLabel(result.agent, catalog)} — субагент переведён на ${title}`;
 }
 
 export function ExecutorInspector({
@@ -145,6 +145,10 @@ export function ExecutorInspector({
     // A model the new agent also runs stays; only one it cannot run is replaced.
     const keep = Boolean(executor.model) && checkModelCompatibility(nextAgent, executor.model, nextSrc, catalog).ok;
     const nextModel = keep ? executor.model : defaultModelFor(nextAgent, nextSrc, catalog);
+    if (!nextModel) {
+      setNote('Нет доступных моделей для этого аккаунта. Проверьте вход и обновите список моделей.');
+      return;
+    }
     const nextEffort = keep ? executor.effort : defaultEffortFor(nextModel, nextAgent, catalog);
     const label = keep || !nextModel
       ? `Агент: ${agentLabel(nextAgent, catalog)}`
@@ -165,6 +169,10 @@ export function ExecutorInspector({
 
   const handleSourceChange = (nextSourceId) => {
     const nextSrc = sources.find((s) => s.id === nextSourceId) || null;
+    if (executor.agent === 'codex' && !defaultModelFor('codex', nextSrc, catalog)) {
+      setNote('Нет доступных моделей для этого аккаунта. Проверьте вход и обновите список моделей.');
+      return;
+    }
     setNote('');
     updateExecutor(`Аккаунт: ${nextSrc?.name || nextSourceId}`, (ex) => {
       ex.source = nextSourceId;
@@ -197,7 +205,7 @@ export function ExecutorInspector({
     const agent = agentLabel(result.agent, catalog);
     const target = sources.find((s) => s.id === result.source);
     const message = result.switched
-      ? `${label} запускает ${agent}: карточка перешла на ${agent} · ${accountName(target)}`
+      ? `${label} запускает ${agent}: субагент перешёл на ${agent} · ${accountName(target)}`
       : `Модель: ${label}`;
     onMutate(message, (draft) => {
       retargetExecutor(draft, executor.id, model, catalog);
@@ -228,7 +236,7 @@ export function ExecutorInspector({
     const asWithout = anyModel
       ? next.length === compatModels.length
       : next.length === 1 && next[0] === executor.model;
-    updateExecutor('Другие модели карточки обновлены', (ex) => {
+    updateExecutor('Другие модели субагента обновлены', (ex) => {
       if (next.length === 0 || asWithout) {
         delete ex.models;
       } else {
@@ -242,7 +250,7 @@ export function ExecutorInspector({
       <div className="panel-head">
         <ModelGlyph modelId={executor.model} agentId={executor.agent} size={22} catalog={catalog} />
         <h2 id={headingId} ref={headingRef} tabIndex={-1} title={executor.id}>{modelName}</h2>
-        <button type="button" className="icon-btn" onClick={onClose} aria-label="Закрыть карточку">
+        <button type="button" className="icon-btn" onClick={onClose} aria-label="Закрыть настройки субагента">
           <X size={15} />
         </button>
       </div>
@@ -262,11 +270,11 @@ export function ExecutorInspector({
               className="switch"
               role="switch"
               aria-checked={!isOff}
-              aria-label="Карточка берёт задачи"
+              aria-label="Субагент берёт задачи"
               aria-describedby={`${uid}-state`}
-              title={isOff ? 'Включить карточку' : 'Выключить карточку'}
+              title={isOff ? 'Включить субагента' : 'Выключить субагента'}
               onClick={() =>
-                updateExecutor(isOff ? 'Карточка включена' : 'Карточка выключена', (ex) => {
+                updateExecutor(isOff ? 'Субагент включён' : 'Субагент выключен', (ex) => {
                   if (isOff) delete ex.off;
                   else ex.off = true;
                 })
@@ -411,7 +419,7 @@ export function ExecutorInspector({
           sandbox={scheme.subagents?.sandbox}
           codexLead={(scheme.orchestrators || []).some((lead) => lead?.agent === 'codex' && lead.off !== true)}
           title={`${modelName} · ${executorDisplayTitle(executor, src, catalog)}`}
-          onChange={(on) => updateExecutor(on ? 'Полный доступ карточки включён' : 'Полный доступ карточки снят', (ex) => {
+          onChange={(on) => updateExecutor(on ? 'Полный доступ субагента включён' : 'Полный доступ субагента снят', (ex) => {
             if (on) ex.bypassPermissions = true;
             else delete ex.bypassPermissions;
           })}
@@ -480,10 +488,10 @@ export function ExecutorInspector({
               </div>
               <p className="row-hint">
                 {!allAllowed
-                  ? 'Если для поручения выбрана одна из отмеченных моделей, карточка запустит её.'
+                  ? 'Если для поручения выбрана одна из отмеченных моделей, субагент запустит её.'
                   : anyModel
-                    ? 'Если для поручения выбрана другая модель этого агента, карточка запустит и её.'
-                    : 'Только свою модель. Поручение для другой модели возьмёт другая карточка.'}
+                    ? 'Если для поручения выбрана другая модель этого агента, субагент запустит и её.'
+                    : 'Только свою модель. Поручение для другой модели возьмёт другой субагент.'}
               </p>
               {!allAllowed && (
                 <div className="check-chips">
@@ -505,7 +513,7 @@ export function ExecutorInspector({
             </div>
 
             <div className="insp-more-row">
-              <div className="row-label">ID карточки</div>
+              <div className="row-label">ID субагента</div>
               <code className="insp-card-id">{executor.id}</code>
             </div>
           </div>

@@ -6,7 +6,7 @@ import './FullAccess.css';
 
 const OVER_HINTS = {
   'read-only': 'в общих настройках выбрано «Только чтение».',
-  tasks: 'карточка берёт только задачи на чтение.',
+  tasks: 'субагент берёт только задачи на чтение.',
 };
 
 function ConfirmDialog({ title, onCancel, onConfirm }) {
@@ -39,7 +39,7 @@ function ConfirmDialog({ title, onCancel, onConfirm }) {
       <h2 id={`${uid}-title`}>Включить полный доступ?</h2>
       <div id={`${uid}-text`}>
         <p><strong>{title}</strong></p>
-        <p>Любая модель этой карточки сможет без подтверждения выполнять действия с правами вашей учётной записи.</p>
+        <p>Любая модель этого субагента сможет без подтверждения выполнять действия с правами вашей учётной записи.</p>
         <ul>
           <li>Читать и менять файлы, в том числе вне проекта.</li>
           <li>Удалять файлы и папки.</li>
@@ -70,10 +70,10 @@ export function FullAccess({ executor, sandbox, codexLead, title, onChange }) {
     return (
       <section className="insp-section fa" data-testid="full-access">
         <h3 className="insp-title"><ShieldAlert size={16} aria-hidden="true" /> Полный доступ у всех</h3>
-        <p className="row-hint">Включён в общих настройках, в том числе для этой карточки.</p>
+        <p className="row-hint">Включён в общих настройках, в том числе для этого субагента.</p>
         {personal && (
           <div>
-            <p className="row-hint">После смены общего режима у карточки останется своё разрешение.</p>
+            <p className="row-hint">После смены общего режима у субагента останется своё разрешение.</p>
             <button type="button" className="link-btn insp-link" onClick={() => onChange(false)}>Снять личное разрешение</button>
           </div>
         )}

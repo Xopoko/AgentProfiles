@@ -3,7 +3,7 @@ import {
   checkModelCompatibility, checkSourceCompatibility, compatibleModelsFor, defaultModelFor, getMainLockState, modelEfforts,
   modelLabel,
 } from '../src/domain/catalog.js';
-import { normalizeCatalog, normalizeHistory } from '../src/domain/normalize.js';
+import { normalizeCatalog, normalizeHistory, withAccountModels } from '../src/domain/normalize.js';
 import {
   addBinding, availableBindings, buildProfiles, fitExecutor, retargetExecutor, updateModelProfile, updateSelection,
 } from '../src/domain/selection.js';
@@ -162,7 +162,7 @@ test('a new card offers the model on its own vendor agent first', () => {
   expect(pairs('gpt-6.3-astra')[0]).toBe('codex:openai-second');
 });
 
-test.describe('first Codex card of a fresh login', () => {
+test.describe('Codex models stay with their account', () => {
   const fresh = { id: 'openai-fresh', kind: 'subscription', vendor: 'openai', name: 'Fresh', home: '/fresh' };
   const nested = (codex, rest = {}) => normalizeCatalog({
     agents: Object.fromEntries(['codex', 'claude-code', 'antigravity', 'copilot'].map((id) => [id, { id, installed: true }])),
@@ -171,27 +171,57 @@ test.describe('first Codex card of a fresh login', () => {
   const pairs = (model, cat, source = fresh) => availableBindings(model, { ...scheme([]), sources: [source] }, cat)
     .map((p) => p.agent + ':' + p.source.id);
 
-  test('the default model is offered when no Codex home has a model list', () => {
-    const cat = nested({ 'openai-fresh': [] });
-    const model = defaultModelFor('codex', fresh, cat);
-    expect(model).toBe('gpt-6.2-sol');
-    expect(pairs(model, cat)).toEqual(['codex:openai-fresh']);
-    expect(pairs('gpt-7-nova', cat)).toEqual([]);
-    expect(pairs('claude-opus-5-5', cat)).toEqual([]);
+  const ids = (cat, source = fresh) => compatibleModelsFor('codex', source, cat).map((m) => m.id);
 
-    const draft = { ...scheme([]), sources: [fresh] };
-    addBinding(draft, model, 'codex', fresh.id, 'all');
-    expect(availableBindings(model, draft, cat)).toEqual([]);
+  test('an empty list offers neither built-in models nor those of another account', () => {
+    const lists = [
+      { 'openai-fresh': [] },
+      { 'openai-fresh': [], 'openai-second': [{ id: 'gpt-6.2-sol' }, { id: 'gpt-6.3-astra' }] },
+      { 'openai-second': [{ id: 'gpt-6.2-sol' }] },
+      // An account whose id equals the vendor name is still another account.
+      { 'openai-fresh': [], openai: [{ id: 'gpt-6.2-sol' }] },
+      { openai: [{ id: 'gpt-6.2-sol' }] },
+    ];
+    for (const codex of lists) {
+      const cat = nested(codex);
+      expect(ids(cat)).toEqual([]);
+      expect(defaultModelFor('codex', fresh, cat)).toBe('');
+      expect(pairs('gpt-6.2-sol', cat)).toEqual([]);
+      expect(pairs('gpt-6.3-astra', cat)).toEqual([]);
+    }
   });
 
-  test('visible models of another Codex home are offered, hidden ones are not', () => {
-    const cat = nested({ 'openai-fresh': [], 'openai-second': [{ id: 'gpt-6.2-sol', hidden: true }, { id: 'gpt-6.3-astra' }] });
+  test('each account offers its own visible models', () => {
+    const cat = nested({
+      'openai-fresh': [{ id: 'gpt-6.2-sol', hidden: true }, { id: 'gpt-6.3-astra' }],
+      'openai-second': [{ id: 'gpt-6.2-sol' }],
+    });
+    expect(ids(cat)).toEqual(['gpt-6.3-astra']);
+    expect(ids(cat, sources[0])).toEqual(['gpt-6.2-sol']);
+    expect(checkModelCompatibility('codex', 'gpt-6.2-sol', fresh, cat).ok).toBe(false);
+    const updated = withAccountModels(cat, fresh.id, { agent: 'codex', models: [{ id: 'gpt-6.2-sol' }] });
+    expect(checkModelCompatibility('codex', 'gpt-6.2-sol', fresh, updated).ok).toBe(true);
+    expect(ids(updated, sources[0])).toEqual(['gpt-6.2-sol']);
     expect(defaultModelFor('codex', fresh, cat)).toBe('gpt-6.3-astra');
     expect(pairs('gpt-6.3-astra', cat)).toEqual(['codex:openai-fresh']);
     expect(pairs('gpt-6.2-sol', cat)).toEqual([]);
 
-    const onlyHidden = nested({ 'openai-fresh': [], 'openai-second': [{ id: 'gpt-6.2-sol', hidden: true }] });
-    expect(pairs('gpt-6.2-sol', onlyHidden)).toEqual([]);
+    const draft = { ...scheme([]), sources: [fresh] };
+    addBinding(draft, 'gpt-6.3-astra', 'codex', fresh.id, 'all');
+    expect(availableBindings('gpt-6.3-astra', draft, cat)).toEqual([]);
+  });
+
+  test('a list with only hidden models offers nothing', () => {
+    const cat = nested({ 'openai-fresh': [{ id: 'gpt-6.2-sol', hidden: true }], 'openai-second': [{ id: 'gpt-6.2-sol' }] });
+    expect(ids(cat)).toEqual([]);
+    expect(defaultModelFor('codex', fresh, cat)).toBe('');
+    expect(pairs('gpt-6.2-sol', cat)).toEqual([]);
+  });
+
+  test('a card moved to an account without models never gets an empty model', () => {
+    const ex = { id: 'o', agent: 'codex', source: fresh.id, model: 'claude-opus-5-5' };
+    fitExecutor(ex, fresh, nested({ 'openai-fresh': [], 'openai-second': [{ id: 'gpt-6.2-sol' }] }));
+    expect(ex.model).toBe('claude-opus-5-5');
   });
 
   test('a missing home, a filled list and other accounts keep the strict rule', () => {

@@ -31,7 +31,7 @@ const NO_WRITERS = {
   title: 'Права на файлы — «Только чтение»: пишущих поручений не будет',
 };
 
-const NEXT = { kind: 'next', tone: 'muted', label: 'Следующая', title: 'Возьмёт задачи, когда у берущей карточки кончится лимит' };
+const NEXT = { kind: 'next', tone: 'muted', label: 'Следующий', title: 'Возьмёт задачи, когда у берущего субагента кончится лимит' };
 
 const lower = (text) => `${text.charAt(0).toLowerCase()}${text.slice(1)}`;
 
@@ -114,7 +114,7 @@ const TAKES = {
 };
 
 const DEFAULTS = {
-  all: { kind: 'taker', tone: 'accent', label: 'По умолчанию', title: 'Первая в очереди, если нет подходящих тегов или несколько моделей подходят одинаково' },
+  all: { kind: 'taker', tone: 'accent', label: 'По умолчанию', title: 'Первый в очереди, если нет подходящих тегов или несколько моделей подходят одинаково' },
   writers: { kind: 'taker', tone: 'accent', label: 'Для записи', title: 'По умолчанию для задач с изменениями' },
   readOnly: { kind: 'taker', tone: 'accent', label: 'Для чтения', title: 'По умолчанию для задач на чтение' },
 };
@@ -279,7 +279,7 @@ export function routeSummary(cards, roles, {
   // A switched-off app routes nothing: no taker, no next card, no skipped ones.
   if (appOff) return { ...say('warn', APP_OFF_ROUTE), warnings: [] };
   if (!enabled) return say('warn', 'Субагенты выключены: поручения выполняет сам Primary Agent.');
-  if (!cards.length) return say('default', 'Добавьте первую карточку: агент, модель и аккаунт.');
+  if (!cards.length) return say('default', 'Добавьте первого субагента: агент, модель и аккаунт.');
   if (!leads.length) return say('warn', 'Поручения раздавать некому: Primary Agent выключен.');
   const gaps = leadGaps(leads, services);
   if (gaps.size === leads.length) return say('warn', [...gaps.values()].join(' '));

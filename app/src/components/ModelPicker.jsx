@@ -117,7 +117,7 @@ export function ModelPicker({ anchor, scheme, executor, catalog, error = '', onP
       ref={panelRef}
       className="mp"
       role="dialog"
-      aria-label={`Модель карточки ${name}`}
+      aria-label={`Модель субагента ${name}`}
       data-testid="model-picker"
       style={{ ...position, width: WIDTH }}
       onKeyDown={keyDown}
@@ -170,7 +170,7 @@ export function ModelPicker({ anchor, scheme, executor, catalog, error = '', onP
         )}
         {!groups.length && !custom && <p className="mp-empty">Ничего не нашлось.</p>}
       </div>
-      {moves && <p className="mp-foot">Если модель запускает другой агент, карточка перейдёт к нему.</p>}
+      {moves && <p className="mp-foot">Если модель запускает другой агент, субагент перейдёт на него.</p>}
     </div>,
     document.body,
   );

@@ -141,6 +141,23 @@ export function normalizeCatalog(raw) {
   return { agents, models, modelsByAgentSource, sources };
 }
 
+// Keep the inspector in sync with a freshly queried login, including models
+// that haven't made it into the CLI's on-disk cache yet.
+export function withAccountModels(catalog, sourceId, { agent, models }) {
+  const fresh = normalizeCatalog({ models: { [agent]: { [sourceId]: models } } });
+  const merged = new Map(catalog.models.map((m) => [m.id, m]));
+  for (const model of fresh.models) {
+    const old = merged.get(model.id);
+    if (!old) merged.set(model.id, model);
+    else merged.set(model.id, { ...old, hidden: false, agents: [...new Set([...(old.agents || []), agent])] });
+  }
+  const byAgent = catalog.modelsByAgentSource;
+  return {
+    ...catalog, models: [...merged.values()],
+    modelsByAgentSource: { ...byAgent, [agent]: { ...byAgent[agent], ...fresh.modelsByAgentSource[agent] } },
+  };
+}
+
 export function normalizeStatus(raw) {
   if (!raw || typeof raw !== 'object') {
     return { at: null, sources: {}, services: {}, running: [] };

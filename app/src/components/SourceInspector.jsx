@@ -150,7 +150,7 @@ export function DeleteSourceButton({ used, onDelete }) {
       type="button"
       className="btn btn-danger-ghost"
       disabled={used > 0}
-      title={used > 0 ? 'Аккаунт используют карточки или Primary Agent — сначала переключите их на другой' : undefined}
+      title={used > 0 ? 'Аккаунт используют субагенты или Primary Agent — сначала переключите их на другой' : undefined}
       onClick={onDelete}
     >
       <Trash2 size={14} aria-hidden="true" />

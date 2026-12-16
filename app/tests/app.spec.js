@@ -70,7 +70,7 @@ test('the model name opens a picker, and a model another agent runs moves the ca
   await picker.getByRole('textbox', { name: 'Найти модель' }).fill('opus');
   await picker.locator('[data-model="claude-opus-5-5"]').click();
   await expect(picker).toHaveCount(0);
-  await expect(page.getByTestId('toast')).toContainText('карточка перешла на Claude Code · Claude');
+  await expect(page.getByTestId('toast')).toContainText('субагент переключён на Claude Code · Claude');
   await expect.poll(() => lastSaved(page).then((scheme) => savedCard(scheme, 'codex-second')))
     .toMatchObject({ agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-5' });
 });
@@ -192,12 +192,12 @@ test('a tag typed in the card panel turns on choosing by tags and is shared by e
 test('a new card lands after its model group or last for a new model, and opens', async ({ page }) => {
   await installFakeApi(page);
   await open(page);
-  const dialog = page.getByRole('dialog', { name: 'Новая карточка' });
+  const dialog = page.getByRole('dialog', { name: 'Добавить субагента' });
 
   await page.getByTestId('add-card').click();
-  await dialog.getByRole('combobox', { name: /^Модель/ }).selectOption('gpt-6.2-sol');
-  await expect(dialog.getByRole('combobox', { name: /^Агент и аккаунт/ })).toHaveValue('codex:openai-own');
-  await dialog.getByRole('button', { name: 'Добавить' }).click();
+  await dialog.getByTestId('account-openai-own').click();
+  await dialog.getByRole('combobox', { name: 'Модель' }).selectOption('gpt-6.2-sol');
+  await dialog.getByRole('button', { name: 'Добавить субагента' }).click();
   const sol = 'codex-openai-own-gpt-6-2-sol';
   const withSol = [...STORED.slice(0, 2), sol, ...STORED.slice(2)];
   await expect.poll(() => shownOrder(page)).toEqual(withSol);
@@ -206,9 +206,9 @@ test('a new card lands after its model group or last for a new model, and opens'
   await expect.poll(() => savedLevels(page)).toEqual(oneCardPerLevel(withSol));
 
   await page.getByTestId('add-card').click();
-  await dialog.getByRole('combobox', { name: /^Модель/ }).selectOption('claude-opus-5-5');
-  await dialog.getByRole('combobox', { name: /^Агент и аккаунт/ }).selectOption('claude-code:anthropic');
-  await dialog.getByRole('button', { name: 'Добавить' }).click();
+  await dialog.getByTestId('account-anthropic').click();
+  await dialog.getByRole('combobox', { name: 'Модель' }).selectOption('claude-opus-5-5');
+  await dialog.getByRole('button', { name: 'Добавить субагента' }).click();
   const opus = 'claude-code-anthropic-claude-opus-5-5';
   await expect.poll(() => shownOrder(page)).toEqual([...withSol, opus]);
   await expect(card(page, opus).locator('.sa-open')).toHaveAttribute('aria-pressed', 'true');
@@ -342,7 +342,7 @@ test('a minimal v2 scheme opens without errors and accepts a first change', asyn
   await installFakeApi(page, { ...fixture, scheme: { version: 2 }, status: { running: [] } });
   await page.goto('/');
   await expect(page.getByText('Очередь пуста')).toBeVisible();
-  await expect(page.getByTestId('queue-status')).toContainText('Добавьте первую карточку');
+  await expect(page.getByTestId('queue-status')).toContainText('Добавьте первого субагента');
   await page.getByRole('radio', { name: 'По тегам' }).click();
   await expect.poll(() => lastSaved(page).then((scheme) => scheme?.rules.selection.mode)).toBe('lead');
   expect((await lastSaved(page)).subagents.levels).toEqual([]);
@@ -352,7 +352,7 @@ test('a minimal v2 scheme opens without errors and accepts a first change', asyn
 test('accounts show what is left and lock auto resets for the Main account', async ({ page }) => {
   await installFakeApi(page);
   await open(page);
-  await page.getByRole('tab', { name: 'Аккаунты' }).click();
+  await page.getByRole('button', { name: 'Аккаунты', exact: true }).click();
   const left = (id, name) => page.getByTestId(`source-row-${id}`).getByRole('meter', { name });
   await expect(left('openai-main', /^5 ч: осталось 88%/)).toBeVisible();
   await expect(left('openai-main', /^неделя: осталось 66%/)).toBeVisible();
@@ -367,10 +367,12 @@ test('accounts show what is left and lock auto resets for the Main account', asy
   await expect(resets).toBeDisabled();
   await expect(resets).toHaveAttribute('aria-checked', 'false');
 
+  await page.getByTestId('accounts-back').click();
   await page.getByTestId('source-row-openai-own').click();
   await expect(details).toContainText('У этого входа общий лимит с основным аккаунтом');
   await expect(resets).toBeDisabled();
 
+  await page.getByTestId('accounts-back').click();
   await page.getByTestId('source-row-openai-second').click();
   await expect(resets).toBeEnabled();
   await expect(resets).toHaveAttribute('aria-checked', 'true');
@@ -386,7 +388,7 @@ test('an agent behind its latest release gets an update button that updates it',
     },
   });
   await open(page);
-  await page.getByRole('tab', { name: 'Аккаунты' }).click();
+  await page.getByRole('button', { name: 'Аккаунты', exact: true }).click();
   const button = page.getByTestId('agent-update-codex');
   await expect(button).toHaveAttribute('title', /0\.177\.3/);
   await expect(page.getByTestId('agent-update-copilot')).toHaveCount(0);
@@ -396,15 +398,16 @@ test('an agent behind its latest release gets an update button that updates it',
   await expect(page.getByTestId('toast')).toContainText('Codex обновлён');
 });
 
-test('a second ChatGPT login saves only the new profile, selects it and offers a first card', async ({ page }) => {
+test('a second ChatGPT login saves only the new profile, selects it and offers a first subagent', async ({ page }) => {
   const data = structuredClone(fixture);
   data.scheme.sources = data.scheme.sources.filter((s) => s.vendor !== 'openai' || s.id === 'openai-own');
   data.scheme.subagents.levels = [];
   await installFakeApi(page, data);
   await page.goto('/');
-  await page.getByRole('tab', { name: 'Аккаунты' }).click();
+  await page.getByRole('button', { name: 'Аккаунты', exact: true }).click();
   await page.evaluate(() => {
     window.api.accounts = {
+      ...window.api.accounts,
       login: async (vendor, sourceId) => {
         if (vendor !== 'openai' || sourceId !== undefined) throw new Error('Unexpected target');
         return { ok: true, home: '/accounts/openai-new', extra: 'not for storage' };
@@ -419,7 +422,16 @@ test('a second ChatGPT login saves only the new profile, selects it and offers a
   });
   expect((await lastSaved(page)).sources.slice(0, -1)).toEqual(data.scheme.sources);
   await expect(page.getByTestId('source-detail')).toContainText('ChatGPT 2');
-  await expect(page.getByRole('button', { name: /^Карточка Sol/ })).toBeVisible();
+  await page.getByRole('complementary', { name: 'Настройки аккаунта' }).getByRole('button', { name: 'Добавить субагента' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Добавить субагента' });
+  await dialog.getByRole('combobox', { name: 'Модель' }).selectOption('gpt-6.2-sol');
+  await dialog.getByRole('button', { name: 'Добавить субагента' }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect.poll(() => lastSaved(page).then((scheme) => {
+    const added = scheme.sources.at(-1).id;
+    return scheme.subagents.levels.flatMap((level) => level.executors)
+      .map(({ agent, model, source }) => ({ agent, model, newAccount: source === added }));
+  })).toEqual([{ agent: 'codex', model: 'gpt-6.2-sol', newAccount: true }]);
 });
 
 test('a picked run shows its details and opens its card', async ({ page }) => {
@@ -430,7 +442,7 @@ test('a picked run shows its details and opens its card', async ({ page }) => {
   const details = page.getByTestId('run-inspector');
   await expect(details).toContainText('Сравнить схему БД и проверить индексы');
   await expect(details).toContainText('Gemini 4 Neon');
-  await details.getByRole('button', { name: 'Открыть карточку' }).click();
+  await details.getByRole('button', { name: 'Открыть субагента' }).click();
   await expect(page.getByRole('tab', { name: 'Субагенты' })).toHaveAttribute('aria-selected', 'true');
   await expect(card(page, 'agy').locator('.sa-open')).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByTestId('inspector').getByRole('combobox', { name: /^Аккаунт/ })).toHaveValue('google');

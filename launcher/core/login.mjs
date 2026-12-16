@@ -15,7 +15,7 @@ const providers = new Map([
   ['github', { agent: 'copilot', name: 'Copilot CLI', args: ['login', '--web-flow'] }],
 ]);
 
-function loginEnvironment(ctx, bin, home) {
+export function loginEnvironment(ctx, bin, home) {
   const env = home ? codexProfileEnv(ctx, home) : { ...ctx.env };
   const omit = new Set([...Object.keys(HIDDEN_ENV), 'OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_ACCESS_TOKEN',
     'COPILOT_GITHUB_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN', 'ANTHROPIC_BASE_URL']);

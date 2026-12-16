@@ -23,6 +23,18 @@ export async function installFakeApi(page, data = fixture, { load = {}, saveRepl
 
     window.api = {
       platform: 'win32',
+      accounts: {
+        models: async (id) => {
+          const source = currentScheme.sources.find((s) => s.id === id);
+          const programs = {
+            openai: ['codex', 'gpt-'], anthropic: ['claude-code', 'claude-'],
+            google: ['antigravity', 'gemini-'], github: ['copilot', 'auto'],
+          };
+          const [agent, prefix] = programs[source?.vendor] || [];
+          if (!agent) return { programs: [] };
+          return { programs: [{ agent, models: data.catalog.models.filter((m) => m.id.startsWith(prefix)) }] };
+        },
+      },
       scheme: {
         load: async () => ({
           scheme: JSON.parse(JSON.stringify(currentScheme)),

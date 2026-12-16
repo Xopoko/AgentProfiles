@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld(
   Object.freeze({
     platform: process.platform,
     accounts: Object.freeze({
+      models: (id, version) => ipcRenderer.invoke('orch:accounts:models', id, version),
       login: (vendor, sourceId) => ipcRenderer.invoke('orch:accounts:login', vendor, sourceId),
       cancel: () => ipcRenderer.invoke('orch:accounts:cancel'),
       folder: () => ipcRenderer.invoke('orch:accounts:folder'),

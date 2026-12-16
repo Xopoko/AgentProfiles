@@ -200,7 +200,7 @@ test('the daily chart has a bar for every day and reads each one from the keyboa
   const bars = page.getByRole('group', { name: 'Запуски по дням за 7 дней' }).getByRole('img');
   await expect(bars).toHaveCount(7);
   await expect(bars.nth(2)).toHaveAttribute('aria-label', '7 дек: 0 запусков');
-  await expect(bars.last()).toHaveAttribute('aria-label', /^11 дек: 8 запусков, с ошибкой 1, .*Без карточки 1$/);
+  await expect(bars.last()).toHaveAttribute('aria-label', /^11 дек: 8 запусков, с ошибкой 1, .*Без субагента 1$/);
   await expect(page.getByTestId('stats-view')).not.toContainText('unassigned');
 
   await bars.last().focus();

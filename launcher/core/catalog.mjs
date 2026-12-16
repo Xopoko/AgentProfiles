@@ -306,7 +306,10 @@ export async function readCodexModelsCache(codexHome) {
  * @param {ReturnType<typeof createContext>} ctx
  */
 export async function readCopilotProviders(ctx) {
-  const data = await readJsonFile(ctx.copilotProvidersPath);
+  return copilotModelsByProvider(await readJsonFile(ctx.copilotProvidersPath));
+}
+
+export function copilotModelsByProvider(data) {
   const byProvider = {};
   if (!Array.isArray(data?.models)) return byProvider;
 
@@ -335,7 +338,7 @@ export async function readCopilotProviders(ctx) {
  * @param {ReturnType<typeof createContext>} ctx
  * @returns {Promise<Array<{ id: string, name: string }>>}
  */
-async function readFreehandStrataModels(ctx) {
+export async function readFreehandStrataModels(ctx) {
   const config = await readJsonFile(path.join(ctx.home, '.freehand', 'config.json'));
   if (config?.provider !== 'openai-chat') return [];
   if (typeof config.api_base !== 'string' || !LOCAL_STRATA_API.test(config.api_base.trim())) return [];
@@ -542,17 +545,20 @@ export async function catalog(envOpts = {}) {
 
   // Build models map: models[agentId][sourceId] = Model[]
   const codexModelsBySource = {};
+  const codexModelsByHome = new Map(); // normPathKey -> Model[]
   await Promise.all(
-    [...seenOpenAiHomes.values()].map(async ({ id, home }) => {
-      codexModelsBySource[id] = await readCodexModelsCache(home);
+    [...seenOpenAiHomes].map(async ([key, { id, home }]) => {
+      const list = await readCodexModelsCache(home);
+      codexModelsByHome.set(key, list);
+      codexModelsBySource[id] = list;
     }),
   );
-  // A scheme source whose home was found under another id gets that home's models under its own id.
+  // A scheme source owns its id: it lists the models of its own home, even when a discovered home
+  // got the same id. A missing home lists nothing rather than another account's models.
   for (const s of Array.isArray(envOpts?.scheme?.sources) ? envOpts.scheme.sources : []) {
-    if (s?.vendor !== 'openai' || typeof s.id !== 'string' || codexModelsBySource[s.id]) continue;
+    if (s?.vendor !== 'openai' || typeof s.id !== 'string') continue;
     const home = typeof s.home === 'string' && s.home.trim() ? s.home : ctx.codexHome;
-    const seen = seenOpenAiHomes.get(normPathKey(home, ctx.platform));
-    if (seen) codexModelsBySource[s.id] = codexModelsBySource[seen.id];
+    codexModelsBySource[s.id] = codexModelsByHome.get(normPathKey(home, ctx.platform)) ?? [];
   }
 
   const claudeModels = {

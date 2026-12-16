@@ -61,3 +61,42 @@
 .provider-login [role="alert"] { color: var(--danger); }
 .provider-login .ap-button { margin-top: 10px; }
 .provider-login .ap-link { white-space: normal; overflow-wrap: anywhere; }
+
+.add-agent { width: min(484px, 96vw); max-height: 94vh; overflow: auto; }
+.add-agent[open] { display: flex; flex-direction: column; gap: 16px; }
+.add-agent > * { flex: none; }
+.add-agent > p, .add-agent .field label { color: var(--text-2); font-size: 14px; font-weight: 550; }
+.add-agent small { color: var(--text-3); font-size: 13px; font-weight: 425; }
+.add-agent .add-list { flex: auto; min-height: 80px; overflow: auto; border: 1px solid var(--line); border-radius: 11px; }
+.add-account, .add-selected, .add-connect, .add-loading, .add-single {
+  display: flex; align-items: center; width: 100%; gap: 12px; padding: 10px 14px; text-align: left;
+}
+.add-account, .add-connect, .add-programs button { border: 0; }
+.add-account + .add-account { border-top: 1px solid var(--line); }
+.add-account { background: transparent; }
+.add-account:enabled:hover, .add-connect:hover { background: var(--accent-soft); }
+.add-account:focus-visible { outline-offset: -2px; }
+.add-account:disabled { opacity: .66; cursor: default; }
+.add-account > svg { color: var(--text-3); }
+.add-identity { display: grid; gap: 2px; flex: 1; min-width: 0; }
+.add-identity > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.add-identity strong { font-size: 15px; font-weight: 570; }
+.add-connect { color: var(--accent); border-radius: 9px; font-weight: 550; background: transparent; gap: 10px; }
+.add-selected, .add-single, .add-programs { background: var(--inset); border: 1px solid var(--line); border-radius: 9px; }
+.add-agent form { gap: 16px; }
+.add-programs { display: flex; padding: 3px; gap: 3px; }
+.add-programs > * {
+  display: flex; align-items: center; gap: 7px; min-height: 34px; padding: 0 9px; font-size: 14px;
+  background: transparent; font-weight: 520; border-radius: 7px;
+}
+.add-programs button { flex: 1; justify-content: center; white-space: nowrap; }
+.add-programs button:hover { background: var(--inset-hover); }
+.add-programs [aria-pressed="true"] { background: var(--ap-card); color: var(--accent); box-shadow: 0 1px 4px #0002; }
+.add-agent .ap-link { gap: 5px; font-size: 13px; min-height: 24px; }
+.add-agent .field small, .add-single { overflow-wrap: anywhere; }
+.add-agent .field, .add-agent select { min-width: 0; max-width: 100%; }
+.add-single { font-size: 14px; }
+.add-single svg { color: var(--accent); }
+.add-single small { margin-left: auto; }
+.add-loading, .add-problem { color: var(--text-2); font-size: 14px; line-height: 1.5; }
+.add-problem .ap-link { margin-top: 8px; }

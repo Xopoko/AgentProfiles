@@ -17,7 +17,7 @@ export function GlobalInspector({ scheme, problems, headingId, onMutate, onSelec
   // Under «Только чтение» every task reads, so cards for writing tasks get none.
   const writers = queueExecutors(scheme).filter((executor) => executor.tasks === 'writers' && executor.off !== true).length;
   const writersNote = writers
-    ? `Карточки «Только пишущие» (${writers}) ${sandbox === 'read-only' ? 'не берут' : 'перестанут брать'} задачи.`
+    ? `Субагенты «Только пишущие» (${writers}) ${sandbox === 'read-only' ? 'не берут' : 'перестанут брать'} задачи.`
     : '';
 
   return (
@@ -73,7 +73,7 @@ export function GlobalInspector({ scheme, problems, headingId, onMutate, onSelec
           </div>
           <p id="routing-hint">
             {enabled
-              ? 'Поручения Primary Agent берут карточки из очереди «Субагенты».'
+              ? 'Поручения Primary Agent берут субагенты из очереди.'
               : 'Поручения выполняет сам Primary Agent.'}
           </p>
           <div className="switch-row settings-economy">

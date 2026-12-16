@@ -1,10 +1,9 @@
 import React, { useRef } from 'react';
-import { Check, History, ListOrdered, Redo2, RotateCw, Settings2, Undo2, UsersRound } from 'lucide-react';
+import { Check, History, ListOrdered, Redo2, RotateCw, Settings2, Undo2 } from 'lucide-react';
 import './TopBar.css';
 
 const VIEWS = [
   { id: 'subagents', label: 'Субагенты', Icon: ListOrdered },
-  { id: 'accounts', label: 'Аккаунты', Icon: UsersRound },
   { id: 'history', label: 'История', Icon: History },
 ];
 

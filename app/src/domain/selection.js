@@ -1,6 +1,6 @@
 import {
-  TASK_SCOPES, checkModelCompatibility, checkSourceCompatibility, compatibleModelsFor, defaultEffortFor,
-  defaultModelFor, hasEffortSuffix, inferModelVendor, makeUniqueId, modelEfforts, resolveModelAlias, sameModel,
+  TASK_SCOPES, checkModelCompatibility, checkSourceCompatibility, defaultEffortFor,
+  defaultModelFor, hasEffortSuffix, inferModelVendor, makeUniqueId, modelEfforts, offeredModels, resolveModelAlias, sameModel,
 } from './catalog.js';
 import { dropMovedAccess } from './access.js';
 
@@ -168,21 +168,6 @@ export function movePriority(scheme, from, to) {
   moveSlot(positions, from, to);
 }
 
-// A fresh Codex login has a home but no models_cache.json until its first run, so its list is
-// present and empty. A missing home has no list at all.
-function isFreshCodexLogin(agent, source, catalog) {
-  const offered = catalog.modelsByAgentSource?.codex?.[source.id];
-  return agent === 'codex' && source.kind === 'subscription' && source.vendor === 'openai'
-    && Array.isArray(offered) && !offered.length;
-}
-
-// Models of the other Codex homes, or the built-in default when no home has listed any.
-function freshCodexOffers(model, source, catalog) {
-  if (compatibleModelsFor('codex', source, catalog).some((m) => m.id === model)) return true;
-  return model === defaultModelFor('codex', source, catalog)
-    && !catalog.models?.some((m) => m?.id === model && m.hidden);
-}
-
 export function availableBindings(model, scheme, catalog) {
   const active = new Set(buildProfiles(scheme).find((p) => sameModel(p.model, model))?.executors
     .map((e) => e.agent + ':' + e.source));
@@ -190,15 +175,11 @@ export function availableBindings(model, scheme, catalog) {
   const preferred = VENDOR_AGENT[inferModelVendor(model, catalog)];
   const agents = (catalog?.agents || []).filter((a) => a?.installed && RUNNERS.has(a.id));
   return [...agents.filter((a) => a.id === preferred), ...agents.filter((a) => a.id !== preferred)].flatMap(({ id: agent }) => {
-    const bySource = catalog.modelsByAgentSource?.[agent];
     return schemeSources(scheme).filter((source) => {
       if (source.off || active.has(agent + ':' + source.id)) return false;
       if (!checkSourceCompatibility(agent, source, catalog).ok) return false;
-      if (isFreshCodexLogin(agent, source, catalog)) return freshCodexOffers(model, source, catalog);
-      if (bySource) {
-        const offered = bySource[source.id] || bySource[source.vendor] || [];
-        return offered.some((m) => m?.id === model && !m.hidden);
-      }
+      const offered = offeredModels(agent, source, catalog);
+      if (offered) return offered.some((m) => m.id === model && !m.hidden);
       return checkModelCompatibility(agent, model, source, catalog).ok;
     }).map((source) => ({ agent, source }));
   });
@@ -244,7 +225,8 @@ export function mergeRuns(status, history, scheme) {
 // Keep model, allowed models, effort and flags valid for the executor's agent and source.
 export function fitExecutor(ex, source, catalog) {
   if (!checkModelCompatibility(ex.agent, ex.model, source, catalog).ok) {
-    ex.model = defaultModelFor(ex.agent, source, catalog);
+    // An account with no listed models has no default; an empty model would block saving the scheme.
+    ex.model = defaultModelFor(ex.agent, source, catalog) || ex.model;
   }
   if (ex.models !== undefined) {
     const list = Array.isArray(ex.models) ? ex.models : [];

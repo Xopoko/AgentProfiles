@@ -20,7 +20,7 @@ test('the headline says who takes over, and a guessed reset reads as a check', a
   await expect(status).toContainText(`Sol 6.2 · Second — лимит исчерпан, проверю в ${clock(guess.resetsAt)}`);
   await expect(card(page, 'codex-second').locator('.sa-pill')).toHaveText('Лимит исчерпан');
   await expect(card(page, 'codex-second').locator('.sa-role-note')).toHaveText(`проверю в ${clock(guess.resetsAt)}`);
-  await expect(card(page, 'agy').locator('.sa-pill')).toHaveText('Следующая');
+  await expect(card(page, 'agy').locator('.sa-pill')).toHaveText('Следующий');
 });
 
 test('a lead without the subagent mod and quiet subagents are named', async ({ page }) => {
@@ -101,13 +101,13 @@ test('order mode tells about rules by model and frees rules a tag choice left bl
   await expect(hint).toContainText('Primary Agent может сам назвать модель по правилам в «Указаниях для Primary Agent» (2).');
 });
 
-test('the new card dialog opens on the model field and gives focus back when cancelled', async ({ page }) => {
+test('the new agent dialog opens on the first account and gives focus back when cancelled', async ({ page }) => {
   await installFakeApi(page);
   await open(page);
   const add = page.getByTestId('add-card');
   await add.click();
-  const dialog = page.getByRole('dialog', { name: 'Новая карточка' });
-  await expect(dialog.getByRole('combobox', { name: /^Модель/ })).toBeFocused();
+  const dialog = page.getByRole('dialog', { name: 'Добавить субагента' });
+  await expect(dialog.getByTestId('account-openai-second')).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
   await expect(add).toBeFocused();

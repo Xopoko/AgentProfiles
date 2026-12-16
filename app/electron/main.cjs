@@ -306,6 +306,12 @@ function stopStatusPolling() {
 }
 
 function registerIpc() {
+  handle('accounts:models', async (id, version) => {
+    const mod = await ensureCore();
+    const { scheme, etag } = await mod.loadScheme();
+    if (version !== etag) return { programs: [], error: 'Настройки изменились. Выберите аккаунт заново.' };
+    return mod.accountModels(scheme?.sources?.find((source) => source.id === id));
+  });
   handle('accounts:login', async (vendor, sourceId) => {
     if (activeLogin) return { error: 'Вход уже выполняется. Дождитесь завершения или отмените его.' };
     activeLogin = new AbortController();

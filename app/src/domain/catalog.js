@@ -381,6 +381,12 @@ export function checkModelCompatibility(agentId, modelId, source, catalog) {
   }
 
   if (agentId === 'codex') {
+    // A known catalog entry from another Codex home cannot be assigned here.
+    // Keep manual, uncatalogued IDs available in the quick picker.
+    if (byAgent && source && mCat && modelId !== 'config'
+      && !offeredModels(agentId, source, catalog).some((m) => m.id === modelId && !m.hidden)) {
+      return { ok: false, reason: 'Эта модель недоступна для выбранного аккаунта Codex' };
+    }
     if (mVendor !== 'openai' && modelId !== 'config') {
       return { ok: false, reason: `Codex не запускает ${vendorHumanName(mVendor)}` };
     }
@@ -417,17 +423,20 @@ export function checkModelCompatibility(agentId, modelId, source, catalog) {
   return { ok: true };
 }
 
+// Models the catalog lists for this account, or null when it has no lists for the agent.
+// Codex accounts differ in what they offer, so a Codex list is found only by the account's own id.
+export function offeredModels(agentId, source, catalog) {
+  const byAgent = catalog?.modelsByAgentSource?.[agentId];
+  if (!byAgent || !source) return null;
+  const list = byAgent[source.id] ?? (agentId === 'codex' ? null : byAgent[source.vendor]);
+  return Array.isArray(list) ? list.filter((m) => m?.id) : [];
+}
+
 export function compatibleModelsFor(agentId, source, catalog) {
   if (source && !checkSourceCompatibility(agentId, source, catalog).ok) return [];
-  const byAgent = catalog?.modelsByAgentSource?.[agentId];
-  if (byAgent && source) {
-    const direct = (byAgent[source.id] || byAgent[source.vendor] || []).filter((m) => m?.id);
-    if (direct.length) {
-      const visible = direct.filter((m) => !m.hidden);
-      if (visible.length) return visible;
-      return direct;
-    }
-  }
+  const offered = offeredModels(agentId, source, catalog);
+  // An empty Codex list stays empty: other accounts and built-in models say nothing about this one.
+  if (offered && (offered.length || agentId === 'codex')) return offered.filter((m) => !m.hidden);
   if (agentId === 'claude-code' && source?.kind === 'local') {
     return [KNOWN_MODELS.find((m) => m.id === 'local')];
   }
@@ -453,9 +462,11 @@ const PREFERRED_MODELS = {
   'claude-code': (source) => source?.kind === 'local' ? 'local' : 'claude-sonnet-5-5',
 };
 
+// Returns '' for a Codex account whose own list has no visible models.
 export function defaultModelFor(agentId, source, catalog) {
   const preferred = PREFERRED_MODELS[agentId]?.(source);
   const compat = compatibleModelsFor(agentId, source, catalog);
+  if (agentId === 'codex' && !compat.length && offeredModels(agentId, source, catalog)) return '';
   if (preferred && (!compat.length || compat.some((m) => m.id === preferred))) return preferred;
   return compat[0]?.id || preferred || 'gpt-6.2-sol';
 }

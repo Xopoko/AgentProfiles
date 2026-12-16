@@ -30,7 +30,7 @@ export function StatusLine({ statusUpdatedAt, statusLoading, statusError, nowMs,
           onClick={onRefreshStatus}
           data-testid="status-refresh"
         >
-          <RefreshCw size={15} className={statusLoading ? 'accounts-spin' : undefined} aria-hidden="true" />
+          <RefreshCw size={14} className={statusLoading ? 'accounts-spin' : undefined} aria-hidden="true" />
           Обновить лимиты
         </button>
       </p>
@@ -51,7 +51,7 @@ function gatewayDetails(gateway) {
   return '';
 }
 
-// Services the accounts table does not already show: a local server account covers its own service.
+// Services the account list does not already show: a local server account covers its own service.
 function serviceRows(services, sources) {
   const shown = new Set(sources.filter((source) => source.kind === 'local').map((source) => source.vendor));
   const gateway = services.gateway || { up: false };
@@ -67,27 +67,17 @@ export function ServicesSection({ status, sources }) {
   const rows = serviceRows(status?.services || {}, sources);
   return (
     <section className="accounts-section" aria-labelledby="accounts-services">
-      <h2 id="accounts-services">Службы</h2>
-      <table className="accounts-table accounts-service-table" aria-labelledby="accounts-services">
-        <colgroup><col /><col /><col /></colgroup>
-        <thead>
-          <tr><th scope="col">Служба</th><th scope="col">Состояние</th><th scope="col">Подробности</th></tr>
-        </thead>
-        <tbody>
-          {rows.map(({ id, name, up, details }) => (
-            <tr key={id} data-testid={'service-row-' + id}>
-              <td><strong>{name}</strong></td>
-              <td>
-                <span className="ap-row accounts-service-state">
-                  <span className="ap-dot" data-up={up} aria-hidden="true" />
-                  {up ? 'Работает' : 'Не отвечает'}
-                </span>
-              </td>
-              <td className="accounts-secondary">{details || '—'}</td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
+      <h3 id="accounts-services">Службы</h3>
+      <ul aria-labelledby="accounts-services">
+        {rows.map(({ id, name, up, details }) => (
+          <li key={id} className="accounts-service" data-testid={'service-row-' + id}>
+            <span className="ap-dot" data-up={up} aria-hidden="true" />
+            <strong>{name}</strong>
+            <span className="accounts-service-state">{up ? 'Работает' : 'Не отвечает'}</span>
+            {details && <small>{details}</small>}
+          </li>
+        ))}
+      </ul>
     </section>
   );
 }
@@ -116,18 +106,28 @@ function AgentUpdate({ id, name, agent, update, busy, onUpdateAgent }) {
       aria-label={label}
       data-testid={'agent-update-' + id}
     >
-      {busy ? <LoaderCircle size={15} className="accounts-spin" /> : <ArrowDownCircle size={15} />}
+      {busy ? <LoaderCircle size={14} className="accounts-spin" /> : <ArrowDownCircle size={14} />}
       <span>{busy ? 'Обновляю' : 'Обновить'}</span>
     </button>
   );
 }
 
-function LeadCell({ id, name, records, onMutate, onEdit }) {
-  if (!LEAD_AGENTS.has(id)) return <span className="accounts-muted">—</span>;
-  if (!records.length) return <span className="accounts-muted">Не настроен</span>;
+function LeadControls({ id, name, records, onMutate, onEdit }) {
+  if (!LEAD_AGENTS.has(id)) return null;
+  if (!records.length) return <p className="accounts-lead accounts-muted">Primary Agent не настроен</p>;
   const enabled = records.some((lead) => !lead.off);
   return (
-    <div className="ap-row accounts-lead">
+    <div className="accounts-lead">
+      <span>Primary Agent{enabled ? '' : ' · выключен'}</span>
+      <button
+        className="icon-btn"
+        type="button"
+        aria-label={'Параметры Primary Agent — ' + name}
+        title={'Параметры Primary Agent — ' + name}
+        onClick={() => onEdit('orchestrator', (records.find((lead) => !lead.off) || records[0]).id)}
+      >
+        <Settings2 size={16} aria-hidden="true" />
+      </button>
       <button
         type="button"
         className="switch"
@@ -144,16 +144,6 @@ function LeadCell({ id, name, records, onMutate, onEdit }) {
           }
         })}
       />
-      <span>{enabled ? 'Включён' : 'Выключен'}</span>
-      <button
-        className="icon-btn"
-        type="button"
-        aria-label={'Параметры Primary Agent — ' + name}
-        title={'Параметры Primary Agent — ' + name}
-        onClick={() => onEdit('orchestrator', (records.find((lead) => !lead.off) || records[0]).id)}
-      >
-        <Settings2 size={17} />
-      </button>
     </div>
   );
 }
@@ -171,41 +161,25 @@ export function ProgramsSection({ scheme, catalog, agentUpdates, updatingAgents,
 
   return (
     <section className="accounts-section" aria-labelledby="accounts-programs">
-      <h2 id="accounts-programs">Программы</h2>
-      <table className="accounts-table accounts-agent-table" aria-labelledby="accounts-programs">
-        <colgroup><col /><col /><col /><col /></colgroup>
-        <thead>
-          <tr><th scope="col">Программа</th><th scope="col">Версия</th><th scope="col">Primary Agent</th><th scope="col">Субагенты</th></tr>
-        </thead>
-        <tbody>
-          {entries.map(({ id, name, agent, records }) => {
-            const installed = agent?.installed === true;
-            const runner = RUNNERS.has(id);
-            return (
-              <tr key={id} data-testid={'agent-row-' + id}>
-                <td>
-                  <div className="accounts-identity">
-                    <AgentGlyph agentId={id} size={24} />
-                    <strong className="accounts-truncate">{name}</strong>
-                  </div>
-                </td>
-                <td>
-                  <div className="ap-row accounts-version">
-                    <span className={installed ? 'accounts-secondary' : 'accounts-muted'}>
-                      {installed ? shortVersion(agent.version) || 'Установлен' : 'Не установлен'}
-                    </span>
-                    <AgentUpdate {...{ id, name, agent, onUpdateAgent }} update={agentUpdates?.[id]} busy={updatingAgents?.has(id)} />
-                  </div>
-                </td>
-                <td><LeadCell {...{ id, name, records, onMutate, onEdit }} /></td>
-                <td className={runner && installed ? 'accounts-secondary' : 'accounts-muted'}>
-                  {runner ? (installed ? 'Исполняет задачи' : 'Не установлен') : 'Нет интеграции'}
-                </td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
+      <h3 id="accounts-programs">Программы</h3>
+      <ul aria-labelledby="accounts-programs">
+        {entries.map(({ id, name, agent, records }) => {
+          const installed = agent?.installed === true;
+          const role = RUNNERS.has(id) ? installed && 'Исполняет задачи' : 'Нет интеграции';
+          const version = installed ? shortVersion(agent.version) || 'Установлен' : 'Не установлен';
+          return (
+            <li key={id} className="accounts-program" data-installed={installed} data-testid={'agent-row-' + id}>
+              <AgentGlyph agentId={id} size={24} />
+              <div className="accounts-program-name">
+                <strong className="accounts-truncate">{name}</strong>
+                <small>{[version, role].filter(Boolean).join(' · ')}</small>
+              </div>
+              <AgentUpdate {...{ id, name, agent, onUpdateAgent }} update={agentUpdates?.[id]} busy={updatingAgents?.has(id)} />
+              <LeadControls {...{ id, name, records, onMutate, onEdit }} />
+            </li>
+          );
+        })}
+      </ul>
       {repeated.map(({ id, name, records }) => (
         <p className="accounts-message" data-tone="warn" key={id}>
           В настройках {records.length} {pluralRu(records.length, 'запись', 'записи', 'записей')} Primary Agent для {name}, переключатель меняет все.

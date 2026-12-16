@@ -181,7 +181,7 @@ export function ModelNotes({ scheme, catalog, model, onMutate }) {
   const keepFocus = (event) => event.preventDefault();
 
   const { left } = planTags(tags, parseTags(value));
-  let hint = profile.executors.length > 1 ? `Общие для всех карточек ${name}.` : 'Primary Agent сверяет с ними поручение.';
+  let hint = profile.executors.length > 1 ? `Общие для всех субагентов ${name}.` : 'Primary Agent сверяет с ними поручение.';
   if (selection?.mode === 'local') hint = 'Локальная модель сверяет с ними поручение.';
   if (selection?.mode === 'smart') hint = 'Primary Agent учитывает их вместе с измерениями и историей.';
   if (left.some((tag) => tag.length > MAX_TAG_LENGTH)) hint = `Тег длиннее ${MAX_TAG_LENGTH} символов — сократите.`;

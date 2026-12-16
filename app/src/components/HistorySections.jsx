@@ -86,7 +86,7 @@ function DailyChart({ history, days, labelOf }) {
   const chart = useMemo(() => buildChart(history?.byDay), [history]);
   const colorOf = (key) => (key === NONE ? 'var(--edge-strong)' : key === OTHER ? 'var(--text-3)'
     : PALETTE[Math.max(0, chart.keys.indexOf(key)) % PALETTE.length]);
-  const nameOf = (key) => (key === NONE ? 'Без карточки' : key === OTHER ? 'Другие' : labelOf(key));
+  const nameOf = (key) => (key === NONE ? 'Без субагента' : key === OTHER ? 'Другие' : labelOf(key));
   const valueOf = (bar, key) => bar.segments.find((seg) => seg.key === key)?.value || 0;
 
   const plotW = Math.max(0, width - PAD.left - PAD.right);
@@ -183,7 +183,7 @@ function HistorySummary({ days, history }) {
       </span>
       {total > 0 && <span><strong>{Math.round((completed / total) * 100)}%</strong> завершено</span>}
       {median !== '—' && <span>медиана <strong>{median}</strong></span>}
-      {(total > 0 || fallbacks > 0) && <span><strong>{fallbacks}</strong> {pluralRu(fallbacks, 'переезд', 'переезда', 'переездов')} на другую карточку</span>}
+      {(total > 0 || fallbacks > 0) && <span><strong>{fallbacks}</strong> {pluralRu(fallbacks, 'переезд', 'переезда', 'переездов')} к другому субагенту</span>}
       {resets > 0 && <span><strong>{resets}</strong> {pluralRu(resets, 'сброс', 'сброса', 'сбросов')} лимита</span>}
     </p>
   );

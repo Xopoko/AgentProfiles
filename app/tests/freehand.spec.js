@@ -114,7 +114,8 @@ test('a card switches to FreeHand, and the history and the programs tell it from
     await expect(page.getByTestId(`run-row-${id}`).locator('.ap-run-agent')).toHaveText(name);
   }
 
-  await page.getByRole('tab', { name: 'Аккаунты' }).click();
+  await page.getByRole('tab', { name: 'Субагенты' }).click();
+  await page.getByRole('button', { name: 'Аккаунты', exact: true }).click();
   const program = page.getByTestId('agent-row-freehand');
   await expect(program).toContainText('Исполняет задачи');
   await expect(program.getByRole('switch')).toHaveCount(0);

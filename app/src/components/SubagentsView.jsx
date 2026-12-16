@@ -1,6 +1,6 @@
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, ArrowRightLeft, ChevronDown, ChevronRight, GripVertical, Pencil, Plus, RotateCcw, ShieldAlert, Tags,
+  AlertTriangle, ArrowRightLeft, ChevronDown, ChevronRight, GripVertical, Pencil, Plus, RotateCcw, ShieldAlert, Tags, UsersRound,
 } from 'lucide-react';
 import { cardAccess } from '../domain/access.js';
 import { TASK_SCOPES, agentLabel, effortName, liveModelLabel, modelLabel, sameModel } from '../domain/catalog.js';
@@ -26,22 +26,22 @@ const MODES = [
   {
     id: 'lead',
     label: 'По тегам',
-    hint: 'Primary Agent сопоставляет задачу с тегами. Если несколько моделей подходят одинаково или выбранная недоступна, решает порядок карточек.',
+    hint: 'Primary Agent сопоставляет задачу с тегами. Если несколько моделей подходят одинаково или выбранная недоступна, решает порядок субагентов.',
   },
   {
     id: 'smart',
     label: 'Интеллектуальный',
-    hint: 'Primary Agent сам выбирает модель и effort под каждую задачу. Если он не назвал модель или выбранная недоступна, решает порядок карточек.',
+    hint: 'Primary Agent сам выбирает модель и effort под каждую задачу. Если он не назвал модель или выбранная недоступна, решает порядок субагентов.',
   },
   {
     id: 'local',
     label: 'Локальной моделью',
-    hint: 'Локальная модель Strata читает поручение и выбирает модель по тегам. Если она не ответила, задачу берёт верхняя карточка.',
+    hint: 'Локальная модель Strata читает поручение и выбирает модель по тегам. Если она не ответила, задачу берёт первый субагент.',
   },
   {
     id: 'priority',
     label: 'По порядку',
-    hint: 'Задачу берёт верхняя карточка. Когда у неё кончается лимит, берёт следующая.',
+    hint: 'Задачу берёт первый субагент. Когда у него заканчивается лимит, задачу берёт следующий.',
   },
 ];
 
@@ -112,7 +112,7 @@ function RouteHeadline({ summary, catalog, selectedId, onOpen }) {
             type="button"
             className="sa-route-who"
             aria-pressed={selectedId === line.id}
-            title="Открыть карточку"
+            title="Открыть субагента"
             onClick={() => onOpen(line.id)}
           >
             <ModelGlyph modelId={line.modelId} agentId={line.agent} size={26} catalog={catalog} />
@@ -230,7 +230,7 @@ function QueueRow({
             type="button"
             className="sa-open"
             aria-pressed={selected}
-            aria-label={`Настройки карточки ${name} · ${agentLabel(executor.agent, catalog)} · ${account}`}
+            aria-label={`Настройки субагента ${name} · ${agentLabel(executor.agent, catalog)} · ${account}`}
             onClick={() => onSelect(executor.id)}
             onKeyDown={altStep}
           >
@@ -256,7 +256,7 @@ function QueueRow({
           </span>
         )}
         {running > 0 && (
-          <span className="sa-running-count" title="Субагенты этой карточки работают сейчас">
+          <span className="sa-running-count" title="Активные запуски субагента">
             {running > 1 ? `В работе · ${running}` : 'В работе'}
           </span>
         )}
@@ -267,7 +267,7 @@ function QueueRow({
         className="switch"
         aria-checked={!off}
         aria-label={`${name} · ${account} берёт задачи`}
-        title={off ? 'Включить карточку' : 'Выключить карточку'}
+        title={off ? 'Включить субагента' : 'Выключить субагента'}
         onClick={() => onToggle(executor.id, !off)}
       />
       {showTags && (
@@ -393,7 +393,7 @@ function EventList({ events, executors, sources, catalog }) {
 
 export function SubagentsView({
   scheme, catalog, status, statusPending, statusError, statusStale, routePreview, previousPreview, nowMs, runs, events, problems, selected,
-  onSelect, onMutate, onAddCard, onOpenRun, onOpenAccount, onDuplicateExecutor, onDeleteExecutor, onDeleteSource,
+  accountsPanel, onSelect, onMutate, onAddCard, onOpenRun, onOpenAccount, onDuplicateExecutor, onDeleteExecutor, onDeleteSource,
 }) {
   const rootRef = useRef(null);
   const listRef = useRef(null);
@@ -535,7 +535,7 @@ export function SubagentsView({
     if (result.model === executor.model && !result.switched) return;
     const label = modelLabel(result.model, catalog);
     const message = result.switched
-      ? `${label} запускает ${agentLabel(result.agent, catalog)}: карточка перешла на ${agentLabel(result.agent, catalog)} · ${sourceName(sources.get(result.source))}`
+      ? `${label} запускает ${agentLabel(result.agent, catalog)}: субагент переключён на ${agentLabel(result.agent, catalog)} · ${sourceName(sources.get(result.source))}`
       : `Модель: ${label}`;
     onMutate(message, (draft) => {
       retargetExecutor(draft, executor.id, model, catalog);
@@ -616,11 +616,16 @@ export function SubagentsView({
               selectedId={selectedCard}
               onOpen={(id) => onSelect(selectedCard === id ? null : { type: 'executor', id })}
             />
-            {cards.length > 0 && (
-              <button type="button" className="ap-button" onClick={onAddCard} data-testid="add-card" data-add-card="">
-                <Plus size={17} aria-hidden="true" /> Карточка
+            <div className="sa-actions">
+              <button type="button" className="ap-button" data-accounts="" aria-label="Аккаунты"
+                aria-expanded={Boolean(accountsPanel)} onClick={() => accountsPanel ? onSelect(null) : onOpenAccount()}>
+                <UsersRound size={17} aria-hidden="true" /> Аккаунты <span>{scheme.sources.length}</span>
               </button>
-            )}
+              <button type="button" className="ap-button sa-create" disabled={!onAddCard}
+                onClick={onAddCard} data-testid="add-card" data-add-card="">
+                <Plus size={17} aria-hidden="true" /> Добавить субагента
+              </button>
+            </div>
           </div>
           {leads.length ? leads.map((lead) => (
             <button
@@ -732,7 +737,7 @@ export function SubagentsView({
                 onPickModel={openPicker}
                 onEditTags={editTags}
                 onSelect={(id) => onSelect(selectedCard === id ? null : { type: 'executor', id })}
-                onToggle={(id, off) => onMutate(off ? 'Карточка выключена' : 'Карточка включена', (draft) => setCardOff(draft, id, off))}
+                onToggle={(id, off) => onMutate(off ? 'Субагент выключен' : 'Субагент включён', (draft) => setCardOff(draft, id, off))}
                 onStep={step}
                 onMoveTo={moveTo}
                 onGrab={grab}
@@ -742,14 +747,11 @@ export function SubagentsView({
         ) : (
           <div className="sa-empty-queue">
             <p>Очередь пуста.</p>
-            <button type="button" className="ap-button" onClick={onAddCard} data-add-card="">
-              <Plus size={17} aria-hidden="true" /> Добавить карточку
-            </button>
           </div>
         )}
-        {cards.length > 0 && <p className="sa-keys" id="sa-keys">↑ ↓ — переместить карточку, Home и End — в начало и в конец очереди.</p>}
+        {cards.length > 0 && <p className="sa-keys" id="sa-keys">↑ ↓ — переместить субагента, Home и End — в начало и в конец очереди.</p>}
         {cards.some((card) => card.follower) && (
-          <p className="sa-foot">Карточки одной модели стоят подряд: сначала выбирается модель, потом её аккаунт.</p>
+          <p className="sa-foot">Субагенты одной модели стоят подряд. Сначала выбирается модель, затем аккаунт.</p>
         )}
         <div className="sa-live" aria-live="polite">{announce}</div>
         {pickerCard && picker.anchor?.isConnected && (
@@ -765,7 +767,7 @@ export function SubagentsView({
         )}
       </div>
 
-      {selected ? (
+      {accountsPanel ? accountsPanel : selected ? (
         <InspectorPanel
           scheme={scheme}
           selected={selected}

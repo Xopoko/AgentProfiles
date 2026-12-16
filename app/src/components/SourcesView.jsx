@@ -1,21 +1,20 @@
 import React, { useId, useRef, useState } from 'react';
-import { Activity, ChevronRight, Clock3, LockKeyhole, Plus, SlidersHorizontal } from 'lucide-react';
-import { SOURCE_KINDS, agentLabel, defaultModelFor, getMainLockState, modelLabel } from '../domain/catalog.js';
+import { Activity, ChevronRight, Clock3, LockKeyhole, Plus } from 'lucide-react';
+import { SOURCE_KINDS, agentLabel, getMainLockState, modelLabel } from '../domain/catalog.js';
 import {
   accountStatus, accountReserve, formatShortDate, formatShortDateTime, formatTimeHM, getSourceUsage, pluralRu, quotaPercent,
 } from '../domain/format.js';
 import { isEstimatedMark, leftTone, quotaView } from '../domain/limits.js';
 import { queueOrder } from '../domain/queue.js';
-import { RUNNERS, addBinding, availableBindings } from '../domain/selection.js';
 import { LimitBars } from './LimitBars.jsx';
 import { DeleteSourceButton, SourceFields } from './SourceInspector.jsx';
 import { AgentGlyph, ModelGlyph, SourceGlyph } from './nodes/AgentGlyph.jsx';
 
 const PROVIDERS = { openai: 'OpenAI', anthropic: 'Anthropic', google: 'Google', github: 'GitHub', openrouter: 'OpenRouter' };
 const SOURCE_GROUPS = [
-  { kind: 'subscription', label: 'Аккаунт' },
-  { kind: 'api', label: 'Ключ API' },
-  { kind: 'local', label: 'Сервер' },
+  { kind: 'subscription', label: 'Подписки' },
+  { kind: 'api', label: 'Ключи API' },
+  { kind: 'local', label: 'Серверы' },
   { kind: 'other', label: 'Другие' },
 ];
 // The core still routes to a source without a kind, so such a source stays visible.
@@ -24,11 +23,11 @@ const groupOf = (source) => (SOURCE_GROUPS.some((group) => group.kind === source
 const QUIET_PROBLEMS = new Set(['usage-not-reported', 'no-usage-yet']);
 const RESET_HINT = 'Когда лимит кончится у всех аккаунтов Codex, подходящих для задачи, Claude Code потратит кредит сброса этого аккаунта. Если Primary Agent — Codex, кредиты не тратятся.';
 
-function sourceName(source) {
+export function sourceName(source) {
   return source.name || source.id;
 }
 
-function sourceCaption(source, reading) {
+export function sourceCaption(source, reading) {
   if (source.kind === 'local') return SOURCE_KINDS.local.label;
   const provider = PROVIDERS[source.vendor] || source.vendor;
   return [provider, source.kind === 'api' ? SOURCE_KINDS.api.label : reading?.plan].filter(Boolean).join(' · ');
@@ -117,7 +116,7 @@ function accountState(source, balance, reset, reading, checkAt) {
   return { tone: 'muted', label: 'Нет данных', title: reading?.error || undefined };
 }
 
-// A failed reading the core explained: the label is the one the cards show.
+// A failed reading the core explained: the label is the one the queue shows.
 function problemState(source, reading, quota) {
   if (source.off || source.kind === 'local' || !reading?.problem || quota.rows?.length || quota.kind === 'exhausted') return null;
   return {
@@ -146,18 +145,6 @@ function lockText(lock, reading) {
   if (lock.isMainName) return 'Автосброс отключён для основного аккаунта.';
   if (reading?.mainAccount === true) return 'У этого входа общий лимит с основным аккаунтом. Автосброс отключён.';
   return 'Не удалось узнать аккаунт этой папки, поэтому автосброс недоступен.';
-}
-
-// The card an empty account most likely needs: the default model of the first agent that runs on it.
-function suggestedCard(source, scheme, catalog) {
-  if (source.off || source.kind === 'api') return null;
-  for (const agent of RUNNERS) {
-    const model = defaultModelFor(agent, source, catalog);
-    if (availableBindings(model, scheme, catalog).some((pair) => pair.agent === agent && pair.source.id === source.id)) {
-      return { agent, model };
-    }
-  }
-  return null;
 }
 
 function ReserveControl({ source, reserve, origin, onSave }) {
@@ -259,10 +246,7 @@ function QuotaDetails({ source, reading, usage, balance, now, catalog, reserve, 
   const until = usage.exhaustedUntil ?? (reserve?.reason === 'exhausted' && !quotaGroups.length ? reserve.resetsAt : null);
   return (
     <section className="ap-section">
-      <div className="ap-row accounts-between">
-        <h3>Остаток лимита</h3>
-        {reading?.plan && <span className="accounts-muted">{reading.plan}</span>}
-      </div>
+      <h3>Остаток лимита</h3>
       {until && (
         <p className="accounts-message" data-tone="danger">
           Лимит исчерпан {limitTime(until, quota.estimated)}
@@ -294,7 +278,7 @@ function QuotaDetails({ source, reading, usage, balance, now, catalog, reserve, 
         <div className="ap-row accounts-shared">
           <span>Общий лимит с</span>
           {aliases.map((entry) => (
-            <button key={entry.id} type="button" className="ap-link" onClick={() => onNavigate('sources', entry.id)}>
+            <button key={entry.id} type="button" className="ap-link" onClick={() => onNavigate('accounts', entry.id)}>
               {sourceName(entry)} <ChevronRight size={14} aria-hidden="true" />
             </button>
           ))}
@@ -304,7 +288,8 @@ function QuotaDetails({ source, reading, usage, balance, now, catalog, reserve, 
   );
 }
 
-export function AccountDetails({ row, rows, scheme, catalog, now, onMutate, onNavigate, onEdit, onLogin }) {
+/** The settings of one account; the panel around it owns the title. */
+export function AccountDetails({ row, rows, scheme, catalog, now, onMutate, onNavigate, onEdit, onLogin, onAddAgent }) {
   const { source, reading, usage, balance, cards, leads, reserve, quotaGroups, quota } = row;
   const lock = getMainLockState(source, reading);
   const resetHeading = useId();
@@ -315,231 +300,189 @@ export function AccountDetails({ row, rows, scheme, catalog, now, onMutate, onNa
     .filter((id) => id !== source.id)
     .map((id) => rows.find((item) => item.source.id === id)?.source)
     .filter(Boolean);
-  const suggestion = cards.length || leads.length ? null : suggestedCard(source, scheme, catalog);
+  const canAdd = Boolean(onAddAgent) && source.kind !== 'api' && !source.off;
+
   const updateSource = (message, update) => onMutate(message, (draft) => {
     const entry = draft.sources.find((item) => item.id === source.id);
     if (entry) update(entry);
   });
 
   return (
-    <aside className="ap-side" aria-label="Настройки аккаунта">
-      <div className="ap-side-title" data-testid="source-detail">
-        <SourceGlyph source={source} size={29} />
-        <h2 className="accounts-truncate" title={sourceName(source)}>{sourceName(source)}</h2>
-        <label className="ap-row accounts-take">
-          <span>Брать задачи</span>
-          <button
-            className="switch"
-            type="button"
-            role="switch"
-            aria-checked={!source.off}
-            aria-label="Брать задачи с этого аккаунта"
-            data-testid="source-enabled"
-            onClick={() => updateSource(source.off ? 'Аккаунт включён' : 'Аккаунт выключен', (entry) => {
-              if (entry.off) delete entry.off;
-              else entry.off = true;
-            })}
-          />
-        </label>
+    <>
+      <div className="ap-row accounts-between accounts-take">
+        <span>Брать задачи</span>
+        <button
+          className="switch"
+          type="button"
+          role="switch"
+          aria-checked={!source.off}
+          aria-label="Брать задачи с этого аккаунта"
+          data-testid="source-enabled"
+          onClick={() => updateSource(source.off ? 'Аккаунт включён' : 'Аккаунт выключен', (entry) => {
+            if (entry.off) delete entry.off;
+            else entry.off = true;
+          })}
+        />
       </div>
-      <div className="ap-side-body">
-        <QuotaDetails {...{ source, reading, usage, balance, now, catalog, reserve, quotaGroups, quota, aliases, onNavigate, onLogin }} />
-        <section className="ap-section">
-          <h3>Карточки</h3>
-          {cards.length || leads.length ? (
-            <ul className="accounts-models">
-              {cards.map(({ executor, position }) => (
-                <li key={executor.id}>
-                  <button type="button" className="accounts-model-link" onClick={() => onNavigate('executor', executor.id)}>
-                    <ModelGlyph modelId={executor.model} agentId={executor.agent} size={19} catalog={catalog} />
-                    <span>
-                      {modelLabel(executor.model, catalog)}
-                      <small>{agentLabel(executor.agent, catalog)} · {executor.off ? 'выключена' : `${position}-я в очереди`}</small>
-                    </span>
-                    <ChevronRight size={15} aria-hidden="true" />
-                  </button>
-                </li>
-              ))}
-              {leads.map((lead) => (
-                <li key={lead.id}>
-                  <button type="button" className="accounts-model-link" onClick={() => onEdit('orchestrator', lead.id)}>
-                    <AgentGlyph agentId={lead.agent} size={19} />
-                    <span>
-                      {agentLabel(lead.agent, catalog)}
-                      <small>{lead.off ? 'Primary Agent · выключен' : 'Primary Agent'}</small>
-                    </span>
-                    <ChevronRight size={15} aria-hidden="true" />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="accounts-muted">
-              {suggestion ? 'Чтобы аккаунт брал задачи, добавьте карточку в очередь.'
-                : source.kind === 'api' ? 'Карточки на ключе пока не запускаются.' : 'Карточек на этом аккаунте пока нет.'}
-            </p>
-          )}
-          {suggestion && (
-            <button
-              type="button"
-              className="ap-button accounts-add-card"
-              onClick={() => onMutate(`Карточка ${modelLabel(suggestion.model, catalog)} добавлена`, (draft) => {
-                addBinding(draft, suggestion.model, suggestion.agent, source.id, 'all');
-              })}
-            >
-              <Plus size={16} aria-hidden="true" />
-              Карточка {modelLabel(suggestion.model, catalog)} · {agentLabel(suggestion.agent, catalog)}
-            </button>
-          )}
-        </section>
-        {source.kind === 'subscription' && (
-          <ReserveControl
-            source={source}
-            reserve={balance.partial ? null : reserve}
-            origin={reserveOrigin(row, rows)}
-            onSave={(value) => updateSource('Резерв изменён', (entry) => {
-              if (value) entry.reservePercent = value;
-              else delete entry.reservePercent;
-            })}
-          />
+      <QuotaDetails {...{ source, reading, usage, balance, now, catalog, reserve, quotaGroups, quota, aliases, onNavigate, onLogin }} />
+      <section className="ap-section">
+        <h3>Субагенты</h3>
+        {cards.length || leads.length ? (
+          <ul className="accounts-models">
+            {cards.map(({ executor, position }) => (
+              <li key={executor.id}>
+                <button type="button" className="accounts-model-link" onClick={() => onNavigate('executor', executor.id)}>
+                  <ModelGlyph modelId={executor.model} agentId={executor.agent} size={19} catalog={catalog} />
+                  <span>
+                    {modelLabel(executor.model, catalog)}
+                    <small>{agentLabel(executor.agent, catalog)} · {executor.off ? 'выключен' : `${position}-й в очереди`}</small>
+                  </span>
+                  <ChevronRight size={15} aria-hidden="true" />
+                </button>
+              </li>
+            ))}
+            {leads.map((lead) => (
+              <li key={lead.id}>
+                <button type="button" className="accounts-model-link" onClick={() => onEdit('orchestrator', lead.id)}>
+                  <AgentGlyph agentId={lead.agent} size={19} />
+                  <span>
+                    {agentLabel(lead.agent, catalog)}
+                    <small>{lead.off ? 'Primary Agent · выключен' : 'Primary Agent'}</small>
+                  </span>
+                  <ChevronRight size={15} aria-hidden="true" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="accounts-muted">
+            {canAdd ? 'Чтобы аккаунт брал задачи, добавьте субагента в очередь.'
+              : source.kind === 'api' ? 'Субагенты на ключе пока не запускаются.' : 'Субагентов на этом аккаунте пока нет.'}
+          </p>
         )}
-        {showsReset && (
-          <section className="ap-section">
-            <div className="ap-row accounts-between">
-              <div className="ap-row accounts-heading-note">
-                <h3 id={resetHeading}>Автосброс</h3>
-                {credits !== null && (
-                  <span className="accounts-muted">{credits} {pluralRu(credits, 'кредит', 'кредита', 'кредитов')}</span>
-                )}
-              </div>
-              <button
-                className="switch"
-                type="button"
-                role="switch"
-                aria-checked={Boolean(source.resets)}
-                disabled={lock.locked && !source.resets}
-                aria-labelledby={resetHeading}
-                aria-describedby={resetHint}
-                data-testid="source-autoreset"
-                onClick={() => updateSource(source.resets ? 'Автосброс выключен' : 'Автосброс включён', (entry) => {
-                  if (entry.resets) delete entry.resets;
-                  else entry.resets = true;
-                })}
-              />
+        {canAdd && (
+          <button type="button" className="ap-button accounts-add-agent" onClick={() => onAddAgent(source.id)} data-testid="source-add-agent">
+            <Plus size={16} aria-hidden="true" /> Добавить субагента
+          </button>
+        )}
+      </section>
+      {source.kind === 'subscription' && (
+        <ReserveControl
+          source={source}
+          reserve={balance.partial ? null : reserve}
+          origin={reserveOrigin(row, rows)}
+          onSave={(value) => updateSource('Резерв изменён', (entry) => {
+            if (value) entry.reservePercent = value;
+            else delete entry.reservePercent;
+          })}
+        />
+      )}
+      {showsReset && (
+        <section className="ap-section">
+          <div className="ap-row accounts-between">
+            <div className="ap-row accounts-heading-note">
+              <h3 id={resetHeading}>Автосброс</h3>
+              {credits !== null && (
+                <span className="accounts-muted">{credits} {pluralRu(credits, 'кредит', 'кредита', 'кредитов')}</span>
+              )}
             </div>
-            {lock.locked
-              ? <p id={resetHint} className="ap-row accounts-lock"><LockKeyhole size={15} aria-hidden="true" />{lockText(lock, reading)}</p>
-              : <p id={resetHint}>{RESET_HINT}</p>}
-            {lock.locked && source.resets && !source.off && (
-              <p className="accounts-message" data-tone="danger">Выключите автосброс: пока он включён, настройки не сохраняются.</p>
-            )}
-          </section>
-        )}
-        <section className="ap-section">
-          <h3>Подключение</h3>
-          {onLogin && source.kind === 'subscription' && ['anthropic', 'google', 'github'].includes(source.vendor) && (
-            <button type="button" className="ap-button accounts-login" onClick={() => onLogin(source)}>
-              Войти через {source.vendor === 'anthropic' ? 'Claude' : PROVIDERS[source.vendor]}
-            </button>
-          )}
-          <SourceFields source={source} onMutate={onMutate} />
-          <div className="accounts-delete">
-            <DeleteSourceButton
-              used={cards.length + leads.length}
-              onDelete={() => onMutate(`Аккаунт «${sourceName(source)}» удалён`, (draft) => {
-                draft.sources = draft.sources.filter((item) => item.id !== source.id);
+            <button
+              className="switch"
+              type="button"
+              role="switch"
+              aria-checked={Boolean(source.resets)}
+              disabled={lock.locked && !source.resets}
+              aria-labelledby={resetHeading}
+              aria-describedby={resetHint}
+              data-testid="source-autoreset"
+              onClick={() => updateSource(source.resets ? 'Автосброс выключен' : 'Автосброс включён', (entry) => {
+                if (entry.resets) delete entry.resets;
+                else entry.resets = true;
               })}
             />
           </div>
+          {lock.locked
+            ? <p id={resetHint} className="ap-row accounts-lock"><LockKeyhole size={15} aria-hidden="true" />{lockText(lock, reading)}</p>
+            : <p id={resetHint}>{RESET_HINT}</p>}
+          {lock.locked && source.resets && !source.off && (
+            <p className="accounts-message" data-tone="danger">Выключите автосброс: пока он включён, настройки не сохраняются.</p>
+          )}
         </section>
-      </div>
-    </aside>
+      )}
+      <section className="ap-section">
+        <h3>Подключение</h3>
+        {onLogin && source.kind === 'subscription' && ['anthropic', 'google', 'github'].includes(source.vendor) && (
+          <button type="button" className="ap-button accounts-login" onClick={() => onLogin(source)}>
+            Войти через {source.vendor === 'anthropic' ? 'Claude' : PROVIDERS[source.vendor]}
+          </button>
+        )}
+        <SourceFields source={source} onMutate={onMutate} />
+        <div className="accounts-delete">
+          <DeleteSourceButton
+            used={cards.length + leads.length}
+            onDelete={() => {
+              onMutate(`Аккаунт «${sourceName(source)}» удалён`, (draft) => {
+                draft.sources = draft.sources.filter((item) => item.id !== source.id);
+              });
+              onNavigate('accounts', null);
+            }}
+          />
+        </div>
+      </section>
+    </>
   );
 }
 
-export function AccountDetailsEmpty() {
+function AccountRow({ row, onNavigate }) {
+  const { source, reading, balance, agents, quota, state, problem } = row;
+  const local = source.kind === 'local';
+  const open = () => onNavigate('accounts', source.id);
+  const caption = [sourceCaption(source, reading), ...agents].filter(Boolean).join(' · ');
   return (
-    <aside className="ap-side">
-      <div className="ap-side-title"><SlidersHorizontal size={19} /><h2>Подключение</h2></div>
-      <div className="ap-side-body">
-        <section className="ap-section">Добавьте аккаунт, который будут использовать субагенты.</section>
+    <li className="accounts-source-row" data-testid={'source-row-' + source.id} onClick={open}>
+      <SourceGlyph source={source} size={26} />
+      <div className="accounts-source-main">
+        <button
+          type="button"
+          className="accounts-source-open"
+          data-account={source.id}
+          onClick={(event) => {
+            event.stopPropagation();
+            open();
+          }}
+        >
+          <strong className="accounts-truncate" title={sourceName(source)}>{sourceName(source)}</strong>
+          <ChevronRight size={15} aria-hidden="true" />
+        </button>
+        <div className="accounts-source-meta">
+          <small className="accounts-truncate" title={caption}>{caption}</small>
+          <span className="accounts-state" data-tone={state.tone} title={state.title}>
+            {balance.Icon && !problem && state.tone !== 'ok' && <balance.Icon size={13} aria-hidden="true" />}
+            {state.label}
+          </span>
+        </div>
+        {local
+          ? reading?.model && <small className="accounts-truncate" title={reading.model}>{reading.model}</small>
+          : quota.kind !== 'off' && !problem && <LimitBars quota={quota} />}
       </div>
-    </aside>
+    </li>
   );
 }
 
-function SourceTable({ entries, kind, label, activeId, onNavigate }) {
-  if (entries.length === 0) return null;
-  const local = kind === 'local';
-  return (
-    <table className="accounts-table accounts-source-table" aria-label={label}>
-      <colgroup><col /><col /><col /><col /><col /></colgroup>
-      <thead>
-        <tr>
-          <th scope="col">{label}</th>
-          <th scope="col">Агент</th>
-          <th scope="col">{local ? 'Модель' : 'Осталось'}</th>
-          <th scope="col">Состояние</th>
-          <th scope="col"><span className="accounts-sr">Открыть</span></th>
-        </tr>
-      </thead>
-      <tbody>
-        {entries.map(({ source, reading, balance, agents, quota, state, problem }) => (
-          <tr
-            key={source.id}
-            data-selected={source.id === activeId}
-            data-testid={'source-row-' + source.id}
-            className="accounts-source-row"
-            onClick={() => onNavigate('sources', source.id)}
-          >
-            <td>
-              <button
-                className="accounts-identity"
-                type="button"
-                aria-pressed={source.id === activeId}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onNavigate('sources', source.id);
-                }}
-              >
-                <SourceGlyph source={source} size={26} />
-                <span>
-                  <strong className="accounts-truncate" title={sourceName(source)}>{sourceName(source)}</strong>
-                  <small className="accounts-truncate">{sourceCaption(source, reading)}</small>
-                </span>
-              </button>
-            </td>
-            <td className="accounts-secondary">{agents.length ? agents.join(' · ') : '—'}</td>
-            <td className="accounts-limits-cell">
-              {local || quota.kind === 'off' || problem
-                ? <span className="accounts-secondary">{(local && reading?.model) || '—'}</span>
-                : <LimitBars quota={quota} />}
-            </td>
-            <td>
-              <span className="accounts-state" data-tone={state.tone} title={state.title}>
-                {balance.Icon && !problem && state.tone !== 'ok' && <balance.Icon size={14} aria-hidden="true" />}
-                {state.label}
-              </span>
-            </td>
-            <td><ChevronRight size={15} className="accounts-chevron" aria-hidden="true" /></td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  );
-}
-
-/** The account tables in the order they are shown, empty groups left out. */
-export function accountGroups(rows) {
-  return SOURCE_GROUPS
-    .map((group) => ({ ...group, entries: rows.filter((row) => groupOf(row.source) === group.kind) }))
-    .filter((group) => group.entries.length > 0);
-}
-
-export function AccountTables({ rows, activeId, onNavigate }) {
-  return accountGroups(rows).map(({ kind, label, entries }) => (
-    <SourceTable key={kind} {...{ kind, label, entries, activeId, onNavigate }} />
-  ));
+/** Accounts grouped by how they connect, empty groups left out. */
+export function AccountList({ rows, onNavigate }) {
+  return SOURCE_GROUPS.map(({ kind, label }) => {
+    const entries = rows.filter((row) => groupOf(row.source) === kind);
+    if (!entries.length) return null;
+    return (
+      <section className="accounts-group" key={kind}>
+        <h3 id={'accounts-group-' + kind}>{label}</h3>
+        <ul aria-labelledby={'accounts-group-' + kind}>
+          {entries.map((row) => <AccountRow key={row.source.id} row={row} onNavigate={onNavigate} />)}
+        </ul>
+      </section>
+    );
+  });
 }
 
 export function matchesAccount({ source, reading, agents }, needle) {

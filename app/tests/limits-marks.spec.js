@@ -83,7 +83,7 @@ test('local cards and accounts show checks, deadlines and normal availability', 
   await expect(card(page, 'guess').locator('.lb-text')).toHaveText(/^Лимит исчерпан · проверю в \d\d:\d\d$/);
   await expect(card(page, 'known').locator('.lb-text')).toHaveText(/^Лимит исчерпан · до /);
   await expect(card(page, 'qwen').locator('.lb-text')).toContainText('Без лимита');
-  await page.getByRole('tab', { name: 'Аккаунты' }).click();
+  await page.getByRole('button', { name: 'Аккаунты', exact: true }).click();
   const state = (id) => page.getByTestId(`source-row-${id}`).locator('.accounts-state');
   await expect(state('guess')).toHaveText(/^Исчерпан · проверю в \d\d:\d\d$/);
   await expect(state('known')).toHaveText(/^Исчерпан до /);

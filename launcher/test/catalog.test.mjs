@@ -217,4 +217,53 @@ describe('catalog with the scheme', () => {
     assert.equal(cat.models.codex.work[0].id, 'gpt-6.2-astra');
     assert.equal(cat.models.codex['renamed-second'][0].id, 'gpt-6.2-astra');
   });
+
+  it('keeps the models of each Codex account apart when ids collide or a home is missing', async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-cat-isolation-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const localAppData = path.join(dir, 'AppData', 'Local');
+    const secondHome = path.join(localAppData, 'ProfileStore', 'codex-homes', 'second');
+    const customHome = path.join(dir, 'custom-codex');
+    const emptyHome = path.join(dir, 'fresh-codex');
+    const missingHome = path.join(dir, 'gone');
+    const ownHome = path.join(dir, '.codex');
+    for (const [home, slug] of [[secondHome, 'gpt-second'], [customHome, 'gpt-custom'], [ownHome, 'gpt-own'], [emptyHome, null]]) {
+      await fs.mkdir(home, { recursive: true });
+      if (slug) await fs.writeFile(path.join(home, 'models_cache.json'), JSON.stringify({ models: [{ slug }] }));
+    }
+    const modelsFor = async (sources) => {
+      const { models } = await catalog({
+        home: dir,
+        platform: 'win32',
+        env: { USERPROFILE: dir, LOCALAPPDATA: localAppData },
+        userEnv: {},
+        runCommand: async () => ({ stdout: '', stderr: '', exitCode: 1 }),
+        fetch: async () => {
+          throw new Error('offline');
+        },
+        scheme: { sources: sources.map((source) => ({ vendor: 'openai', ...source })) },
+      });
+      return (id) => models.codex[id]?.map((model) => model.id);
+    };
+
+    // Without a scheme source of that id the discovered home keeps it.
+    assert.deepEqual((await modelsFor([]))('openai-second'), ['gpt-second']);
+
+    // The scheme gives the discovered id to another home, and the discovered home to another id.
+    const swapped = await modelsFor([
+      { id: 'openai-second', home: customHome },
+      { id: 'renamed', home: `${secondHome.toUpperCase()}${path.sep}` },
+      { id: 'own' },
+    ]);
+    assert.deepEqual(swapped('openai-second'), ['gpt-custom']);
+    assert.deepEqual(swapped('renamed'), ['gpt-second']);
+    assert.deepEqual(swapped('own'), ['gpt-own']);
+
+    // Neither a missing home nor one without a cache inherits the discovered list.
+    for (const home of [missingHome, emptyHome]) {
+      const models = await modelsFor([{ id: 'openai-second', home }, { id: 'renamed', home: secondHome }]);
+      assert.deepEqual(models('openai-second'), []);
+      assert.deepEqual(models('renamed'), ['gpt-second']);
+    }
+  });
 });

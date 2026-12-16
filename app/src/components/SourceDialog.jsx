@@ -24,8 +24,8 @@ const LOCAL_VENDORS = [
 
 const MANUAL = {
   local: { title: 'Локальный сервер', vendors: LOCAL_VENDORS, field: 'Адрес сервера', check: urlProblem },
-  codex: { title: 'Импорт профиля Codex', Icon: FolderOpen, field: 'Папка CODEX_HOME', check: folderProblem },
-  api: { title: 'Ключ API', Icon: KeyRound, vendors: API_VENDORS, field: 'Переменная окружения с ключом', check: envProblem },
+  codex: { title: 'Импорт профиля Codex', field: 'Папка CODEX_HOME', check: folderProblem },
+  api: { title: 'Ключ API', vendors: API_VENDORS, field: 'Переменная окружения с ключом', check: envProblem },
 };
 
 function accountName(sources, base) {
@@ -89,7 +89,7 @@ function ManualConnection({ kind, sources, onAdd }) {
 
   return (
     <form onSubmit={submit}>
-      {kind === 'api' && <p>Укажите имя переменной, в которой хранится ключ. Запуск карточек по ключу пока недоступен.</p>}
+      {kind === 'api' && <p>Укажите имя переменной, в которой хранится ключ. Запуск субагентов по ключу пока недоступен.</p>}
       {kind === 'codex' && <p>Выберите папку, в которой вы уже вошли в Codex.</p>}
       {vendors && (
         <label className="field"><span>{kind === 'api' ? 'Провайдер' : 'Сервер'}</span>
@@ -121,7 +121,7 @@ function ManualConnection({ kind, sources, onAdd }) {
   );
 }
 
-export function SourceDialog({ sources, reconnect, onCancel, onAdd, onOpen }) {
+export function SourceDialog({ sources, reconnect, onBack, onCancel, onAdd, onOpen }) {
   const ref = useRef(null);
   const pending = useRef(false);
   const [page, setPage] = useState(reconnect?.vendor || '');
@@ -185,6 +185,9 @@ export function SourceDialog({ sources, reconnect, onCancel, onAdd, onOpen }) {
   return (
     <dialog ref={ref} className="profile-dialog source-dialog" aria-label={reconnect ? 'Войти в аккаунт' : 'Добавить аккаунт'} onCancel={onCancel}>
       <div className="ap-row">
+        {!page && onBack && (
+          <button type="button" className="icon-btn" aria-label="Назад" onClick={onBack}><ArrowLeft size={18} /></button>
+        )}
         {page && !busy && !reconnect && (
           <button type="button" className="icon-btn" aria-label="Назад" onClick={() => {
             setPage('');
@@ -208,6 +211,11 @@ export function SourceDialog({ sources, reconnect, onCancel, onAdd, onOpen }) {
                 {item.id === 'openai' ? <ArrowUpRight size={18} /> : <ChevronRight size={17} />}
               </button>
             ))}
+            <button type="button" className="provider-row" onClick={() => setPage('api')}>
+              <KeyRound size={27} strokeWidth={1.6} />
+              <span><strong>Ключ API</strong><small>Хранение ключа в переменной окружения</small></span>
+              <ChevronRight size={17} />
+            </button>
             <button type="button" className="provider-row" onClick={() => setPage('local')}>
               <Server size={27} strokeWidth={1.6} />
               <span><strong>Локальный сервер</strong><small>Ollama или Strata</small></span>
@@ -216,14 +224,9 @@ export function SourceDialog({ sources, reconnect, onCancel, onAdd, onOpen }) {
           </div>
           <details className="provider-more">
             <summary><ChevronRight size={15} /> Дополнительно</summary>
-            {['codex', 'api'].map((id) => {
-              const { Icon, title } = MANUAL[id];
-              return (
-                <button key={id} type="button" className="provider-row" onClick={() => setPage(id)}>
-                  <Icon size={18} /> <span>{title}</span> <ChevronRight size={16} />
-                </button>
-              );
-            })}
+            <button type="button" className="provider-row" onClick={() => setPage('codex')}>
+              <FolderOpen size={18} /> <span>{MANUAL.codex.title}</span> <ChevronRight size={16} />
+            </button>
           </details>
         </>
       ) : provider ? (

@@ -22,9 +22,11 @@ test('Ctrl+Z undoes a change while the checkbox that made it keeps focus', async
 test('a background status read leaves the focused refresh button enabled', async ({ page }) => {
   await installFakeApi(page);
   await open(page);
-  await page.getByRole('tab', { name: 'Аккаунты' }).click();
+  await page.getByRole('button', { name: 'Аккаунты', exact: true }).click();
   const refresh = page.getByTestId('status-refresh');
   await expect(refresh).toBeEnabled();
+  // The panel takes focus once as it opens.
+  await expect(page.getByTestId('sources-view').getByRole('heading', { name: 'Аккаунты', exact: true })).toBeFocused();
   await page.evaluate(() => {
     const status = window.api.status;
     window.api.status = (...args) => new Promise((resolve) => { window.releaseStatus = () => resolve(status(...args)); });
@@ -210,7 +212,7 @@ test('a new account brings its models without waiting for the next catalog read'
     };
   });
   await open(page);
-  await page.getByRole('tab', { name: 'Аккаунты' }).click();
+  await page.getByRole('button', { name: 'Аккаунты', exact: true }).click();
   await page.getByRole('button', { name: 'Добавить аккаунт' }).click();
   const dialog = page.getByRole('dialog', { name: 'Добавить аккаунт' });
   await dialog.getByText('Дополнительно').click();
