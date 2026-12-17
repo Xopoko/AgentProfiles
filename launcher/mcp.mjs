@@ -626,11 +626,13 @@ export function createMcpServer(opts = {}) {
   };
 }
 
-const isMain =
-  process.argv[1] &&
-  path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+// import.meta.main handles symlinked paths, including /var on macOS.
+const isMain = import.meta.main ??
+  (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url)));
 
 if (isMain) {
+  // Node mode is only for this process. Do not change how workers launch Electron apps.
+  delete process.env.ELECTRON_RUN_AS_NODE;
   const server = createMcpServer({ workspaceWriters: process.argv.includes('--workspace-writers') });
   server.start();
 

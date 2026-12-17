@@ -124,13 +124,20 @@ function nativeAgents(text, enabled, managed, eol) {
  * @param {boolean} workspaceWriters
  */
 export function buildCodexManagedBlock(nodePath, mcpPath, eol = '\n', workspaceWriters = false) {
+  const runtime = path.resolve(nodePath);
+  const args = [path.resolve(mcpPath)];
+  if (workspaceWriters) args.push('--workspace-writers');
+  // Some Codex launches omit the MCP env table. Set Node mode at exec time
+  // so the macOS app never receives a background request as a GUI launch.
+  const macElectron = /\.app\/Contents\/MacOS\/(?:AgentProfiles|Electron)$/i.test(runtime);
+  const electron = /(?:^|[\\/])electron(?:\.exe)?$/i.test(nodePath) || (process.versions.electron && nodePath === process.execPath);
+  if (macElectron) args.unshift('ELECTRON_RUN_AS_NODE=1', runtime);
   return [
     MANAGED_START,
     '[mcp_servers.orchestration]',
-    `command = ${tomlString(path.resolve(nodePath))}`,
-    `args = [${tomlString(path.resolve(mcpPath))}${workspaceWriters ? ', "--workspace-writers"' : ''}]`,
-    ...(/(?:^|[\\/])electron(?:\.exe)?$/i.test(nodePath) || (process.versions.electron && nodePath === process.execPath)
-      ? ['env = { ELECTRON_RUN_AS_NODE = "1" }'] : []),
+    `command = ${tomlString(macElectron ? '/usr/bin/env' : runtime)}`,
+    `args = [${args.map(tomlString).join(', ')}]`,
+    ...(electron && !macElectron ? ['env = { ELECTRON_RUN_AS_NODE = "1" }'] : []),
     'startup_timeout_sec = 20',
     'tool_timeout_sec = 3600',
     ...(workspaceWriters ? [

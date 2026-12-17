@@ -33,6 +33,8 @@ function assemble(stage, bundle) {
   fs.unlinkSync(path.join(resources, 'default_app.asar'));
   fs.unlinkSync(path.join(resources, 'electron.icns'));
   execFileSync('/usr/bin/plutil', ['-remove', 'ElectronAsarIntegrity', plist]);
+  // Only the interactive entry point should create a Dock tile.
+  execFileSync('/usr/bin/plutil', ['-insert', 'LSUIElement', '-bool', 'true', plist]);
   for (const [key, value] of Object.entries({
     CFBundleName: name, CFBundleDisplayName: name, CFBundleExecutable: name,
     CFBundleIdentifier: identifier, CFBundleIconFile: name + '.icns',

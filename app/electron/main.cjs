@@ -1,6 +1,15 @@
-const { app, BrowserWindow, dialog, ipcMain, Menu, session, nativeTheme, shell } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
+
+// Older clients can cache the direct app command but drop its Node-mode env.
+// Replace this process before it can create a window or focus an existing one.
+if (process.platform === 'darwin' && process.argv[1]?.endsWith('/mcp.mjs') &&
+    fs.existsSync(process.argv[1]) && fs.realpathSync(process.argv[1]) === path.resolve(__dirname, '../../launcher/mcp.mjs')) {
+  if (process.env.ELECTRON_RUN_AS_NODE === '1') process.exit(1);
+  process.execve(process.execPath, process.argv, { ...process.env, ELECTRON_RUN_AS_NODE: '1' });
+}
+
+const { app, BrowserWindow, dialog, ipcMain, Menu, session, nativeTheme, shell } = require('electron');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const { pathToFileURL } = require('node:url');
@@ -17,6 +26,7 @@ app.setPath('userData', path.join(app.getPath('appData'), 'Оркестраци�
 if (process.env.ORCHESTRATION_TEST_DATA) app.setPath('userData', process.env.ORCHESTRATION_TEST_DATA);
 const single = process.env.ORCHESTRATION_MULTI_INSTANCE === '1' || app.requestSingleInstanceLock();
 if (!single) app.quit();
+else if (process.platform === 'darwin' && app.isPackaged) app.setActivationPolicy('regular');
 
 const root = path.resolve(__dirname, '..');
 const corePath = path.resolve(root, '..', 'launcher', 'core', 'index.mjs');

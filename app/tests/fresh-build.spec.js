@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { buildCodexManagedBlock } from '../../launcher/core/apply.mjs';
 import { installMacApp } from '../scripts/install-macos.mjs';
 import freshBuild from '../electron/fresh-build.cjs';
 
@@ -67,6 +68,24 @@ test('macOS install replaces only our bundle and includes the standalone launche
     expect(language['native.view']).toBe('Présentation');
     expect(language['core.schemeVersion']).toBeTruthy();
     execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', bundle]);
+    expect(execFileSync('/usr/bin/plutil', ['-extract', 'LSUIElement', 'raw', plist], { encoding: 'utf8' }).trim()).toBe('true');
+
+    // Both new and cached commands must speak MCP even if the client drops its env table.
+    const app = path.join(contents, 'MacOS/AgentProfiles');
+    const server = path.join(contents, 'Resources/launcher/mcp.mjs');
+    const block = buildCodexManagedBlock(app, server, '\n', true);
+    const command = JSON.parse(block.match(/^command = (.+)$/m)[1]);
+    const args = JSON.parse(block.match(/^args = (.+)$/m)[1]);
+    expect(command).toBe('/usr/bin/env');
+    expect(args).toEqual(['ELECTRON_RUN_AS_NODE=1', app, server, '--workspace-writers']);
+    const env = { ...process.env, ORCHESTRATION_HOME: directory, ORCHESTRATION_TEST_DATA: path.join(directory, 'profile') };
+    delete env.ELECTRON_RUN_AS_NODE;
+    for (const [bin, argv] of [[command, args], [app, [server]]]) {
+      const reply = execFileSync(bin, argv, {
+        env, input: '{"jsonrpc":"2.0","id":1,"method":"ping"}\n', encoding: 'utf8', timeout: 5000,
+      });
+      expect(JSON.parse(reply)).toEqual({ jsonrpc: '2.0', id: 1, result: {} });
+    }
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }
