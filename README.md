@@ -14,9 +14,9 @@
 
 Choose which model and account handle each coding task. While you work in Codex or Claude Code, AgentProfiles shows which subagents are running, how much quota remains, and who takes the next task.
 
-[![AgentProfiles showing six subagents, remaining quotas, two running tasks and a fallback from Labs to Core](docs/images/agentprofiles.png)](docs/images/agentprofiles.png)
+[![AgentProfiles on macOS in Smart mode, with four of seven subagents enabled, model tags, remaining quotas and the settings for Opus 5.5](docs/images/agentprofiles.png)](docs/images/agentprofiles.png)
 
-*Demo data. Labs reached its weekly reserve. Its current task finishes while Core takes the next one.*
+*Smart mode with demo data. Codex picks a model and reasoning effort for each task. Opus 5.5 is the default subagent in this queue.*
 
 ## What you can do
 
