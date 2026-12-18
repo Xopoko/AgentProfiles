@@ -174,6 +174,16 @@ Codex chooses `effort` on every turn. Omit `model` to accept the configured defa
 - An optional `<ORCHESTRATION_HOME>/benchmarks.json` holds an array of your own measurements. `model`, `agent`, `source` and `url` (when set) must match the route. `effort` is the run level, `testSeconds` the median of three test runs and `editSeconds` the time for one edit with tests. Only the numbers and the level reach the client.
 - When Claude is the primary agent, its mod supports tag selection and the primary role. Codex statistics are not passed to Claude.
 
+#### Optional OpenAI Decisions comparison
+
+Run the observer separately from MCP. From the repository root, pipe an OpenAI API key from a secret manager to `node launcher/decisions.mjs --watch` on standard input. Stop the process to stop collection. This enables **paid external requests** across Codex projects sharing the reports directory. Only start it where sharing assignments and profile notes with OpenAI is permitted. The observer skips some obvious credentials but cannot identify all sensitive data.
+
+For each new Smart assignment with both measurements, the observer sends the first 6,000 characters, access level and eligible profiles' tags, strengths and limitations to [Decisions](https://developers.openai.com/api/docs/guides/decisions) using `gpt-6-luna`. It omits the primary choice, rationale, predictions, account details and answer. No replay of earlier launches or retries of billed calls. The primary keeps control even if the API is down.
+
+Availability is sampled when the report first appears, so it can differ from launch time. The observer checks routing eligibility and slot limits, discounting the running job's own slot. A reported HTTP 401 or 403 excludes that source and model family for 15 minutes or until a later success. Another working source keeps the model eligible.
+
+Run `node launcher/decisions.mjs --summary` offline or open `<ORCHESTRATION_HOME>/decisions/summary.md` for the table and `summary.json` for the full breakdown. Per-job files in the same folder hold model IDs, exclusions, confidence, request time and token counts. All three comparisons use the same successful observations, including abstentions. `nonDefaultMatches` counts agreements on non-default choices. `switches` counts suggested changes when the primary chose the default. `confident` treats confidence below 0.75 as abstention for analysis only. The pairwise counts require both classifiers to name a model. Failures are counted separately.
+
 ### Parallel jobs
 
 Pass 1 to 64 independent tasks in `jobs` in place of several launches plus a wait. Each job needs `task` and `effort`. Only `cwd`, `wait_sec` and `checkpoint` may sit next to `jobs`. Use `agent_read` for reading. Use `agent_start` for edits or mixed batches and mark readers with `read_only: true`.
