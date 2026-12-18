@@ -168,6 +168,21 @@ function DailyChart({ history, days, labelOf }) {
   );
 }
 
+// Background classifier checks: matches out of the comparable runs, abstentions apart.
+// The tooltip tells how many of them compared against a choice left by default.
+function ComparisonSummary({ comparisons }) {
+  if (!comparisons) return null;
+  const { matched, different, abstained, defaults } = comparisons;
+  const comparable = matched + different;
+  return (
+    <span data-testid="history-comparisons" title={t('history.compareTitle', defaults)}>
+      {comparable > 0 && <>{t('history.compareMatched', { matched, total: comparable })}</>}
+      {comparable > 0 && abstained > 0 && ', '}
+      {abstained > 0 && t('history.compareAbstained', { count: abstained })}
+    </span>
+  );
+}
+
 // The period in one line instead of four big figures: the runs list is what people come for.
 function HistorySummary({ days, history }) {
   const total = history?.total || 0;
@@ -184,6 +199,7 @@ function HistorySummary({ days, history }) {
       {median !== '—' && <span>{t('history.median')} <strong>{median}</strong></span>}
       {(total > 0 || fallbacks > 0) && <span><strong>{fallbacks}</strong> {t('history.fallbacksNoun', { count: fallbacks })}</span>}
       {resets > 0 && <span><strong>{resets}</strong> {t('history.resetsNoun', { count: resets })}</span>}
+      <ComparisonSummary comparisons={history?.comparisons} />
     </p>
   );
 }

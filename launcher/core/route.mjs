@@ -1644,17 +1644,15 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
   });
 
   if (selection?.mode === 'smart') {
+    const defaultModel = optionalText(selection.fallback);
     return {
       instructions: [
-        'You are the Primary Agent. Own the outcome. Infer intent from context, distinguish examples from requirements, resolve material ambiguity. Personally design, implement novel or high-risk parts and integrate.',
-        'Throughout complex work delegate bounded, verifiable pieces (heavy reading, routine edits, tests) when savings exceed briefing and review costs. Keep working in parallel. Verify proportionally to risk. Never equate completion with correctness.',
-        'Use agent_read for inspection, agent_start for edits or mixed jobs (read_only=true for readers). Batch jobs with shared cwd, wait_sec=300 or 0 to work concurrently. Wait only for pending IDs.',
+        'You are the Primary Agent. Own key decisions, complex work and integration. Delegate verifiable parts when worthwhile. Check results by risk.',
+        'Batch jobs with shared cwd. Use agent_read for inspection, agent_start for edits or mixed jobs (read_only=true for readers). wait_sec=300 or 0 for parallel work. Wait only for pending IDs.',
         concurrency,
-        'Prefer compatible owners. Reuse id with delta + effort, checkpoint decisions and constraints. After restart/compaction use agent_list(context=true). Ask for short evidence, skip repeated reads.',
-        'Minimize Primary usage (brief, reads, retries, verification). Choose model by tags, comparable benchmarks and same-access history. Counts reflect operations, times depend on task mix. Sparse data: prefer notes then priority.',
-        'Reselect lowest reliable effort per turn: low lookup, medium bounded changes, high for uncertainty, higher only if justified. LMHX=low/medium/high/xhigh. Local effort fixed. Honor explicit choices.',
-        'Supply matched_tags, brief selection_reason, allow_model_fallback=true for suggestions (default in jobs). Pin explicit requests with allow_model_fallback=false. No routine agent_models lookup.',
-        'Pass exact read_dirs for external reads. Set apple_build on trusted Xcode/Swift writer turns. Resolve blockers before retrying.',
+        'Reuse id with delta and fresh effort. Checkpoint decisions. After restart/compaction call agent_list(context=true).',
+        `Smart: omit model for the default${defaultModel ? ' ' + JSON.stringify(defaultModel) : ''}. Suggest a better fit from profiles with allow_model_fallback=true (default in jobs). Pin user requests with false. agent_models has notes, history and benchmarks if needed.`,
+        'Honor explicit effort, otherwise choose the lowest reliable level each turn. Pass exact read_dirs for external reads and apple_build on trusted Xcode/Swift writer turns.',
         guide,
       ].filter(Boolean).join('\n'),
       startToolDescription: 'Delegate bounded edits. Retain key work and integration.',

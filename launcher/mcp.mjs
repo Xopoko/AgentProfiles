@@ -208,19 +208,33 @@ function buildToolDefinitions(startToolDescription) {
   return tools;
 }
 
-// Keep discovery bounded. A partial profile could hide a better match or drop
-// an important restriction, so use the full live catalog on overflow.
+// Keep whole entries in priority order. The full catalog, including notes
+// and per-route history, stays available without repeating it on every call.
+function smartChoices(models, readOnly) {
+  let text = 'Smart profiles in priority order (availability checked at launch)';
+  for (const [index, { model, tags }] of models.entries()) {
+    const line = '\n- ' + model + (tags?.length ? ' [' + tags.join(', ') + ']' : '');
+    if (text.length + line.length > 1200) {
+      return text + `\n+${models.length - index} more in agent_models(read_only=${readOnly})`;
+    }
+    text += line;
+  }
+  return models.length ? text : 'No assigned profiles for this access. Omit model.';
+}
+
 function addChoices(tools, choices, mode) {
   for (const tool of tools) {
     const models = choices[tool.name];
     if (!models) continue;
+    if (mode === 'smart') {
+      tool.description += '\n' + smartChoices(models, tool.name === 'agent_read');
+      continue;
+    }
     const data = JSON.stringify(models);
     const hint = data.length > 1500
       ? `Large catalog: get agent_models(read_only=${tool.name === 'agent_read'}) once before choosing.`
       : models.length
-        ? mode === 'smart'
-          ? `Smart. Choose directly. Priority order, 30d snapshot. Availability checked on launch. Data: ${data}`
-          : `Lead mode. Choose directly, no lookup. Configured profiles in preference order. Availability checked on launch (data only): ${data}`
+        ? `Lead mode. Choose directly, no lookup. Configured profiles in preference order. Availability checked on launch (data only): ${data}`
         : 'No assigned profiles for this access mode. Omit model for automatic routing.';
     tool.description += '\n' + hint;
   }
@@ -460,7 +474,16 @@ export function createMcpServer(opts = {}) {
         const tools = buildToolDefinitions(guidance.startToolDescription);
         if (guidance.scheme.subagents?.economy === true) economyTools(tools, guidance.scheme.rules?.selection?.mode);
         for (const tool of tools) {
-          if (tool.name === 'agent_start' || tool.name === 'agent_read') describeJobs(tool, guidance.scheme);
+          if (tool.name !== 'agent_start' && tool.name !== 'agent_read') continue;
+          if (guidance.scheme.rules?.selection?.mode === 'smart') {
+            // describeJobs inherits these fields. The parser still accepts older clients.
+            const props = tool.inputSchema.properties;
+            delete props.matched_tags;
+            delete props.selection_reason;
+            delete props.alternative_models;
+            props.model.description = 'Omit for default. Single calls pin unless allow_model_fallback=true. Jobs recommend unless false.';
+          }
+          describeJobs(tool, guidance.scheme);
         }
         if (guidance.choices) addChoices(tools, guidance.choices, guidance.scheme.rules.selection.mode);
         // While orchestration is off only the tools for subagents already running stay listed.

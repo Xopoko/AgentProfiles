@@ -4,11 +4,28 @@ import path from 'node:path';
 import os from 'node:os';
 import { it } from 'node:test';
 import { createContext } from '../core/paths.mjs';
+import { classifyTask } from '../core/classifier.mjs';
 import { smartProfiles, smartSnapshot, routeEvidence } from '../core/smart.mjs';
 import { saveOrchestrationReport } from '../runners/common.mjs';
 
 const agy = { agent: 'antigravity', source: 'google', model: 'gemini-4-neon-high' };
 const local = { agent: 'claude-code', source: 'strata', model: 'local' };
+
+it('matches only eligible tags, ignores repetition and abstains on conflicts and missing evidence', () => {
+  const profiles = [
+    { model: 'a', tags: ['debugging', 'iOS', 'C++', 'refactoring'] },
+    { model: 'b', tags: ['running tests', 'независимая проверка', 'builds'] },
+  ];
+  assert.equal(classifyTask('Запусти тесты без рефакторинга', profiles), 'b');
+  assert.equal(classifyTask('Read .build/loc/example.txt. Do not run tests. I will build later.', profiles), null);
+  assert.equal(classifyTask('Рефакторинг. Не запускай сборку.', profiles), 'a');
+  assert.equal(classifyTask('Run the unit tests', profiles.slice(0, 1)), null);
+  assert.equal(classifyTask('Независимая проверка', profiles), 'b');
+  assert.equal(classifyTask('Review C++', profiles), 'a');
+  assert.equal(classifyTask('BIOS', profiles), null);
+  assert.equal(classifyTask('Debug iOS, then run tests', profiles), 'a');
+  assert.equal(classifyTask('Debug, debug, run tests', profiles.reverse()), null);
+});
 
 it('attributes only the actual CLI and effort, excludes unavailable turns and keeps private calibration scoped', async t => {
   const home = await fs.mkdtemp(path.join(os.tmpdir(), 'smart-'));

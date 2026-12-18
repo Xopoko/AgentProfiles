@@ -38,7 +38,7 @@ import {
 } from './common.mjs';
 import { runFreeHand } from './freehand.mjs';
 import { runCopilot } from './copilot.mjs';
-import { smartSnapshot, smartProfiles } from '../core/smart.mjs';
+import { classifyTask } from '../core/classifier.mjs';
 import { withProjectChecks } from './project-checks.mjs';
 
 export {
@@ -324,19 +324,8 @@ export class AgentManager {
     }
     // Keep the tool prefix stable across turns. agent_models fetches fresh evidence.
     if (includeChoices && primaryChooses(scheme.rules?.selection?.mode) && scheme.subagents?.enabled !== false) {
-      const smart = scheme.rules.selection.mode === 'smart';
-      if (smart) {
-        const key = JSON.stringify(scheme);
-        if (this.smartKey !== key) {
-          this.smartKey = key;
-          this.smartData = smartSnapshot(this.ctx, scheme);
-        }
-      }
-      const data = smart && await this.smartData;
-      const choices = readOnly => {
-        const models = assignedSelectionModels(scheme, { readOnly });
-        return smart ? smartProfiles(models, data, readOnly) : models;
-      };
+      const choices = readOnly => assignedSelectionModels(scheme, { readOnly })
+        .map(({ routes, ...profile }) => profile);
       return {
         scheme,
         ...buildOrchestratorGuidance(scheme),
@@ -564,6 +553,7 @@ export class AgentManager {
       updatedAt: agent.updatedAt,
       finishedAt: agent.finishedAt,
       routing: { selection: agent.routingSelection, events: [...agent.routingEvents] },
+      comparison: agent.comparison,
       threadId: agent.threadId,
       fallbackReason: agent.fallbackReason,
       files: [...agent.files],
@@ -777,7 +767,7 @@ export class AgentManager {
         }
         const expectedSession = this.store && agent.threadId;
         let wrongSession = false;
-        const result = await runAgentTurn(this.ctx, agent.route, {
+        const running = runAgentTurn(this.ctx, agent.route, {
           prompt: promptForTurn,
           threadId: agent.threadId,
           agyTotals: agent.agyTotals,
@@ -816,6 +806,18 @@ export class AgentManager {
             }
           },
         });
+        const choice = agent.routingSelection;
+        if (!isFollowUp && !agent.comparison && choice?.mode === 'smart' && choice.requestedModel) {
+          // The runner is already dispatched. No observer result enters routing,
+          // including retries and migrations, or the MCP response.
+          Promise.resolve().then(() => {
+            const profiles = assignedSelectionModels(agent.schemeSnapshot, { readOnly: agent.readOnly });
+            agent.comparison = {
+              version: 1, model: classifyTask(agent.task, profiles), defaulted: !agent.routingTask.model,
+            };
+          }).catch(() => {}); // Missing measurements are distinct from abstentions.
+        }
+        const result = await running;
 
         if (agent.stoppedByUser || controller.signal.aborted) {
           return { ok: false, cutOff: true };

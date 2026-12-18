@@ -620,6 +620,36 @@ if (args[0] === 'features' && args[1] === 'list') {
       reader.off = true;
       assert.equal((await call('agent_read', suggestion)).model, profiles.shared.model);
       reader.off = false;
+      const hidden = ['matched_tags', 'selection_reason', 'alternative_models'];
+      const launchTools = async () => (await request('tools/list', {})).result.tools
+        .filter(tool => tool.name === 'agent_start' || tool.name === 'agent_read');
+      for (const tool of await launchTools()) {
+        assert.ok(Object.hasOwn(tool.inputSchema.properties, 'matched_tags'), `lead ${tool.name}`);
+      }
+      selection.mode = 'smart';
+      // Even long notes live in the detailed catalog. Bound oversized lists by whole profiles.
+      await check(lead, false);
+      profiles.writer.strong = 'strong-writer';
+      const tags = profiles.writer.tags;
+      profiles.writer.tags = Array.from({ length: 30 }, (_, i) => 'x'.repeat(50) + i);
+      const smartTools = await launchTools();
+      const smartWriter = smartTools.find(tool => tool.name === 'agent_start').description;
+      assert.ok(smartWriter.includes(`- ${profiles.shared.model} [tag-shared-1, tag-shared-2]`));
+      assert.ok(!smartWriter.includes(profiles.writer.model));
+      assert.match(smartWriter, /\+1 more in agent_models\(read_only=false\)/);
+      assert.ok(!smartWriter.includes('"bench"') && !smartWriter.includes('recent'));
+      for (const tool of smartTools) {
+        const props = tool.inputSchema.properties;
+        for (const target of [props, props.jobs.items.properties]) {
+          for (const key of hidden) assert.ok(!Object.hasOwn(target, key), `${tool.name}: ${key}`);
+          assert.ok(target.model && target.allow_model_fallback);
+        }
+        assert.match(props.model.description, /Single calls pin.*Jobs recommend/);
+      }
+      profiles.writer.tags = tags;
+      // Old Smart callers with removed fields still launch.
+      assert.equal((await call('agent_read', suggestion)).model, profiles.reader.model);
+      assert.equal((await call('agent_read', { jobs: [{ ...suggestion }] })).agents[0].model, profiles.reader.model);
       selection.mode = 'priority';
       await check({ agent_read: [], agent_start: [] }, true);
       // Switching to queue order in the UI removes selection altogether.

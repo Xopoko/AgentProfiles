@@ -425,3 +425,42 @@ test('fallback lines written by the runners read as plain reasons', () => {
   expect(fallbackText('model gpt-6.3-astra unavailable; substituted with codex-main')).toBe('Выбранная модель недоступна');
   expect(fallbackText('Codex is turned off in the settings')).toBe('Codex is turned off in the settings');
 });
+
+test('background comparisons: period summary and the choice in run details', async ({ page }) => {
+  const recentRuns = [
+    run(0, { model: 'gpt-6.2-sol', comparison: { primary: 'claude-opus-5-5', model: 'claude-opus-5-5', defaulted: false, outcome: 'match' } }),
+    run(1, { comparison: { primary: 'gpt-6.2-sol', model: 'claude-sonnet-5-5', defaulted: true, outcome: 'different' } }),
+    run(2, { comparison: { primary: 'gpt-6.2-sol', model: null, defaulted: false, outcome: 'abstain' } }),
+    run(3),
+  ];
+  for (const item of recentRuns.filter(r => r.comparison)) {
+    item.orchestrator = 'codex';
+    item.selection = { mode: 'smart', requestedModel: item.comparison.primary };
+  }
+  const comparisons = { matched: 7, different: 3, abstained: 2, defaults: { matched: 4, different: 1, abstained: 0 } };
+  await openHistory(page, { ...fixture.history, total: 4, recentRuns, comparisons });
+  const summary = page.getByTestId('history-comparisons');
+  await expect(summary).toHaveText('7 из 10 совпали с классификатором, классификатор воздержался: 2');
+  await expect(summary).toHaveAttribute('title', /По умолчанию|по умолчанию: совпали 4, разошлись 1, воздержался 0/);
+
+  const details = page.getByTestId('run-comparison');
+  await expect(page.getByTestId('run-row-r1')).toContainText('Классификатор предложил');
+  await page.getByTestId('run-row-r0').click();
+  await expect(details.locator('p')).toHaveText([
+    /^Выбор Primary Agent: .*Opus/, /^Классификатор согласен: .*Opus/, /^После замены запуск шёл на /,
+  ]);
+  await page.getByTestId('run-row-r1').click();
+  await expect(details.locator('p')).toHaveText([/^Выбор по умолчанию: /, /^Классификатор предложил .*Sonnet/]);
+  await page.getByTestId('run-row-r2').click();
+  await expect(details.locator('p')).toHaveText([/^Выбор Primary Agent: /, 'Классификатор воздержался']);
+  await page.getByTestId('run-row-r3').click();
+  await expect(page.getByTestId('run-inspector')).toBeVisible();
+  await expect(details).toHaveCount(0);
+});
+
+test('no comparisons in the report adds nothing to the summary', async ({ page }) => {
+  await openHistory(page, { ...fixture.history, total: 1, recentRuns: [run(0)], comparisons: { matched: 0, different: 0, abstained: 0 } });
+  await expect(page.getByTestId('history-total')).toHaveText('1');
+  await expect(page.getByTestId('history-comparisons')).toHaveCount(0);
+  await expect(page.getByTestId('run-comparison')).toHaveCount(0);
+});

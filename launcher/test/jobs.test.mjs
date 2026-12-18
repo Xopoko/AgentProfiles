@@ -5,6 +5,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, it } from 'node:test';
 import { parseJobs, PHASES } from '../core/jobs.mjs';
+import { history } from '../core/history.mjs';
 import { createMcpServer } from '../mcp.mjs';
 
 const SOL = 'gpt-6.2-sol';
@@ -223,20 +224,64 @@ describe('economy jobs batches', { timeout: 30_000 }, () => {
     assert.deepEqual(await request('tools/list', {}), before);
   });
 
+  it('compares one independent prediction per new Smart choice without changing the route or MCP answers', async t => {
+    const { scheme, call, dir, request } = await harness(t);
+    Object.assign(scheme.rules.selection, { mode: 'smart', fallback: SOL });
+    const init = await request('initialize', {});
+    assert.ok(init.instructions.includes(SOL));
+    assert.doesNotMatch(init.instructions, /matched_tags|selection_reason/);
+    const job = { task: 'Search', effort: 'low' };
+    const { agents } = await call('agent_read', { jobs: [
+      job, { ...job, model: TERRA }, { ...job, task: 'Unclear', model: SOL, matched_tags: ['code'] },
+      { ...job, model: SOL, allow_model_fallback: false },
+    ] });
+    assert.deepEqual(agents.map(a => a.model), [SOL, TERRA, SOL, SOL]);
+    assert.doesNotMatch(JSON.stringify(agents), /comparison/);
+    await call('agent_read', { jobs: [{ id: agents[0].id, task: 'code', effort: 'medium' }] });
+    const read = options => history(options, { home: dir, env: { USERPROFILE: dir } });
+    const { recentRuns, comparisons } = await read({ limit: 1 });
+    assert.equal(recentRuns.length, 1);
+    assert.deepEqual(comparisons, {
+      matched: 1, different: 1, abstained: 1, defaults: { matched: 0, different: 1, abstained: 0 },
+    });
+    const runs = (await read({})).recentRuns;
+    const result = i => runs.find(r => r.id === agents[i].id).comparison;
+    assert.deepEqual(result(0), { primary: SOL, model: TERRA, defaulted: true, outcome: 'different' });
+    assert.deepEqual(result(1), { primary: TERRA, model: TERRA, defaulted: false, outcome: 'match' });
+    assert.equal(result(2).model, null);
+    assert.equal(result(3), undefined);
+  });
+
+  it('keeps a successful Smart run when a malformed tag breaks classification', async t => {
+    const { scheme, call, dir } = await harness(t);
+    Object.assign(scheme.rules.selection, { mode: 'smart', fallback: SOL });
+    scheme.rules.selection.models[0].tags = [null];
+    const run = await call('agent_read', { task: 'Search', effort: 'low', wait_sec: 5 });
+    assert.equal(run.status, 'completed');
+    assert.equal(run.model, SOL);
+    const report = await history({}, { home: dir, env: { USERPROFILE: dir } });
+    assert.equal(report.recentRuns.length, 1);
+    assert.equal(report.comparisons, undefined);
+  });
+
   for (const mode of ['lead', 'smart']) it(`${mode} allows fallback unless explicitly disabled`, async t => {
-    const { scheme, turns, call } = await harness(t);
+    const { scheme, turns, call, dir } = await harness(t);
     scheme.rules.selection.mode = mode;
     scheme.subagents.levels[0].executors[1].off = true;
     const job = { effort: 'low', model: TERRA };
     const { agents } = await call('agent_read', { wait_sec: 10, jobs: [
       { ...job, task: 'default' },
       { ...job, task: 'pinned', allow_model_fallback: false },
-      { ...job, task: 'allowed', allow_model_fallback: true },
+      { ...job, task: 'code', allow_model_fallback: true },
     ] });
     assert.deepEqual(agents.map(a => a.status), ['completed', 'failed', 'completed']);
     assert.deepEqual([agents[0].model, agents[2].model], [SOL, SOL]);
     assert.ok(agents[1].error && !agents[1].id);
-    assert.deepEqual(turns.map(o => o.prompt).sort(), ['allowed', 'default']);
+    assert.deepEqual(turns.map(o => o.prompt).sort(), ['code', 'default']);
+    const report = await history({}, { home: dir, env: { USERPROFILE: dir } });
+    const run = report.recentRuns.find(r => r.id === agents[2].id);
+    assert.deepEqual(run.comparison, mode === 'smart'
+      ? { primary: TERRA, model: SOL, defaulted: false, outcome: 'different' } : undefined);
   });
 
   it('waits by default and keeps reports that fit the shared budget', async t => {

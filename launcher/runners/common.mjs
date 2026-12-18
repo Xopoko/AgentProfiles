@@ -605,6 +605,7 @@ export async function saveOrchestrationReport(ctx, rec) {
   if (rec.metrics?.length) lines.push(`- Metrics: ${JSON.stringify(rec.metrics)}`);
   if (rec.checks?.length) lines.push(`- Checks: ${JSON.stringify(rec.checks)}`);
   if (rec.finishedAt) lines.push(`- Finished: ${oneLine(rec.finishedAt)}`);
+  if (rec.comparison) lines.push(`- Comparison: ${JSON.stringify(rec.comparison)}`);
   if (rec.routing) {
     const events = rec.routing.events.slice(-8);
     let json = JSON.stringify({ selection: rec.routing.selection, events });

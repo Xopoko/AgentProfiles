@@ -337,8 +337,11 @@ function QueueRow({
 }
 
 // Why the model was chosen: smart mode rests on the reason, the tag mode on its tags.
-function choiceBasis({ selection }) {
+function choiceBasis({ selection, comparison }) {
   const tags = choiceTags(selection).join(' · ');
+  if (comparison && !tags && !selection.reason) {
+    return comparison.defaulted ? t('runs.compareDefaultNone') : t('runs.smartMode');
+  }
   return selection.mode === 'smart' ? selection.reason || tags : tags || selection.reason;
 }
 

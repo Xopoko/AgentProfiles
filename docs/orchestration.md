@@ -245,7 +245,7 @@ Fragment of `rules`, valid JSON.
 | Mode | Behaviour |
 | --- | --- |
 | `lead` | The primary agent matches the task to tags and notes. Claude Code passes the choice through `[route-model: …]`, `[route-tags: …]` and `[route-reason: …]`. Codex picks from profiles in the `agent_read` or `agent_start` description and passes `matched_tags`, `selection_reason` and `alternative_models` in the launch call. |
-| `smart` | Like `lead`, plus the primary agent keeps key decisions and integration and delegates bounded work. Tool descriptions carry per-model history and benchmarks, see the [Codex bridge guide](../launcher/README.md). |
+| `smart` | The primary agent owns key decisions and integration. Codex accepts the default or recommends a model from compact tag profiles. A local classifier records a separate prediction in History without changing the route. See the [Codex bridge guide](../launcher/README.md#smart-mode). |
 | `local` | The already loaded Strata model receives up to 6000 characters of the task and the candidate list. Only a local address is allowed. On error or timeout selection continues from the fallback model. |
 | `priority` | Profile order decides. |
 

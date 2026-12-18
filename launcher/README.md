@@ -161,9 +161,11 @@ If a list exceeds 1500 characters of JSON, the description asks the client to ca
 
 Select Smart under Subagents (`rules.selection.mode = "smart"`). The primary agent clarifies the goal from context, makes key decisions, writes unusual code and integrates changes. It delegates independent checks, reading and routine edits when they are easier to hand off and verify than to do directly. Use `wait_sec: 0` for parallel work. Nothing forces delegation of the next phase at the end of a run.
 
-Codex picks `model` and `effort` from the profiles in the tool descriptions. Permissions, limits, fallback order, `matched_tags` and `selection_reason` work as in tag mode. An explicit pick sets `allow_model_fallback: false`. When continuing, pass the ID, the change to the task and a freshly chosen effort. History shows both the requested and the applied level. A local model through Claude Code has a fixed effort.
+Codex chooses `effort` on every turn. Omit `model` to accept the configured default. To recommend a better fit, send `model` with `allow_model_fallback: true` (the default inside `jobs`). Pin a user request with `false`. A follow-up only needs the ID, the change to the task and a fresh effort. A local model through Claude Code has a fixed effort.
 
-- Reader and writer profiles are separate. The snapshot stays stable while the MCP server runs with the same scheme, which keeps the client cache valid. After a mode change a caching client may need to reconnect. For fresh detail call `agent_models({"read_only":true})` or `agent_models({})`. The primary agent compares profiles itself with no extra classification call.
+- The launch tools show model IDs and tags for their access level. Use `agent_models({"read_only":true})` or `agent_models({})` for notes, history, benchmarks and availability. Reconnect MCP after changes if your client caches tools. Older clients can still send tags, a reason and alternative models.
+- After dispatch, a [local classifier](core/classifier.mjs) independently scores distinct matching tags in the first 6,000 characters of the task. It recognizes whole phrases and common English and Russian expressions. It considers the profiles assigned for the requested access before live quota and availability checks. It abstains on ties or no matches. There are no network calls, extra model runs or changes to the route.
+- **History** compares the prediction to the original recommendation or configured default, before substitutions. Hover over the summary to see how often the default was used. Select a run for both choices. Agreement excludes abstentions and alone cannot establish which model would have done better. Pinned requests, follow-ups, choices without a named default or recommendation, and missing measurements do not add comparisons. Existing reports stay unchanged.
 - Open History and benchmarks under a model card's tags. It counts the last 200 Codex reports from 30 days for the same model, CLI, source and access. Gemini Neon groups effort variants of one model. `n`, `blocked` and `failed` count outcomes. `p50s` is the median duration of completed calls. `done` shows completions once a level has three or more observations. These numbers say nothing about code quality or subscription spend.
 - New calls count every turn. Older reports contribute only their last known outcome. Time waiting for a follow-up and time before a migration are excluded from the median. Task text, answers and file paths never enter profiles. Without data the tags, notes and card order still apply.
 - The [benchmark table](core/benchmarks.mjs) lists [Terminal-Bench 4.1](https://www.tbench.ai/?efforts=all), [SWE-sweep](https://deepmind.google/models/model-cards/gemini-4-neon/) and Frontier v4 for [Claude Code](https://vulcanbench.com/benchmarks/swe-v4-opus55-v315.html) and [Antigravity](https://vulcanbench.com/benchmarks/swe-v4-gemini4-neon-v332.html). Compare only similar tasks and run conditions. Versions and limits appear on the card. A local derived model does not inherit its base model's scores.
@@ -181,17 +183,12 @@ Pass 1 to 64 independent tasks in `jobs` in place of several launches plus a wai
       "task": "Run the existing Xcode tests without changing the project.",
       "effort": "low",
       "apple_build": true,
-      "model": "local",
-      "matched_tags": ["test runs"],
-      "selection_reason": "Only existing checks need to run."
+      "model": "local"
     },
     {
       "task": "Check the window position math on a secondary display.",
       "effort": "high",
-      "read_only": true,
-      "model": "claude-opus-5-5",
-      "matched_tags": ["debugging"],
-      "selection_reason": "Two coordinate systems must be reconciled."
+      "read_only": true
     }
   ],
   "wait_sec": 300
@@ -293,7 +290,7 @@ When a required step is blocked, the subagent starts its answer with `BLOCKED:` 
 
 ## Token economy
 
-`subagents.economy` is off by default. Turn it on in AgentProfiles settings and reconnect MCP if the client caches tools. Economy mode shortens tool descriptions and adds `parts` and `extended` to `agent_read` and `agent_start`, `wait_sec` to `agent_message` and `full` to `agent_wait` and `agent_list`. `wait_sec` on `agent_read` and `agent_start` is available in every mode. In **In order** and **Local model** modes the economy schemas drop `matched_tags`, `selection_reason` and `alternative_models`. To pick models by priority, skip `agent_models` and `model`.
+`subagents.economy` is off by default. Turn it on in AgentProfiles settings and reconnect MCP if the client caches tools. Economy mode shortens tool descriptions and adds `parts` and `extended` to `agent_read` and `agent_start`, `wait_sec` to `agent_message` and `full` to `agent_wait` and `agent_list`. `wait_sec` on `agent_read` and `agent_start` is available in every mode. In **Smart** mode both schemas omit the tag-mode fields. In **In order** and **Local model** modes the economy schemas drop `matched_tags`, `selection_reason` and `alternative_models`. To pick models by priority, skip `agent_models` and `model`.
 
 - Send a shared task once with `parts`. Each of 1 to 64 parts runs separately with the usual access and model limit checks, and answers and errors come back in part order. Set `cwd` when the client directory differs from the project.
 

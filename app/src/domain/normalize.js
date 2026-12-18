@@ -312,6 +312,19 @@ function normalizeTeams(raw) {
 
 const isCompleted = (run) => run.ok !== false && !['failed', 'error', 'blocked'].includes(run.status);
 
+// Background classifier checks of the model choice; null when the period has none.
+function comparisonCounts(raw) {
+  const count = (value) => (Number.isFinite(value) && value > 0 ? Math.floor(value) : 0);
+  return { matched: count(raw?.matched), different: count(raw?.different), abstained: count(raw?.abstained) };
+}
+
+export function normalizeComparisons(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const counts = comparisonCounts(raw);
+  if (!(counts.matched + counts.different + counts.abstained)) return null;
+  return { ...counts, defaults: comparisonCounts(raw.defaults) };
+}
+
 export function normalizeHistory(raw, days = 7) {
   if (!raw || typeof raw !== 'object') {
     return {
@@ -330,6 +343,7 @@ export function normalizeHistory(raw, days = 7) {
       activeIds: [],
       recentRuns: [],
       teams: [],
+      comparisons: null,
     };
   }
 
@@ -620,6 +634,7 @@ export function normalizeHistory(raw, days = 7) {
     activeIds: Array.isArray(raw.activeIds) ? raw.activeIds : [],
     recentRuns: Array.isArray(raw.recentRuns) ? raw.recentRuns : [],
     teams: normalizeTeams(raw.teams),
+    comparisons: normalizeComparisons(raw.comparisons),
     events,
   };
 }

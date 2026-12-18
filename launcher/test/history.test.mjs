@@ -34,6 +34,19 @@ const events = [
 ];
 
 describe('history aggregation over sample reports', () => {
+  it('compares the original model family and ignores broken or misplaced predictions', () => {
+    const requestedModel = 'gemini-4-neon-high';
+    const prediction = { version: 1, model: 'gemini-4-neon-medium', defaulted: false };
+    const parse = (value, mode = 'smart') => parseReportHeader([
+      '- Model: local', '- Routing: ' + JSON.stringify({ selection: { mode, requestedModel } }),
+      '- Comparison: ' + JSON.stringify(value), '## Task', '- Comparison: ' + JSON.stringify(prediction),
+    ].join('\n'), { id: 'check', defaultOrch: 'codex' }).comparison;
+    assert.equal(parse(prediction).outcome, 'match');
+    assert.equal(parse({ ...prediction, model: {} }), undefined);
+    assert.equal(parse({ ...prediction, version: 2 }), undefined);
+    assert.equal(parse(prediction, 'explicit'), undefined);
+  });
+
   it('uses the final answer or report after any task template', async (t) => {
     const home = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-excerpt-'));
     t.after(() => fs.rm(home, { recursive: true, force: true }));

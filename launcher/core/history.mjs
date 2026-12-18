@@ -5,6 +5,8 @@ import { createContext } from './paths.mjs';
 import { slugify } from './seed.mjs';
 import { enrichHistory, parseMetrics } from './team-metrics.mjs';
 import { PHASES } from './jobs.mjs';
+import { resolveModelAlias } from './route.mjs';
+import { parallelKey } from './parallel.mjs';
 
 const MAX_SANE_DURATION_MS = 24 * 60 * 60_000;
 const RECENT_RUN_LIMIT = 100;
@@ -62,6 +64,20 @@ export async function readReportHeader(fh, buf, limit = 4 * 1024 * 1024) {
     if (n < buf.length || buf.includes('## Task')) break;
   }
   return { headerText: Buffer.concat(chunks).toString('utf8'), bytesRead };
+}
+
+function parseComparison(raw, selection) {
+  if (!raw || selection?.mode !== 'smart' || !selection.requestedModel) return;
+  let value;
+  try { value = JSON.parse(raw); } catch { return; }
+  if (value?.version !== 1 || typeof value.defaulted !== 'boolean') return;
+  const model = reportText(value.model);
+  if (value.model !== null && (!model || model !== value.model)) return;
+  const primary = selection.requestedModel;
+  // Compare model families before the launcher's per-turn effort adjustment.
+  const key = id => parallelKey(id, resolveModelAlias);
+  const outcome = model === null ? 'abstain' : key(model) === key(primary) ? 'match' : 'different';
+  return { primary, model, defaulted: value.defaulted, outcome };
 }
 
 function parseRouting(raw) {
@@ -212,6 +228,7 @@ export function parseReportHeader(headerText, meta) {
   const model = modelRaw ? modelRaw.replace(/\s*\(default\)\s*$/i, '').trim() || 'unknown' : 'unknown';
 
   const routing = parseRouting(fields.get('Routing'));
+  const comparison = parseComparison(fields.get('Comparison'), routing.selection);
   const transition = routing.events.find((event) => event.kind === 'fallback');
   const fallback = fields.get('Fallback') || (transition ? transition.reason || 'fallback' : null);
   const usageResets = fields.get('Usage resets') || null;
@@ -254,6 +271,7 @@ export function parseReportHeader(headerText, meta) {
     reportedUpdatedMs: updatedParsed,
     durationMs,
     ...routing,
+    ...(comparison && { comparison }),
   };
 }
 
@@ -281,6 +299,7 @@ export function reportRun(rec) {
     readOnly: rec.readOnly,
     ...(rec.fullAccess && { fullAccess: true }),
     selection: rec.selection,
+    ...(rec.comparison && { comparison: rec.comparison }),
     events: rec.events,
     fallback: rec.fallback,
     ...(rec.threadId && rec.threadId !== 'not started yet' && { threadId: rec.threadId }),
@@ -485,6 +504,8 @@ export async function history(options = {}, envOpts) {
   const allDurations = [];
   const fallbackByReason = {};
   let fallbackTotal = 0;
+  const counts = () => ({ matched: 0, different: 0, abstained: 0 });
+  let comparisons;
   const resetsByAccount = {};
   const resetEvents = [];
 
@@ -496,6 +517,12 @@ export async function history(options = {}, envOpts) {
   const projectOf = await projectResolver(records);
 
   for (const rec of records) {
+    if (rec.comparison) {
+      comparisons ??= { ...counts(), defaults: counts() };
+      const key = { match: 'matched', different: 'different', abstain: 'abstained' }[rec.comparison.outcome];
+      comparisons[key]++;
+      if (rec.comparison.defaulted) comparisons.defaults[key]++;
+    }
     if (rec.status === 'running') activeIds.push(rec.id);
     if (rec.cwd) {
       const { project, path: projectPath } = projectOf(rec.cwd);
@@ -616,6 +643,7 @@ export async function history(options = {}, envOpts) {
     to: new Date(now).toISOString(),
     total: records.length,
     byStatus,
+    ...(comparisons && { comparisons }),
     duration: summarizeDurations(allDurations),
     fallbacks: {
       total: fallbackTotal,
