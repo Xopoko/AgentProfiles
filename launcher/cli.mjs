@@ -2,8 +2,8 @@
 import { catalog, history, loadScheme, status } from './core/index.mjs';
 import { AgentManager } from './runners/index.mjs';
 
-function usage() {
-  process.stderr.write(
+function usage(help = false) {
+  (help ? process.stdout : process.stderr).write(
     [
       'Usage:',
       '  node cli.mjs scheme',
@@ -14,7 +14,7 @@ function usage() {
       '',
     ].join('\n'),
   );
-  process.exitCode = 1;
+  process.exitCode = help ? 0 : 1;
 }
 
 function parseRunArgs(args) {
@@ -79,7 +79,7 @@ async function main() {
   const command = args[0];
 
   if (!command || command === '-h' || command === '--help') {
-    usage();
+    usage(Boolean(command));
     return;
   }
 

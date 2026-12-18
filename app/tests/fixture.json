@@ -7,7 +7,7 @@
         "kind": "subscription",
         "vendor": "openai",
         "name": "Second",
-        "home": "C:\\Users\\me\\AppData\\Local\\ProfileStore\\codex-homes\\second",
+        "home": "C:\\Users\\me\\Profiles\\codex-homes\\second",
         "resets": true
       },
       {
@@ -15,7 +15,7 @@
         "kind": "subscription",
         "vendor": "openai",
         "name": "Main",
-        "home": "C:\\Users\\me\\AppData\\Local\\ProfileStore\\codex-homes\\account-2"
+        "home": "C:\\Users\\me\\Profiles\\codex-homes\\account-2"
       },
       {
         "id": "openai-own",
@@ -250,7 +250,7 @@
       },
       "strata": {
         "ok": true,
-        "model": "local-model-35b",
+        "model": "custom-model-35b",
         "family": "qwen4"
       },
       "openrouter": {
@@ -260,7 +260,7 @@
     },
     "services": {
       "gateway": { "up": true, "requests": 148, "routed": 42, "fallbacks": 3 },
-      "strata": { "up": true, "model": "local-model-35b" },
+      "strata": { "up": true, "model": "custom-model-35b" },
       "ollama": { "up": false }
     },
     "running": [
@@ -312,7 +312,7 @@
     "byProject": [
       { "project": "AgentProfiles", "path": "D:\\Examples\\AgentProfiles", "total": 24, "completed": 23, "failed": 1 },
       { "project": "ExampleStore", "path": "D:\\Examples\\ExampleStore", "total": 14, "completed": 13, "failed": 1 },
-      { "project": "ProfileStore", "path": "D:\\Examples\\ProfileStore", "total": 8, "completed": 7, "failed": 1 }
+      { "project": "SampleProject", "path": "D:\\Examples\\SampleProject", "total": 8, "completed": 7, "failed": 1 }
     ],
     "events": [
       {

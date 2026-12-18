@@ -43,10 +43,6 @@ const LOCAL_MODEL_TAGS = new Set(['local', 'qwen4'])
 // What the limit gateway (orchestrators/claude/limit-gateway) serves locally.
 const GATEWAY_LOCAL_MODEL = 'local'
 const DEFAULT_CLAUDE_MODEL = 'claude-sonnet-5-5'
-// Claude models in the order a loop moves along when the subscription's usage for
-// one runs out; the claude-code orchestrator in scheme.json or
-// CODEX_SUBAGENTS_CLAUDE_CHAIN replaces it, `off` turns it off.
-const DEFAULT_CLAUDE_CHAIN = ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5']
 // A spent model is tried again after this long: the probe that finds it still
 // spent costs one refused request.
 const CLAUDE_LIMIT_RECHECK_MS = 30 * 60_000
@@ -82,6 +78,8 @@ type SchemeExecutor = {
   bypassPermissions?: boolean
   // Env-mode `local` fallback keeps Harness: local / Local labels.
   envLocal?: boolean
+  // A Codex card with model `config` runs the CLI's configured default: no `-m`.
+  cliDefault?: boolean
 }
 
 type SchemeRulesModel = {
@@ -208,7 +206,7 @@ type NativeRoute = {
 }
 // Agents the Claude Code loop runs, with the model each of their steps goes to.
 const native = new Map<string, NativeRoute>()
-let claudeChain: string[] = DEFAULT_CLAUDE_CHAIN
+let claudeChain: string[] = []
 // Shared orchestration directory (~/.orchestration or $ORCHESTRATION_HOME).
 let orchestrationHome = ''
 let usagePath: string | undefined
@@ -237,7 +235,7 @@ type SandboxMode = 'full-access' | 'workspace-write' | 'read-only'
 type RoutingSettings = {
   localLimit?: number
   modelLimits?: Map<string, number>
-  autoStartQwen4?: boolean
+  autoStartLocal?: boolean
   fromScheme: boolean
   sources: Map<string, SchemeSource>
   executors: SchemeExecutor[]
@@ -574,7 +572,7 @@ const matchExecutorModel = (
   if (exec.agent === 'codex') {
     if (exec.model && exec.model.toLowerCase() === reqLower) return req
     // A scheme card with a set model runs only that model; `models` allows more.
-    if (settings.fromScheme && exec.model) return undefined
+    if (settings.fromScheme && (exec.model || exec.cliDefault)) return undefined
     const levels = codexLevelsFor(settings, exec.source)
     if (levels.size > 0) return levels.has(reqLower) ? req : undefined
     if (allowEmptyCodexCache && MODEL_SLUG.test(req) && !CLAUDE_MODEL_TAG.test(req) && !LOCAL_MODEL_TAGS.has(reqLower) && copilotModels.get(reqLower) === undefined) {
@@ -1161,7 +1159,7 @@ const claudeName = (model: string) => {
 }
 
 const parseClaudeChain = (value: string | undefined) => {
-  if (value === undefined) return DEFAULT_CLAUDE_CHAIN
+  if (value === undefined) return []
   const entries = value.split(',').map(claudeBase).filter(Boolean)
   return entries.length === 1 && entries[0] === 'off' ? [] : [...new Set(entries)]
 }
@@ -1308,7 +1306,7 @@ async function takeSlot($: EngineInterface, file: string, prefix: string, limit:
     const active = Object.fromEntries(Object.entries(data).filter(([, until]) => typeof until === 'number' && until > now))
     const count = Object.keys(active).filter(id => id.startsWith(prefix)).length
     if (op === 'acquire' && count >= limit) {
-      throw new ModelLimitReached(`Достигнут лимит ${pool} в настройках AgentProfiles (${limit}). Сейчас занято ${count}. Дождитесь завершения одной задачи и повторите запрос.`)
+      throw new ModelLimitReached(`Reached the ${pool} limit set in AgentProfiles (${limit}). ${count} in use. Wait for a task to finish and try again.`)
     }
     if (op === 'release') delete active[token]
     else if (op === 'acquire' || active[token]) active[token] = now + 120_000
@@ -1338,7 +1336,7 @@ async function takeSlot($: EngineInterface, file: string, prefix: string, limit:
 function takeModelSlot($: EngineInterface, model: string) {
   const key = modelLimitKey(model)
   return takeSlot($, 'model-agents.json', encodeURIComponent(key) + ':',
-    routingSettings.modelLimits?.get(key) ?? DEFAULT_MODEL_LIMIT, `субагентов ${key}`)
+    routingSettings.modelLimits?.get(key) ?? DEFAULT_MODEL_LIMIT, `${key} subagent`)
 }
 
 // Holds a cloud model's slot for one CLI run. Without a scheme there is no cap.
@@ -1353,21 +1351,79 @@ async function* withModelSlot(
   }
 }
 
-async function takeLocalSlot($: EngineInterface, src?: SchemeSource): Promise<AgentSlot> {
-  const { localLimit = 2, autoStartQwen4 } = routingSettings
-  const slot = await takeSlot($, 'local-agents.json', '', localLimit, 'локальных субагентов')
+async function takeLocalSlot($: EngineInterface, src?: SchemeSource, start = true): Promise<AgentSlot> {
+  const { localLimit = 2 } = routingSettings
+  const slot = await takeSlot($, 'local-agents.json', '', localLimit, 'local subagent')
   try {
-    if (!isWindows && autoStartQwen4 && src?.vendor === 'strata' &&
-        serviceBase(src.url || STRATA_URL, true) === 'http://127.0.0.1:8081') {
-      const helper = '/Applications/AgentProfiles.app/Contents/Resources/launcher/core/start-qwen4.py'
-      const start = await $.process.run(['/usr/bin/python3', '-I', helper], { env: HIDDEN_ENV, timeoutMs: 540_000 })
-      if (start.exitCode !== 0) throw new Error('Не удалось запустить Qwen 4 на ПК. ' + start.stderr.trim().slice(-400))
-    }
+    if (start) await startLocalService($, routingSettings, src)
     return slot
   } catch (error) {
     await slot.release()
     throw error
   }
+}
+
+// The user's own start program: `$ORCHESTRATION_HOME/start-local` (`start-local.exe`
+// on Windows). It runs without arguments or a shell, only when the scheme turns
+// autostart on and the source is the standard loopback Strata. Without the file the
+// mod works with whatever service is already running.
+const startLocalPath = () => {
+  if (!orchestrationHome) return undefined
+  const dir = orchestrationHome.replace(/\\/g, '/').replace(/\/+$/, '')
+  const isAbsolute = isWindows ? /^[a-z]:\//i.test(dir) || /^\/\/[^/]+\/[^/]+/.test(dir) : dir.startsWith('/')
+  return isAbsolute ? { dir, file: `${dir}/${isWindows ? 'start-local.exe' : 'start-local'}` } : undefined
+}
+
+const isStandardStrata = (src?: SchemeSource) =>
+  !!src && src.vendor === 'strata' && serviceBase(src.url || STRATA_URL, true) === STRATA_URL
+
+// A start program is trusted when it is a regular file directly in the orchestration
+// home and, outside Windows, both belong to the current user or root and neither
+// is writable by group or others. Returns why it is not trusted.
+async function untrustedStartLocal($: EngineInterface, dir: string, file: string): Promise<string | undefined> {
+  const [dirStat, fileStat] = await Promise.all([$.fs.stat(dir).catch(() => undefined), $.fs.stat(file).catch(() => undefined)])
+  if (dirStat?.kind !== 'dir' || dirStat.isLink) return 'the orchestration home is not a plain directory'
+  if (fileStat?.kind !== 'file' || fileStat.isLink) return 'it is not a regular file'
+  if (isWindows) return undefined
+  const id = await $.process.run(['/usr/bin/id', '-u'], { env: HIDDEN_ENV, timeoutMs: 5000 }).catch(() => undefined)
+  const uid = id?.exitCode === 0 ? id.stdout.trim() : ''
+  if (!/^\d+$/.test(uid)) return 'the current user is unknown'
+  for (const [path, isFile] of [[dir, false], [file, true]] as const) {
+    const ls = await $.process.run(['/bin/ls', '-ldn', path], { env: HIDDEN_ENV, timeoutMs: 5000 }).catch(() => undefined)
+    const [mode = '', , owner = ''] = ls?.exitCode === 0 ? ls.stdout.trim().split(/\s+/) : []
+    if (!/^[-d][-r][-w][-xsS][-r][-w][-xsS][-r][-w][-xtT]/.test(mode)) return `the permissions of ${path} are unknown`
+    if (owner !== uid && owner !== '0') return `${path} belongs to another user`
+    if (mode[5] === 'w' || mode[8] === 'w') return `${path} is writable by other users`
+    if (isFile && !/[xs]/.test(mode[3]!)) return 'it is not executable'
+  }
+  return undefined
+}
+
+const warnedStartLocal = new Set<string>()
+
+async function startLocalService($: EngineInterface, settings: RoutingSettings, src?: SchemeSource) {
+  if (!settings.fromScheme || !settings.autoStartLocal || !isStandardStrata(src)) return
+  const target = startLocalPath()
+  if (!target || !await $.fs.exists(target.file)) return
+  if (await strataReady($)) return
+  const why = await untrustedStartLocal($, target.dir, target.file)
+  if (why) {
+    debug($, { ev: 'local.start.untrusted', file: target.file, reason: why })
+    if (!warnedStartLocal.has(target.file + why)) {
+      warnedStartLocal.add(target.file + why)
+      $.ui.toast(`Skipped ${target.file}: ${why}.`)
+    }
+    return
+  }
+  const deadline = await $.clock.now() + STRATA_START_TIMEOUT
+  debug($, { ev: 'local.start', file: target.file })
+  const start = await $.process.run([target.file], { env: HIDDEN_ENV, timeoutMs: STRATA_START_TIMEOUT })
+  if (start.exitCode !== 0) throw new Error('Could not start the local model service. ' + (start.stderr.trim() || start.stdout.trim()).slice(-400))
+  while (await $.clock.now() < deadline) {
+    if (await strataReady($)) return
+    await $.clock.sleep(Math.max(1, Math.min(2000, deadline - await $.clock.now())))
+  }
+  throw new Error('The local model service did not become ready within five minutes.')
 }
 
 async function freeNativeSlot(route?: NativeRoute) {
@@ -1785,8 +1841,9 @@ async function detectGateway($: EngineInterface) {
 }
 
 const configureEnvFallbacks = async ($: EngineInterface) => {
+  // Without a scheme no fallback is implied; CODEX_SUBAGENTS_FALLBACK names them.
   const order = await $.env.get('CODEX_SUBAGENTS_FALLBACK')
-  const choices: readonly string[] = order === undefined ? [...FALLBACK_HARNESSES, 'claude']
+  const choices: readonly string[] = order === undefined ? []
     : order.toLowerCase().split(',').map(name => name.trim()).filter(Boolean)
   const unknown = choices.filter(name => !isFallbackHarness(name) && name !== 'claude')
   if (unknown.length) $.ui.toast(`Unknown CODEX_SUBAGENTS_FALLBACK entries: ${unknown.join(', ')}.`)
@@ -1967,9 +2024,11 @@ const sourceEnv = (source: SchemeSource) => source.home
 
 const AGENTS_COPY_MARK = '<!-- Copied from the default Codex home by subagents-on-codex; changes here are replaced. -->'
 
-// Codex reads AGENTS.md from its own home, so an account home gets a copy of
-// the default one before each run. An AGENTS.md written there by hand stays.
+// Codex reads AGENTS.md from its own home. Only with CODEX_SUBAGENTS_SYNC_INSTRUCTIONS=1
+// does an account home get a copy of the default one before each run; by default
+// no home is touched. An AGENTS.md written there by hand always stays.
 async function syncAgentsFile($: EngineInterface, source: SchemeSource) {
+  if ((await $.env.get('CODEX_SUBAGENTS_SYNC_INSTRUCTIONS'))?.trim() !== '1') return
   const key = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
   if (!source.home || !inheritedCodexHome || key(source.home) === key(inheritedCodexHome)) return
   const target = `${source.home}/AGENTS.md`
@@ -2437,8 +2496,32 @@ const isMainNamed = (source: SchemeSource) =>
   source.id.trim().toLowerCase() === 'main' ||
   (!source.hasExplicitName && /(?:^|-)main$/i.test(source.id.trim()))
 
+const homeKey = (path: string) => path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+
+const isDefaultHome = (home?: string) => !!home && !!inheritedCodexHome && homeKey(home) === homeKey(inheritedCodexHome)
+
 const isMainSource = (source: SchemeSource, settings: RoutingSettings) =>
-  isMainNamed(source) || (!!source.accountId && settings.mainAccountIds.has(source.accountId))
+  isMainNamed(source) || isDefaultHome(source.home) || (!!source.accountId && settings.mainAccountIds.has(source.accountId))
+
+// Checked again right before a reset: the default home may have signed in to another account since.
+async function isProtectedAccountId($: EngineInterface, id: string, settings: RoutingSettings) {
+  if (settings.mainAccountIds.has(id) || routingSettings.mainAccountIds.has(id)) return true
+  const current = await defaultHomeAccount($)
+  return current.isUnknown || current.id === id
+}
+
+// The ChatGPT account of the default CODEX_HOME. A missing auth.json or an API-key
+// login has none; a login that cannot be read is unknown and blocks resets.
+async function defaultHomeAccount($: EngineInterface): Promise<{ id?: string; isUnknown: boolean }> {
+  if (!inheritedCodexHome || !await $.fs.exists(`${inheritedCodexHome}/auth.json`)) return { isUnknown: false }
+  const id = await readCodexAccountId($, inheritedCodexHome)
+  if (id) return { id, isUnknown: false }
+  try {
+    const raw = JSON.parse((await $.fs.read(`${inheritedCodexHome}/auth.json`)).replace(/^\uFEFF/, '')) as unknown
+    if (isSettingsObject(raw) && (raw.tokens === undefined || raw.tokens === null)) return { isUnknown: false }
+  } catch {}
+  return { isUnknown: true }
+}
 
 const canResetSource = (source: SchemeSource, settings: RoutingSettings) =>
   source.resets && !source.off && !!source.home && !!source.accountId && !isMainSource(source, settings)
@@ -2666,7 +2749,7 @@ async function redeemReset($: EngineInterface, r: Routed, codexSources: readonly
     const availableCount = limits?.rateLimitResetCredits?.availableCount ?? 0
     if (!Number.isInteger(availableCount) || availableCount <= 0 || signal.aborted) continue
     const verifiedAccountId = await readCodexAccountId($, source.home)
-    if (!verifiedAccountId || r.settings.mainAccountIds.has(verifiedAccountId) || routingSettings.mainAccountIds.has(verifiedAccountId)) continue
+    if (!verifiedAccountId || await isProtectedAccountId($, verifiedAccountId, r.settings)) continue
     const at = Date.now()
     const reserved = await updateUsage($, data => {
       const savedMap = new Map(Object.entries(data.sources).map(([id, entry]) => [id, entry]))
@@ -2679,7 +2762,7 @@ async function redeemReset($: EngineInterface, r: Routed, codexSources: readonly
       async () => {
         if (signal.aborted || !canResetSource(source, r.settings) || !codexSources.every(candidate => isAccountExhausted(candidate.id, r.settings))) return false
         const liveId = await readCodexAccountId($, source.home)
-        return !!liveId && !r.settings.mainAccountIds.has(liveId) && !routingSettings.mainAccountIds.has(liveId)
+        return !!liveId && !await isProtectedAccountId($, liveId, r.settings)
       })
     rateLimitProbes.delete(probeKey(source))
     const outcome = typeof response?.outcome === 'string' ? response.outcome : 'unknown'
@@ -3337,7 +3420,7 @@ async function* runCodex(
   if (isBypass) common.push('--dangerously-bypass-approvals-and-sandbox')
   else common.push('-c', `sandbox_mode="${sandbox}"`, '-c', 'approval_policy="never"')
   const model = r.model || exec.model
-  if (model) common.push('-m', model)
+  if (model && model.toLowerCase() !== 'config') common.push('-m', model)
   const effort = effortOf(r)
   if (effort) common.push('-c', `model_reasoning_effort="${effort}"`)
   // The profile flag is an exec option, including when exec runs resume.
@@ -3647,25 +3730,7 @@ async function* ensureStrata(
   if (!base) throw new Error('Invalid Strata URL.')
   const healthUrl = base + '/health'
   if (await strataReady($, healthUrl)) return
-  signal.throwIfAborted()
-  const script = localAppData && `${localAppData}/Programs/llama.cpp/qwen4-server.ps1`
-  if (!script || !await $.fs.exists(script)) throw new Error('Strata is down and the Windows start script was not found.')
-  const deadline = await $.clock.now() + STRATA_START_TIMEOUT
-  yield 'Local · starting Strata'
-  signal.throwIfAborted()
-  const start = await $.process.run(['pwsh', '-NoProfile', '-WindowStyle', 'Hidden', '-File', script, 'start', 'strata', 'original'], {
-    env: HIDDEN_ENV, timeoutMs: Math.max(1, deadline - await $.clock.now()),
-  })
-  if (start.exitCode !== 0) throw new Error('Strata failed to start. ' + (start.stderr.trim() || start.stdout.trim()))
-  while (!signal.aborted) {
-    const remaining = deadline - await $.clock.now()
-    if (remaining <= 0) break
-    if (await strataReady($, healthUrl, Math.min(3000, remaining))) return
-    const delay = Math.min(2000, deadline - await $.clock.now())
-    if (delay > 0) await $.clock.sleep(delay, { signal })
-  }
-  signal.throwIfAborted()
-  throw new Error('Strata did not become ready within five minutes.')
+  throw new Error(`Strata is not running at ${base}.`)
 }
 
 async function waitForLocal($: EngineInterface, slot: Promise<void>, signal: AbortSignal) {
@@ -3690,7 +3755,8 @@ async function* runCopilotTurn(
   if (!usesStrata) {
     return yield* withModelSlot($, r, () => runCopilot($, r, exec, src, task, signal, onThread))
   }
-  const localSlot = r.settings.fromScheme ? await takeLocalSlot($, src) : undefined
+  // Copilot starts the service below, where a failure makes Strata unavailable.
+  const localSlot = r.settings.fromScheme ? await takeLocalSlot($, src, false) : undefined
   const previous = localQueue
   let release!: () => void
   const slot = new Promise<void>(resolve => { release = resolve })
@@ -3715,6 +3781,7 @@ async function* runCopilotTurn(
       if (checkStrata) {
         await refreshUsage($)
         if (src && isAccountExhausted(src.id, r.settings)) throw new Error('Local is exhausted.')
+        if (r.settings.fromScheme) await startLocalService($, r.settings, src)
         yield* ensureStrata($, signal, src, model ?? LOCAL_MODEL)
       }
     } catch (error) {
@@ -4087,7 +4154,7 @@ let settingsQueue = Promise.resolve()
 type ParsedScheme = {
   localLimit?: number
   modelLimits?: Map<string, number>
-  autoStartQwen4?: boolean
+  autoStartLocal?: boolean
   sources: Map<string, SchemeSource>
   executors: SchemeExecutor[]
   enabled: boolean
@@ -4194,7 +4261,7 @@ function parseSchemeFile($: EngineInterface, path: string, text: string | undefi
 
   let localLimit = 2
   const modelLimits = new Map<string, number>()
-  let autoStartQwen4 = false
+  let autoStartLocal = false
   let enabled = true
   let writeMode: SandboxMode = 'workspace-write'
   const executors: SchemeExecutor[] = []
@@ -4208,7 +4275,7 @@ function parseSchemeFile($: EngineInterface, path: string, text: string | undefi
     for (const [key, limit] of isSettingsObject(sub.modelLimits) ? Object.entries(sub.modelLimits) : []) {
       if (typeof limit === 'number' && Number.isInteger(limit) && limit >= 1 && limit <= MAX_MODEL_LIMIT) modelLimits.set(key, limit)
     }
-    autoStartQwen4 = (sub.autoStartQwen4 ?? sub.autoStartCyberfrost) === true
+    autoStartLocal = (sub.autoStartLocal ?? sub.autoStartQwen4 ?? sub.autoStartCyberfrost) === true
     if (!isOptionalBoolean(sub.enabled)) return fail('Invalid subagents.enabled.')
     if (sub.enabled !== undefined) enabled = sub.enabled
     if (sub.sandbox !== undefined) {
@@ -4263,11 +4330,14 @@ function parseSchemeFile($: EngineInterface, path: string, text: string | undefi
             tasks = item.tasks
           }
           seenExecutors.add(execId)
+          const cardModel = item.model.trim()
+          const cliDefault = item.agent.trim() === 'codex' && cardModel.toLowerCase() === 'config'
           executors.push({
             id: execId,
             agent: item.agent.trim(),
             source: sourceId,
-            model: item.model.trim(),
+            model: cliDefault ? '' : cardModel,
+            ...(cliDefault ? { cliDefault } : {}),
             effort,
             models,
             tasks,
@@ -4325,7 +4395,7 @@ function parseSchemeFile($: EngineInterface, path: string, text: string | undefi
     rules = { guide: raw.rules.guide, models: ruleModels, selection }
   }
 
-  return { sources, executors, enabled, localLimit, modelLimits, autoStartQwen4, writeMode, claudeChain: schemeClaudeChain, claudeSource, claudeOff, rules }
+  return { sources, executors, enabled, localLimit, modelLimits, autoStartLocal, writeMode, claudeChain: schemeClaudeChain, claudeSource, claudeOff, rules }
 }
 
 async function synthesiseEnvScheme($: EngineInterface) {
@@ -4487,21 +4557,19 @@ async function applySettings($: EngineInterface, path: string, text: string | un
     const accountId = await readCodexAccountId($, inheritedCodexHome)
     for (const src of inheritedSources) src.accountId = accountId
   }
+  // The default CODEX_HOME login is protected like a legacy Main source, and so
+  // is every source signed in to the same account.
   const mainAccountIds = new Set<string>()
-  let hasMainNamed = false
+  const defaultHomeId = await readCodexAccountId($, inheritedCodexHome)
+  if (defaultHomeId) mainAccountIds.add(defaultHomeId)
   for (const src of sources.values()) {
     if (isMainNamed(src)) {
-      hasMainNamed = true
       if (src.accountId) mainAccountIds.add(src.accountId)
       else if (!src.home && inheritedCodexHome) {
         const inheritedMainId = await readCodexAccountId($, inheritedCodexHome)
         if (inheritedMainId) mainAccountIds.add(inheritedMainId)
       }
     }
-  }
-  if ((!hasMainNamed || !mainAccountIds.size) && localAppData) {
-    const profileStoreMainId = await readCodexAccountId($, `${localAppData}/ProfileStore/codex-homes/account-2`)
-    if (profileStoreMainId) mainAccountIds.add(profileStoreMainId)
   }
   for (const exec of executors) {
     if (exec.off) continue
@@ -4525,7 +4593,7 @@ async function applySettings($: EngineInterface, path: string, text: string | un
     writeMode,
     localLimit: parsed?.localLimit,
     modelLimits: parsed?.modelLimits,
-    autoStartQwen4: parsed?.autoStartQwen4,
+    autoStartLocal: parsed?.autoStartLocal,
     claudeSource: parsed?.claudeSource,
     accountConfigError,
     rules,

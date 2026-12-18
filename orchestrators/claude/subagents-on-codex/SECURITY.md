@@ -6,7 +6,7 @@ Only the latest release receives security fixes. Update before testing a suspect
 
 ## Reporting a vulnerability
 
-Report vulnerabilities privately through [Report a vulnerability](https://github.com/Xopoko/subagents-on-codex/security/advisories/new) under the repository's **Security** tab. Never report a vulnerability in a public issue.
+Report vulnerabilities privately through [Report a vulnerability](https://github.com/Xopoko/AgentProfiles/security/advisories/new) under the repository's **Security** tab. Never report a vulnerability in a public issue.
 
 Include the plugin, Claude Code and Codex CLI versions, the sandbox setting, reproduction steps and the observed access. Redact secrets and personal data from any logs or reports.
 

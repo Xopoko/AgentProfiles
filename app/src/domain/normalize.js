@@ -50,7 +50,8 @@ export function normalizeCatalog(raw) {
       vendors: a?.vendors || AGENT_META[id]?.vendors || null,
     }));
   }
-  if (!agents.length) {
+  const probed = agents.length > 0;
+  if (!probed) {
     agents = Object.values(AGENT_META).map((a) => ({
       id: a.id,
       name: a.label,
@@ -139,7 +140,7 @@ export function normalizeCatalog(raw) {
     sources = Object.entries(sourcesRaw).map(([id, s]) => ({ id, ...s }));
   }
 
-  return { agents, models, modelsByAgentSource, sources };
+  return { agents, probed, models, modelsByAgentSource, sources };
 }
 
 // Keep the inspector in sync with a freshly queried login, including models

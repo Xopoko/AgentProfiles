@@ -1,11 +1,26 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const root = path.resolve(import.meta.dirname, '..');
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const name = 'AgentProfiles';
-const identifier = 'com.xopoko.AgentProfiles';
+export const identifier = 'com.xopoko.AgentProfiles';
+
+// /Applications needs admin rights; a standard account installs into its own ~/Applications.
+export function installDirectory(env = process.env) {
+  if (env.AGENTPROFILES_INSTALL_DIR) return path.resolve(env.AGENTPROFILES_INSTALL_DIR);
+  try {
+    fs.accessSync('/Applications', fs.constants.W_OK);
+    const target = path.join('/Applications', name + '.app');
+    if (fs.existsSync(target)) fs.accessSync(target, fs.constants.W_OK);
+    return '/Applications';
+  } catch {
+    return path.join(os.homedir(), 'Applications');
+  }
+}
 const require = createRequire(import.meta.url);
 
 function makeIcon(stage, output) {
@@ -23,6 +38,9 @@ function makeIcon(stage, output) {
 }
 
 function assemble(stage, bundle) {
+  if (!fs.existsSync(path.join(root, 'dist', 'index.html'))) {
+    throw new Error('Нет собранного интерфейса dist/index.html. Сначала выполните npm run build:ui.');
+  }
   const electron = path.resolve(require('electron'), '../../..');
   execFileSync('/usr/bin/ditto', [electron, bundle]);
   const contents = path.join(bundle, 'Contents');
@@ -87,6 +105,7 @@ function quitIfRunning(target) {
 }
 
 export function installMacApp(directory) {
+  fs.mkdirSync(directory, { recursive: true });
   const target = path.join(directory, name + '.app');
   const stage = fs.mkdtempSync(path.join(directory, '.' + name + '-'));
   const bundle = path.join(stage, name + '.app');
@@ -115,4 +134,15 @@ export function installMacApp(directory) {
     if (!fs.existsSync(previous)) fs.rmSync(stage, { recursive: true, force: true });
   }
   return restart;
+}
+
+// npm run install:mac: build the interface, then install the bundle.
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  if (process.platform !== 'darwin') {
+    console.error('npm run install:mac работает только на macOS.');
+    process.exit(1);
+  }
+  const { buildUi } = await import('./build.mjs');
+  await buildUi();
+  installMacApp(installDirectory());
 }

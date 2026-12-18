@@ -248,6 +248,19 @@ async function signIn(codexHome, accountId) {
 }
 
 describe('resets follow the account, not the name', () => {
+  it('protects the current Codex account by identity even when it is absent from the source list', async t => {
+    const tmp = await makeTempHome();
+    t.after(tmp.cleanup);
+    tmp.env.CODEX_HOME = path.join(tmp.home, 'primary');
+    const scheme = validScheme(tmp.home);
+    scheme.sources.find(s => s.id === 'openai-main').name = 'Another account';
+    await signIn(tmp.env.CODEX_HOME, 'shared');
+    await signIn(path.join(tmp.home, 'second'), 'shared');
+    const result = await saveScheme(scheme, 'none', tmp);
+    assert.equal(result.status, 400);
+    assert.match(result.error, /основной аккаунт/);
+  });
+
   it('refuses resets on a source signed in to Main and on a source whose account is unknown', async () => {
     const tmp = await makeTempHome();
     try {
@@ -262,7 +275,7 @@ describe('resets follow the account, not the name', () => {
       Object.assign(byId('openai-own'), { name: 'Codex', home: own, resets: true });
       const sameAsMain = await saveScheme(scheme, 'none', tmp);
       assert.equal(sameAsMain.status, 400);
-      assert.match(sameAsMain.problems.join(' '), /тот же аккаунт, что Main/);
+      assert.match(sameAsMain.problems.join(' '), /основной аккаунт/);
 
       scheme.sources.find((s) => s.id === 'openai-own').resets = false;
       await fs.rm(path.join(tmp.home, 'second', 'auth.json'));

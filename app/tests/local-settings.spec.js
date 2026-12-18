@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { startsQwen4 } from '../src/domain/executorStatus.js';
+import { localStartEnabled } from '../../launcher/core/parallel.mjs';
 import { fixture, installFakeApi, open, openCard, lastSaved } from './support.js';
 
 async function openSettings(page) {
@@ -8,11 +8,11 @@ async function openSettings(page) {
 }
 
 test('defaults to 2 and off, explains the refusal and the start on a task, writes both keys', async ({ page }) => {
-  await installFakeApi(page);
+  await installFakeApi(page, { ...fixture, status: { ...fixture.status, services: { ...fixture.status.services, localStart: true } } });
   await open(page);
   const block = await openSettings(page);
   const limit = block.getByRole('combobox', { name: 'Субагентов одновременно' });
-  const autoStart = block.getByRole('switch', { name: 'Автозапуск Qwen 4' });
+  const autoStart = block.getByTestId('local-autostart');
 
   await expect(block.getByRole('heading', { name: 'Локальная модель' })).toBeVisible();
   await expect(limit).toHaveValue('2');
@@ -25,9 +25,9 @@ test('defaults to 2 and off, explains the refusal and the start on a task, write
 
   await autoStart.click();
   await expect(autoStart).toHaveAttribute('aria-checked', 'true');
-  await expect(block).toContainText('оригинальную Qwen 4 на ПК и подключать туннель через LocalTunnel');
+  await expect(block).toContainText('start-local');
   await expect(block).not.toContainText(/cyber-?frost/i);
-  await expect.poll(async () => (await lastSaved(page))?.subagents.autoStartQwen4).toBe(true);
+  await expect.poll(async () => (await lastSaved(page))?.subagents.autoStartLocal).toBe(true);
   expect((await lastSaved(page)).subagents.localLimit).toBe(5);
 });
 
@@ -39,13 +39,17 @@ test('shows stored values and only on the main settings', async ({ page }) => {
   await expect(block.getByTestId('local-limit')).toHaveValue('7');
   await expect(block.getByTestId('local-autostart')).toHaveAttribute('aria-checked', 'true');
 
+  await block.getByTestId('local-autostart').click();
+  await expect(block.getByTestId('local-autostart')).toHaveCount(0);
+  await expect.poll(async () => (await lastSaved(page))?.subagents.autoStartLocal).toBe(false);
+  expect((await lastSaved(page)).subagents).not.toHaveProperty('autoStartQwen4');
   await page.getByTestId('rules-card').click();
   await expect(page.getByTestId('local-settings')).toHaveCount(0);
 });
 
 test('the old autostart key is read until the switch replaces it, and the new key wins', async ({ page }) => {
-  expect(startsQwen4({ subagents: { autoStartQwen4: false, autoStartCyberfrost: true } })).toBe(false);
-  expect(startsQwen4({ subagents: {} })).toBe(false);
+  expect(localStartEnabled({ subagents: { autoStartQwen4: false, autoStartCyberfrost: true } })).toBe(false);
+  expect(localStartEnabled({ subagents: {} })).toBe(false);
 
   const subagents = { ...fixture.scheme.subagents, autoStartCyberfrost: true };
   await installFakeApi(page, { ...fixture, scheme: { ...fixture.scheme, subagents } });
@@ -53,8 +57,8 @@ test('the old autostart key is read until the switch replaces it, and the new ke
   const autoStart = (await openSettings(page)).getByTestId('local-autostart');
   await expect(autoStart).toHaveAttribute('aria-checked', 'true');
   await autoStart.click();
-  await expect(autoStart).toHaveAttribute('aria-checked', 'false');
-  await expect.poll(async () => (await lastSaved(page))?.subagents.autoStartQwen4).toBe(false);
+  await expect(autoStart).toHaveCount(0);
+  await expect.poll(async () => (await lastSaved(page))?.subagents.autoStartLocal).toBe(false);
   expect((await lastSaved(page)).subagents).not.toHaveProperty('autoStartCyberfrost');
 });
 

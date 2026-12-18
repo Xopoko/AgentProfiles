@@ -5,7 +5,7 @@ import { CLAUDE_MODELS, DEFAULT_STRATA_URL } from './seed.mjs';
 import {
   antigravityQuotaGroup, assembleReserveSnapshot, readReserveSnapshot, resolveReserveAccounts, sourceReserve,
 } from './reserve.mjs';
-import { loopbackStrata, startsQwen4 } from './local-agents.mjs';
+import { loopbackStrata, localStartCommand, startsLocal } from './local-agents.mjs';
 import { DEFAULT_PARALLEL, isLocalSource, parallelKey, parallelLimit } from './parallel.mjs';
 import { selectLocally } from './local-selector.mjs';
 
@@ -1395,7 +1395,7 @@ async function findUnavailableLocalSources(scheme, ctx, opts, localStatus) {
     }
     const reading = await checks.get(endpoint);
     if (reading) localStatus[source.id] = reading;
-    else if (!startsQwen4(scheme, source)) unavailable.add(source.id);
+    else if (!startsLocal(scheme, source) || !await localStartCommand(ctx)) unavailable.add(source.id);
   }));
   return unavailable;
 }

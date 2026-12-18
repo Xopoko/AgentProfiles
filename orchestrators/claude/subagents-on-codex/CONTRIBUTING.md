@@ -1,6 +1,6 @@
 # Contributing
 
-Run commands from the repository root with Claude Code installed:
+Run commands from `orchestrators/claude/subagents-on-codex` in AgentProfiles with Claude Code installed:
 
 ```sh
 claude plugin test plugins/subagents-on-codex
@@ -14,7 +14,7 @@ The tests use the engine's test kit with a fake Codex process. They need no Clau
 Disable the installed copy for this session while loading the local folder:
 
 ```sh
-claude --plugin-dir plugins/subagents-on-codex --settings '{"enabledPlugins":{"subagents-on-codex@subagents-on-codex":false}}'
+claude --plugin-dir plugins/subagents-on-codex --settings '{"enabledPlugins":{"subagents-on-codex@agentprofiles":false}}'
 ```
 
 The engine writes its API declarations to `plugins/subagents-on-codex/.claude-plugin/types/` when it loads or reloads the mod from this development folder. These declarations belong to the running Claude Code build. Regenerate them by loading the mod after an update; keep them out of Git.

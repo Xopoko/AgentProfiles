@@ -1,18 +1,34 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { writeFileAtomic } from './paths.mjs';
 import { withLock } from './scheme.mjs';
-import { parallelLimit } from './parallel.mjs';
+import { localStartEnabled, parallelLimit } from './parallel.mjs';
 
 export function loopbackStrata(source) {
   return source?.vendor === 'strata' &&
     (!source.url || /^http:\/\/(127\.0\.0\.1|localhost):8081(\/v1)?\/?$/i.test(source.url.trim()));
 }
 
-export function startsQwen4(scheme, source) {
-  return (scheme.subagents?.autoStartQwen4 ?? scheme.subagents?.autoStartCyberfrost) === true && loopbackStrata(source);
+export function startsLocal(scheme, source) {
+  return localStartEnabled(scheme) && source?.kind === 'local' && loopbackStrata(source);
+}
+
+export async function localStartCommand(ctx) {
+  const dir = ctx.orchestrationHome;
+  if (!dir || !path.isAbsolute(dir)) return null;
+  const windows = ctx.platform === 'win32';
+  const file = path.join(dir, windows ? 'start-local.exe' : 'start-local');
+  try {
+    const [parent, program] = await Promise.all([fs.lstat(dir), fs.lstat(file)]);
+    if (!parent.isDirectory() || !program.isFile()) return null;
+    if (!windows && [parent, program].some(stat =>
+      (stat.uid !== 0 && stat.uid !== process.getuid()) || (stat.mode & 0o022))) return null;
+    await fs.access(file, fs.constants.X_OK);
+    return file;
+  } catch {
+    return null;
+  }
 }
 
 // Serialize a batch in-process before taking the cross-process lock. Otherwise
@@ -62,15 +78,27 @@ export async function reserveAgent(ctx, key, readSettings) {
   };
 }
 
-// The same helper serves the launcher and the Claude plugin. It locks across processes.
-export async function ensureQwen4(ctx, signal) {
-  const client = fileURLToPath(new URL('./start-qwen4.py', import.meta.url));
-  const result = await ctx.runCommand('/usr/bin/python3', ['-I', client], {
-    env: { HOME: ctx.home, PATH: '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin',
-      ...(ctx.env.SSH_AUTH_SOCK && { SSH_AUTH_SOCK: ctx.env.SSH_AUTH_SOCK }) },
-    timeoutMs: 540_000, signal,
+// Hooks must tolerate concurrent callers and return once the service is ready.
+export async function ensureLocal(ctx, signal) {
+  const command = await localStartCommand(ctx);
+  if (!command) return;
+  try {
+    const response = await ctx.fetch('http://127.0.0.1:8081/health', {
+      signal: AbortSignal.any([signal, AbortSignal.timeout(1600)]), redirect: 'error',
+    });
+    const health = response.ok && await response.json();
+    if (health && typeof health === 'object' && health.loaded !== false && health.status !== 'error') return;
+  } catch {
+    signal.throwIfAborted();
+  }
+  const env = { HOME: ctx.home, ORCHESTRATION_HOME: ctx.orchestrationHome };
+  for (const key of ['PATH', 'SSH_AUTH_SOCK', 'USERPROFILE', 'SystemRoot', 'LOCALAPPDATA', 'TMPDIR', 'TEMP']) {
+    if (ctx.env[key]) env[key] = ctx.env[key];
+  }
+  const result = await ctx.runCommand(command, [], {
+    cwd: ctx.orchestrationHome, env, timeoutMs: 540_000, signal,
   });
   if (result.exitCode !== 0) {
-    throw new Error(`Не удалось запустить Qwen 4 на ПК. ${result.stderr.trim().slice(-400) || 'Проверьте подключение к ПК.'}`);
+    throw new Error('Could not start the local model service. ' + (result.stderr || '').trim().slice(-400));
   }
 }

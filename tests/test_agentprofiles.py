@@ -1,10 +1,13 @@
 import json
 from pathlib import Path
+import sys
 import tomllib
 
 import pytest
 
-from render import agentprofiles as ap
+# Work with both `pytest` and `python -m pytest` from any directory.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from render import agentprofiles as ap  # noqa: E402
 
 
 PACK_ID = "game-creating@agentprofiles-packs"
@@ -90,8 +93,41 @@ def test_roles_and_cached_plugins(tmp_path):
     assert all(not skill["enabled"] for skill in subagent["skills"]["config"])
     assert {Path(skill["path"]) for skill in subagent["skills"]["config"]} == {local, shared}
 
-    personal = tomllib.loads(ap.codex_layer(names, "personal", home, config, user, packs))
-    assert personal == {"plugins": {PACK_ID: {"enabled": True}}}
+    personal_text = ap.codex_layer(names, "personal", home, config, user, packs)
+    assert personal_text.startswith(ap.LAYER_MARKER)
+    assert tomllib.loads(personal_text) == {"plugins": {PACK_ID: {"enabled": True}}}
+
+
+def test_install_refuses_foreign_files_before_touching_anything(tmp_path, monkeypatch):
+    build = tmp_path / "build"
+    monkeypatch.setattr(ap, "BUILD", build)
+    monkeypatch.setattr(ap, "codex_command", lambda: pytest.fail("codex must not run"))
+    packs, profiles = ap.load_catalog()
+    home = tmp_path / "codex"
+    home.mkdir()
+    layer = home / "game-creating.config.toml"
+    layer.write_text('model = "mine"\n')
+    config = home / "config.toml"
+    config.write_text("# user config\n")
+    with pytest.raises(ValueError, match="not written by AgentProfiles"):
+        ap.install_codex(packs, profiles, home, "subagent", dry_run=False)
+    with pytest.raises(ValueError, match="not written by AgentProfiles"):
+        ap.install_codex(packs, profiles, home, "subagent", dry_run=True)
+
+    layer.unlink()
+    config.write_text(f'[marketplaces.{ap.MARKETPLACE}]\nsource_type = "local"\nsource = {ap.toml_string(str(tmp_path / "other"))}\n')
+    with pytest.raises(ValueError, match="already points to"):
+        ap.install_codex(packs, profiles, home, "subagent", dry_run=False)
+    assert sorted(path.name for path in home.iterdir()) == ["config.toml"]
+    assert not build.exists()
+
+
+def test_generated_layers_are_recognized():
+    assert ap.is_generated_layer(ap.LAYER_MARKER)
+    legacy = f'[plugins."{PACK_ID}"]\nenabled = true\n\n[[skills.config]]\npath = "/x/SKILL.md"\nenabled = false\n'
+    assert ap.is_generated_layer(legacy)
+    assert not ap.is_generated_layer('model = "o3"\n')
+    assert not ap.is_generated_layer(f'[plugins."{PACK_ID}"]\nenabled = true\nextra = 1\n')
 
 
 def test_claude_settings_and_dry_run(tmp_path, monkeypatch, capsys):

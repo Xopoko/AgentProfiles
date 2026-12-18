@@ -34,7 +34,7 @@ export function ModelStats({ data }) {
       <p>{read.n + write.n ? t('history.statsScope') : t('history.statsNoRuns')}</p>
       {calibration && (
         <div className="ms-group">
-          <strong>ExampleApp · {calibration.effort}</strong>
+          <strong>{t('history.calibrationTitle')} · {calibration.effort}</strong>
           <small>{t('history.calibrationTests', { seconds: calibration.testSeconds })}</small>
           <small>{t('history.calibrationEdit', { seconds: calibration.editSeconds })}</small>
         </div>

@@ -1,3 +1,4 @@
+import { localStartEnabled } from '../../../launcher/core/parallel.mjs';
 import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle, ArrowRightLeft, Check, ChevronDown, ChevronRight, Cpu, GripVertical, ListOrdered,
@@ -5,7 +6,7 @@ import {
 } from 'lucide-react';
 import { cardAccess } from '../domain/access.js';
 import { TASK_SCOPES, agentLabel, effortName, liveModelLabel, modelLabel, sameModel } from '../domain/catalog.js';
-import { executorStatus, startsQwen4 } from '../domain/executorStatus.js';
+import { executorStatus } from '../domain/executorStatus.js';
 import { formatElapsed, formatShortDateTime, formatTimeHM } from '../domain/format.js';
 import { checkText, quotaView, resetText } from '../domain/limits.js';
 import {
@@ -468,7 +469,7 @@ export function SubagentsView({
     const source = sources.get(executor.source) || null;
     const state = executorStatus(executor, source, status.sources?.[executor.source], nowMs, {
       subagentsEnabled: enabled,
-      autoStartQwen4: startsQwen4(scheme),
+      autoStartLocal: status.services?.localStart && localStartEnabled(scheme),
       appOff,
       gateway: status.services?.gateway,
       statuses: status.sources,

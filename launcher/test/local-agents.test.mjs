@@ -59,19 +59,28 @@ it('enforces one user limit across managers, aliases and read/write tasks; frees
   }
 });
 
-it('only wakes the PC on demand and releases capacity on startup failure', async t => {
+it('only runs a trusted local start hook on demand and releases capacity on startup failure', async t => {
   const opts = await fixture(t);
   opts.fetch = async () => { throw new Error('offline'); };
   opts.missingAgents = [];
   assert.equal((await routeTask({}, opts)).ok, false);
   Object.assign(opts.scheme.subagents, { localLimit: 1, autoStartQwen4: true });
+  assert.equal((await routeTask({}, opts)).ok, false);
+  const command = path.join(opts.home, '.orchestration', process.platform === 'win32' ? 'start-local.exe' : 'start-local');
+  await fs.writeFile(command, '', { mode: 0o700 });
+  if (process.platform !== 'win32') {
+    await fs.chmod(command, 0o777);
+    assert.equal((await routeTask({}, opts)).ok, false);
+    await fs.chmod(command, 0o700);
+  }
+  opts.env.OPENAI_API_KEY = 'test';
   assert.equal((await routeTask({}, opts)).executor, 'qwen');
   const events = [];
   const manager = new AgentManager({ ...opts,
-    runCommand: async (cmd, args) => {
-      assert.equal(cmd, '/usr/bin/python3');
-      assert.equal(args[0], '-I');
-      assert.equal(path.basename(args[1]), 'start-qwen4.py');
+    runCommand: async (cmd, args, { env }) => {
+      assert.equal(cmd, command);
+      assert.deepEqual(args, []);
+      assert.equal(env.OPENAI_API_KEY, undefined);
       events.push('start');
       return { exitCode: events.length === 1 ? 1 : 0, stderr: 'PC offline' };
     },

@@ -1,5 +1,15 @@
 // Pure pieces of the main process, kept apart from Electron so tests can load them.
 
+const fs = require('node:fs');
+const path = require('node:path');
+
+// Preserve language, zoom and sessions for installations under the old name.
+function profileDirectory(appData) {
+  const current = path.join(appData, 'AgentProfiles');
+  const legacy = path.join(appData, 'Оркестрация');
+  return !fs.existsSync(current) && fs.existsSync(legacy) ? legacy : current;
+}
+
 const ZOOM_STEPS = [0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 
 function clampInt(value, min, max, fallback) {
@@ -32,4 +42,4 @@ function savedZoom(value) {
   return ZOOM_STEPS.includes(factor) ? factor : 1;
 }
 
-module.exports = { historyQuery, zoomStep, savedZoom, ZOOM_STEPS };
+module.exports = { profileDirectory, historyQuery, zoomStep, savedZoom, ZOOM_STEPS };

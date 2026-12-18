@@ -247,7 +247,7 @@ describe('status probes, mapping, and running agents', () => {
 
       const fakeFetch = async (url) => {
         if (url === 'http://127.0.0.1:8081/local/health') {
-          return { ok: true, json: async () => ({ status: 'ok', model: 'local-model-35b', family: 'qwen4', loaded: true }) };
+          return { ok: true, json: async () => ({ status: 'ok', model: 'custom-model-35b', family: 'qwen4', loaded: true }) };
         }
         if (url === 'http://127.0.0.1:8796/gateway/health') {
           return {
@@ -306,7 +306,7 @@ describe('status probes, mapping, and running agents', () => {
       assert.ok(st.sources.anthropic.models['claude-opus-5-5']);
 
       assert.equal(st.sources.strata.ok, true);
-      assert.equal(st.sources.strata.model, 'local-model-35b');
+      assert.equal(st.sources.strata.model, 'custom-model-35b');
 
       assert.equal(st.services.gateway.up, true);
       assert.equal(st.services.gateway.requests.anthropic, 10);

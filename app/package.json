@@ -9,6 +9,7 @@
     "dev": "node scripts/dev.mjs",
     "build": "node scripts/build.mjs",
     "build:ui": "vite build",
+    "install:mac": "node scripts/install-macos.mjs",
     "start": "electron .",
     "test:ui": "playwright test"
   },

@@ -633,7 +633,14 @@ const isMain = import.meta.main ??
 if (isMain) {
   // Node mode is only for this process. Do not change how workers launch Electron apps.
   delete process.env.ELECTRON_RUN_AS_NODE;
-  const server = createMcpServer({ workspaceWriters: process.argv.includes('--workspace-writers') });
+  const args = process.argv.slice(2);
+  const homeIndex = args.indexOf('--orchestration-home');
+  if (homeIndex >= 0) {
+    const home = args[homeIndex + 1];
+    if (!home || !path.isAbsolute(home)) throw new Error('--orchestration-home requires an absolute path');
+    process.env.ORCHESTRATION_HOME = home;
+  }
+  const server = createMcpServer({ workspaceWriters: args.includes('--workspace-writers') });
   server.start();
 
   const handleSignal = () => {

@@ -387,7 +387,7 @@ export async function runCodex(ctx, opts) {
   } else {
     common.push('-c', `sandbox_mode="${sandboxMode}"`, '-c', 'approval_policy="never"');
   }
-  if (opts.model) {
+  if (opts.model && opts.model !== 'config') {
     common.push('-m', opts.model);
   }
   if (opts.effort) {
@@ -404,7 +404,7 @@ export async function runCodex(ctx, opts) {
       ? opts.prompt
       : wrapPrompt({ economy: opts.economy, role: opts.role, readOnly: isReadOnly, task: opts.prompt });
 
-  await syncAgentsFile(ctx, opts.source);
+  if (ctx.env.CODEX_SUBAGENTS_SYNC_INSTRUCTIONS === '1') await syncAgentsFile(ctx, opts.source);
 
   // Watch usage periodically on real runs so a full window triggers migration instead of paid credits.
   const watchController = new AbortController();

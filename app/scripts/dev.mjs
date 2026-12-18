@@ -12,12 +12,17 @@ function waitForServer(target, timeoutMs = 20000) {
   const deadline = Date.now() + timeoutMs;
   return new Promise((resolve, reject) => {
     const probe = () => {
+      if (viteExited) {
+        reject(new Error('Vite dev server exited. Is port 5173 already in use?'));
+        return;
+      }
       const req = http.get(target, (res) => {
         res.resume();
         resolve();
       });
       req.on('error', () => {
-        if (Date.now() > deadline) reject(new Error('Vite dev server did not start in time.'));
+        if (viteExited) reject(new Error('Vite dev server exited. Is port 5173 already in use?'));
+        else if (Date.now() > deadline) reject(new Error('Vite dev server did not start in time.'));
         else setTimeout(probe, 200);
       });
     };
@@ -32,6 +37,10 @@ const vite = spawn(bin('vite'), ['--host', '127.0.0.1', '--port', '5173', '--str
 });
 
 let electronProc = null;
+let viteExited = false;
+vite.on('exit', () => {
+  viteExited = true;
+});
 const cleanup = () => {
   if (electronProc && !electronProc.killed) electronProc.kill();
   if (!vite.killed) vite.kill();

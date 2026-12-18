@@ -22,3 +22,9 @@ export function parallelLimit(subagents, key) {
   const value = subagents?.modelLimits?.[key];
   return validLimit(value) ? value : DEFAULT_PARALLEL;
 }
+
+// Existing installations may still use one of the model-specific keys.
+export function localStartEnabled(scheme) {
+  const sub = scheme?.subagents;
+  return (sub?.autoStartLocal ?? sub?.autoStartQwen4 ?? sub?.autoStartCyberfrost) === true;
+}

@@ -28,17 +28,11 @@ function timestamp(value) {
   return value == null ? NaN : new Date(value).getTime();
 }
 
-// Before the catalog answers every agent reads as not installed; only a catalog that found
-// at least one agent can say that this one is missing.
+// A completed catalog can legitimately contain no installed programs.
 export function agentMissing(agentId, catalog) {
   const agents = Array.isArray(catalog?.agents) ? catalog.agents : [];
   const agent = agents.find((item) => item?.id === agentId);
-  return Boolean(agent && agent.installed === false && agents.some((item) => item?.installed));
-}
-
-// A file written before the rename keeps the switch under autoStartCyberfrost.
-export function startsQwen4(scheme) {
-  return (scheme?.subagents?.autoStartQwen4 ?? scheme?.subagents?.autoStartCyberfrost) === true;
+  return Boolean(agent && agent.installed === false && (catalog.probed || agents.some((item) => item?.installed)));
 }
 
 export function executorStatus(
@@ -46,7 +40,7 @@ export function executorStatus(
   source,
   sourceStatus,
   nowMs = Date.now(),
-  { subagentsEnabled = true, appOff = false, autoStartQwen4 = false, gateway, statuses, catalog } = {},
+  { subagentsEnabled = true, appOff = false, autoStartLocal = false, gateway, statuses, catalog } = {},
 ) {
   if (!executor || typeof executor !== 'object') return state('unavailable', t('queue.invalidEntry'));
   if (executor.off) return state('disabled', t('queue.executorOff'));
@@ -94,7 +88,7 @@ export function executorStatus(
   if (problem?.blocking) return state('blocked', error || problem.label, { problem: code, label: problem.label });
 
   if (source.kind === 'local') {
-    if (autoStartQwen4 && isOwnStrata(source) &&
+    if (autoStartLocal && isOwnStrata(source) &&
         (sourceStatus?.ok === false || sourceStatus?.loaded === false)) {
       return state('ready', t('queue.qwenStarts'));
     }

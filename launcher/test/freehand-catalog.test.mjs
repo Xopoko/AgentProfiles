@@ -47,8 +47,8 @@ describe('freehand catalog', () => {
       const { models } = await freehandCatalog(t, { ...LOCAL, api_base });
       assert.deepEqual(models.freehand, { strata: [{ id: 'qwen4-35b-a3b', name: 'Qwen 4 35B A3B' }] });
     }
-    const other = await freehandCatalog(t, { ...LOCAL, model: 'local-model-35b' });
-    assert.equal(other.models.freehand.strata[0].id, 'local-model-35b');
+    const other = await freehandCatalog(t, { ...LOCAL, model: 'custom-model-35b' });
+    assert.equal(other.models.freehand.strata[0].id, 'custom-model-35b');
     assert.ok(!JSON.stringify(other).includes('secret-key'));
     assert.ok(!JSON.stringify(other).includes('.freehand'));
   });

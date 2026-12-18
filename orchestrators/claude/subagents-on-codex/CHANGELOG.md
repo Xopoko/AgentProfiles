@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- **Breaking for local autostart:** the mod no longer runs the bundled app helper or `%LOCALAPPDATA%\Programs\llama.cpp\qwen4-server.ps1`. With `subagents.autoStartLocal` (or the legacy `autoStartQwen4`/`autoStartCyberfrost`) set to `true` and Strata on `127.0.0.1:8081`, it runs the user's own `$ORCHESTRATION_HOME/start-local` (`start-local.exe` on Windows) without arguments or a shell, after an ownership and permission check outside Windows. Without the file, an already running service is used.
+- Protect the default `CODEX_HOME` and every source on its ChatGPT account from automatic resets, like `Main`, and re-read the default login just before a reset. Remove the hard-coded `account-2` home fallback.
+- A Codex card with `model: "config"` runs the CLI default without `-m`.
+- **Breaking:** copy the default `AGENTS.md` into account homes only with `CODEX_SUBAGENTS_SYNC_INSTRUCTIONS=1`. By default no home is changed and existing copies stay as they are.
+- **Breaking:** the plugin no longer assumes a fallback harness or a Claude model chain. Configure them in `scheme.json` or through the environment. Set `CODEX_SUBAGENTS_FALLBACK=antigravity,copilot,local,claude` and `CODEX_SUBAGENTS_CLAUDE_CHAIN=claude-fable-5-2,claude-opus-5-5,claude-sonnet-5-5` for the previous behaviour. Explicit `[model: …]` tags still route directly.
+- Slot-limit and local start errors are now in English.
+- Point install, issue and security links at `Xopoko/AgentProfiles` and document the move from the standalone `subagents-on-codex` marketplace.
+
 - Share per-model concurrency limits with AgentProfiles across Codex and Claude Code. Show the authorized limits in the main agent’s instructions and return the configured limit when all slots are busy.
 
 - Allow full access for writers on individual CLI cards. Check the card’s permission again on resume and fallback.
@@ -60,7 +68,7 @@
 ## 0.19.0 — 2026-12-11
 
 - Route subagents by orchestration scheme v2 (`$ORCHESTRATION_HOME/scheme.json`, default `~/.orchestration/scheme.json`), replacing the 0.18.0 v1 settings file. Any supported agent (`codex`, `antigravity`, `copilot`, `claude-code`) can stand on any level; unsupported agents such as `opencode` are skipped with a single debug event and no toast. Missing or invalid scheme files fall back to the existing environment behaviour (synthesised into the same internal scheme), with one toast per distinct invalid content, while `CODEX_SUBAGENTS=off` remains a kill switch.
-- Follow the v2 routing contract: filter executors by `off`, source `off`, `tasks` (`all` | `writers` | `read-only`) and gateway availability for `local`; route named models (`[model: …]` and aliases) to the first non-exhausted offering executor and substitute the next eligible executor after the first offering one on exhaustion; pass `--model` directly to Antigravity; keep Codex probes, usage watch and earned resets keyed by source ID with `Main` — and any Codex home sharing Main's ChatGPT account ID in `auth.json` (falling back to ProfileStore `account-2`), or with unreadable `auth.json` — always guarded from resets even when `resets: true` is set.
+- Follow the v2 routing contract: filter executors by `off`, source `off`, `tasks` (`all` | `writers` | `read-only`) and gateway availability for `local`; route named models (`[model: …]` and aliases) to the first non-exhausted offering executor and substitute the next eligible executor after the first offering one on exhaustion; pass `--model` directly to Antigravity; keep Codex probes, usage watch and earned resets keyed by source ID with `Main` — and any Codex home sharing Main's ChatGPT account ID in `auth.json` (falling back to an account manager's `account-2` home), or with unreadable `auth.json` — always guarded from resets even when `resets: true` is set.
 - Read the Claude limit chain from the `claude-code` orchestrator's enabled `models` in `scheme.json` (falling back to `CODEX_SUBAGENTS_CLAUDE_CHAIN` when absent), and compose the `prompt.compose` section from the mod's tag syntax, `rules.guide` and `rules.models` filtered to models offered by enabled executors.
 - Move shared usage state to `$ORCHESTRATION_HOME/usage.json` under an exclusive `usage.json.lock` (stale after 10 s) with atomic renames, migrating `~/.claude/codex-subagents/accounts.json` and `claude-limits.json` on first run. Write Claude subscription rate-limit windows (`5h`, `week`) from `session.measure` / `$.session.usage()` atomically to `$ORCHESTRATION_HOME/claude-usage.json` when they change.
 - Add `- Executor:`, `- Source:`, `- Level:`, `- Orchestrator: claude` and `- Started:` fields to CLI and native agent reports while continuing to restore older reports without them.
@@ -73,7 +81,7 @@
 
 ## 0.17.0 — 2026-12-09
 
-- Copy the default Codex home's `AGENTS.md` into an account home before each run there, so subagents in the ProfileStore homes get the global instructions. A copy carries a marker line and follows the original; an `AGENTS.md` written into the home by hand stays.
+- Copy the default Codex home's `AGENTS.md` into an account home before each run there, so subagents in separate account homes get the global instructions. A copy carries a marker line and follows the original; an `AGENTS.md` written into the home by hand stays.
 - Move an agent only down the Claude chain when its model's usage is spent, so a Sonnet agent no longer moves up to Fable and spends the main session's usage. The main session still moves to any free model.
 - Show the "install the CLI / `codex login`" hint only when the harness process did not start. A missing worktree, an unreadable report or a Strata failure no longer suggests reinstalling Codex.
 - Build the orchestrator's system prompt section from the settings: it names only the fallbacks that are on, mentions the Claude fallback only when `claude` is in `CODEX_SUBAGENTS_FALLBACK`, and no longer contradicts itself about code changes on the local model.

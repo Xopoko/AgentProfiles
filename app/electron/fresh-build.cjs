@@ -3,10 +3,8 @@ const { spawn } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
-const INPUTS = ['src', 'electron/languages.json', 'index.html', 'vite.config.js', 'package.json', 'package-lock.json'];
-if (process.platform === 'darwin') {
-  INPUTS.push('electron', 'assets', 'scripts', '../launcher/core', '../launcher/runners', '../launcher/mcp.mjs');
-}
+// Only the interface is rebuilt here. Installing the macOS app needs an explicit npm run install:mac.
+const INPUTS = ['src', '../launcher/core/parallel.mjs', 'electron/languages.json', 'index.html', 'vite.config.js', 'package.json', 'package-lock.json'];
 
 // A folder's own mtime changes when files are added, removed or renamed in it.
 function newestMtime(target) {
@@ -55,4 +53,4 @@ function build(root) {
   });
 }
 
-module.exports = { needsBuild, build };
+module.exports = { INPUTS, needsBuild, build };

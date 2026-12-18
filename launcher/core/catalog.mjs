@@ -11,7 +11,7 @@ import {
 import {
   CLAUDE_MODELS,
   DEFAULT_STRATA_URL,
-  discoverProfileStoreHomes,
+  discoverCodexHomes,
   planFromCodexAuth,
   readStrataUrl,
   slugify,
@@ -429,8 +429,8 @@ export async function catalog(envOpts = {}) {
 
   // Discover sources & probe local HTTP endpoints in parallel
   const strataUrl = await readStrataUrl(ctx);
-  const [profileStoreHomes, ownExists, copilotByok, strataHealth, ollamaTags] = await Promise.all([
-    discoverProfileStoreHomes(ctx),
+  const [additionalHomes, ownExists, copilotByok, strataHealth, ollamaTags] = await Promise.all([
+    discoverCodexHomes(ctx),
     isDir(ctx.codexHome),
     readCopilotProviders(ctx),
     fetchJsonWithTimeout(ctx, `${strataUrl}/health`, 3000),
@@ -449,8 +449,8 @@ export async function catalog(envOpts = {}) {
     return candidate;
   };
 
-  // ProfileStore homes
-  for (const h of profileStoreHomes) {
+  // Additional profiles from the configured directory
+  for (const h of additionalHomes) {
     const id = allocId(`openai-${slugify(h.name)}`);
     const plan = await planFromCodexAuth(h.home);
     sources.push({

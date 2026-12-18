@@ -1,65 +1,87 @@
-# Сборка профилей
+# Building profiles
 
-Рендерер работает с Python 3.11 и новее. Команды запускаются из корня репозитория.
+The renderer needs Python 3.11 or newer and only the standard library. Run every command from the repository root of any clone; all paths are derived from the location of `render/agentprofiles.py`.
 
-```powershell
+```sh
 python render/agentprofiles.py build
-python render/agentprofiles.py install-codex --home "C:\path\to\codex-home" --role subagent --dry-run
-python render/agentprofiles.py install-codex --home "C:\path\to\codex-home" --role subagent
+python render/agentprofiles.py install-codex --home <codex-home> --role subagent --dry-run
+python render/agentprofiles.py install-codex --home <codex-home> --role subagent
+python render/agentprofiles.py install-claude --dry-run
 python render/agentprofiles.py install-claude
 ```
 
-`build` собирает оба маркетплейса `agentprofiles-packs` в `build/marketplace`. У каждой CLI свой каталог плагина. Установщики пересобирают маркетплейс из текущего содержимого пака. `--dry-run` выводит команды и настройки без записи файлов.
+`build` assembles both `agentprofiles-packs` marketplaces in `build/marketplace` (ignored by Git). Each CLI gets its own plugin directory. The installers rebuild the marketplace from the current pack contents. `--dry-run` prints the commands and settings without writing anything.
 
-## Исходники
+Tests use pytest and work from a clean clone:
 
-Профиль `profiles/<имя>.toml` содержит только массив `packs`. У `standard` массив пустой. `game-creating` подключает одноимённый пак.
+```sh
+python -m pip install pytest   # or: uv run --no-project --with pytest pytest tests
+python -m pytest tests
+```
 
-В `packs/<имя>/pack.toml` заданы `name`, `version`, `description`, массив `[[sources]]` и таблица `[mcp_servers]`. Каждый источник задаёт `id`, список CLI `clients` и список каталогов `skills`. Скиллы копируются из `skills/<id>/<имя>/`. Поля `url` и `commit` закрепляют внешние исходники. `origin` обозначает локальный источник.
+## Sources
 
-Содержимое `shared/` и каталога соответствующей CLI копируется в корень её плагина. Так обе сборки получают CLI DreamFX, а Claude получает свой хук. Лицензии внешних источников находятся в `licenses/`. MCP в манифесте задаётся через `transport = "http"` и `url`. Внешние репозитории в `vendor/` служат кэшем исходников для ревью и обновлений. Сборка использует файлы из `packs/`.
+A profile `profiles/<name>.toml` contains only a `packs` array. `standard` has an empty array; `game-creating` enables the pack of the same name.
+
+`packs/<name>/pack.toml` defines `name`, `version`, `description`, an array of `[[sources]]` and an `[mcp_servers]` table. Each source has an `id`, a list of CLI `clients` and a list of `skills` directories. Skills are copied from `skills/<id>/<skill>/`. `url` and `commit` pin external sources; `origin` marks a local one.
+
+The contents of `shared/` and of the CLI's own directory are copied into the root of that CLI's plugin, so both builds get the DreamFX CLI and Claude gets its hook. Licenses of external sources live in `licenses/`. MCP servers are declared with `transport = "http"` and `url`. External repositories under `vendor/` (ignored by Git) are only a cache for review and updates; the build reads `packs/` exclusively.
 
 ## Codex
 
-`install-codex` выполняет `codex plugin marketplace add` и `codex plugin add` с указанным `CODEX_HOME`. Повторный `plugin add` обновляет локальный кэш даже при той же версии плагина. В основном `config.toml` сохраняются регистрация маркетплейса и `enabled = false` для паков. Остальной текст, комментарии и переводы строк сохраняются. После установки профиль загружается командой `codex -p game-creating` с тем же `CODEX_HOME`.
+`install-codex` runs `codex plugin marketplace add` and `codex plugin add` with `CODEX_HOME` set to `--home`. `--home` is required so the renderer never guesses which Codex home to modify; point it at a dedicated directory when the profile is meant for subagents. Re-running `plugin add` refreshes the local cache even for the same plugin version. Afterwards `config.toml` keeps only the marketplace registration and `enabled = false` for each pack; all other text, comments and line endings are preserved. Load the profile with `CODEX_HOME=<codex-home> codex -p game-creating`.
 
-- `--role personal` включает паки профиля поверх пользовательской конфигурации.
-- `--role subagent` отключает остальные плагины из `config.toml` и `plugins/cache`, остальные MCP из основного конфига и пользовательские скиллы из `<home>/skills` и `~/.agents/skills`. Если в основном конфиге уже указан MCP с именем сервера пака, профиль включает эту запись. Она может переопределять адрес плагина.
-- Скиллы в `<home>/skills/.system` остаются в ведении Codex. Он может создавать этот каталог при запуске. Настройки скиллов проекта применяются обычным способом.
-- `standard.config.toml` не требуется. Запуск без `-p` использует основной конфиг и правила базового слоя вызывающей стороны.
+- `--role personal` enables the profile's packs on top of the existing configuration.
+- `--role subagent` additionally disables the other plugins from `config.toml` and `plugins/cache`, the other MCP servers from the main config, and user skills from `<codex-home>/skills` and `~/.agents/skills`. If the main config already defines an MCP server with the pack server's name, the profile enables that entry, which may override the plugin's URL.
+- `<codex-home>/skills/.system` is managed by Codex and left alone. Project skill settings apply as usual.
+- No `standard.config.toml` is written. Running without `-p` uses the main config.
+
+### Safety checks
+
+Before running any `codex` command or building anything, the installer stops with an error and leaves the home untouched when:
+
+- `<profile>.config.toml` exists but was not written by AgentProfiles. Generated layers start with a `# Generated by AgentProfiles` header; older generated layers are recognized by containing only `enabled` toggles and `skills.config` entries.
+- `config.toml` already registers `agentprofiles-packs` from a different directory, for example another clone. Remove that registration first.
+
+The install also refuses to start while `<codex-home>/.agentprofiles-install.lock` exists: another install is running, or a crashed one left it behind; delete it once no install is running. If a `codex` command fails, `config.toml` is restored byte for byte.
 
 ## Claude Code
 
-`install-claude` печатает команды регистрации маркетплейса и установки. Он записывает `build/claude/<имя>.settings.json` с ключами `<пак>@agentprofiles-packs` в `enabledPlugins`. После выполнения напечатанных команд профиль выбирается через `claude --settings build/claude/game-creating.settings.json`. Для `standard` используйте `build/claude/standard.settings.json`.
+`install-claude` builds the marketplace, prints the registration and install commands, and writes `build/claude/<profile>.settings.json` with `<pack>@agentprofiles-packs` keys in `enabledPlugins`. It does not modify any Claude Code configuration itself. After running the printed commands, select a profile with:
 
-Установлено 2026-12-08: маркетплейс `agentprofiles-packs` из `build/marketplace`, плагин `game-creating@agentprofiles-packs` глобально выключен и включён в `D:\Examples\Games\.claude\settings.json`. Claude Code читает настройки проекта только из рабочей папки сессии, поэтому пак есть у сессий, открытых в `D:\Examples\Games`, а у сессий в `D:\Examples\Games\ExampleGame` его нет. Проверено в `D:\Examples\Games`: 39 скиллов пака, хук `SessionStart` завершается с кодом 0, `unreal-mcp` подключается, когда запущен редактор. Плагин читается прямо из `build/marketplace`: после очистки `build/` его нужно собрать заново (`build`).
+```sh
+claude --settings build/claude/game-creating.settings.json
+claude --settings build/claude/standard.settings.json
+```
 
-Git Bash нужен для хука `SessionStart`. На этой машине он установлен в `C:\Program Files\Git\bin\bash.exe`. Claude Code может получить этот путь через `CLAUDE_CODE_GIT_BASH_PATH`.
+To scope a pack to a project instead, keep the plugin disabled globally and enable `game-creating@agentprofiles-packs` in that project's `.claude/settings.json`. Claude Code reads project settings only from the session's working directory, so subdirectories opened as their own sessions do not inherit it. The plugin is read directly from `build/marketplace`; run `build` again after cleaning `build/`.
+
+The `SessionStart` hook needs Bash. On Windows install Git for Windows; if Claude Code cannot find it, set `CLAUDE_CODE_GIT_BASH_PATH` to its `bash.exe`.
 
 ## Game Creating
 
-Пак рассчитан на Unreal Engine 5.8. Текущий проект — `D:\Examples\Games\ExampleGame` с UE 5.8.4.
+The pack targets Unreal Engine 5.8.
 
-| Источник | Claude Code | Codex |
+| Source | Claude Code | Codex |
 | --- | ---: | ---: |
 | Epic Games | 3 | 0 |
 | Oleg Soroko | 0 | 1 |
 | QuodSoler | 31 | 31 |
 | DreamFX | 4 | 4 |
-| Локальные скиллы по геймдизайну | 1 | 2 |
-| **Всего** | **39** | **38** |
+| Local game design skills | 1 | 2 |
+| **Total** | **39** | **38** |
 
-Два upstream-скилла `unreal-mcp` получили имена `epic-unreal-mcp` и `oleg-unreal-mcp`. У локального `book-art-of-game-design-skill` есть отдельная версия для каждой CLI.
+The two upstream `unreal-mcp` skills are renamed `epic-unreal-mcp` and `oleg-unreal-mcp`. The local `book-art-of-game-design-skill` has a separate version per CLI.
 
-Обе сборки объявляют `unreal-mcp` по HTTP на `http://127.0.0.1:8000/mcp`. В редакторе включаются Unreal MCP и нужные toolsets для PCG и Niagara либо All Toolsets. Агентам, которые строят PCG или Niagara через MCP, нужен свой запущенный редактор. Для параллельных редакторов назначьте каждому свой порт через настройки Unreal или `-ModelContextProtocolPort=<порт>`. Направьте каждый сеанс в его редактор. Для Codex можно передать `-c mcp_servers.unreal-mcp.url=http://127.0.0.1:8101/mcp`. Для другого адреса по умолчанию поменяйте `url` в манифесте пака и пересоберите его. [Документация Unreal MCP для 5.8](https://dev.epicgames.com/documentation/unreal-engine/unreal-mcp-in-unreal-editor?application_version=5.8)
+Both builds declare `unreal-mcp` over HTTP at `http://127.0.0.1:8000/mcp`. In the editor, enable Unreal MCP and the PCG and Niagara toolsets, or All Toolsets. Agents that build PCG or Niagara through MCP each need their own running editor. For parallel editors give each one its own port through the Unreal settings or `-ModelContextProtocolPort=<port>`, and point every session at its editor. For Codex pass `-c mcp_servers.unreal-mcp.url=http://127.0.0.1:8101/mcp`. To change the default, edit `url` in the pack manifest and rebuild. [Unreal MCP documentation for 5.8](https://dev.epicgames.com/documentation/unreal-engine/unreal-mcp-in-unreal-editor?application_version=5.8)
 
-Скиллы DreamFX используют `.skill/dfx.ps1` и импортируемый им `.skill/dfx-lib.ps1` из каталога плагина CLI. Команды запускаются из проекта с установленным Unreal-плагином DreamFX. Документация в скиллах ссылается на закреплённый upstream.
+DreamFX skills use `.skill/dfx.ps1` and the `.skill/dfx-lib.ps1` it imports from the CLI's plugin directory. Run them from a project with the DreamFX Unreal plugin installed. Documentation inside the skills refers to the pinned upstream.
 
-## Проверка исполняемых компонентов
+## Review of executable components
 
-- **Epic Games.** `hooks/unreal-context.sh` на `SessionStart` ищет вверх по дереву `.uproject` или `GenerateProjectFiles.*`. Он проверяет наличие `.mcp.json`, печатает краткий JSON-контекст и может писать отладочный вывод в stderr. Хук работает с именами файлов и каталогов. Записей в проект или сетевых запросов в нём нет. В паке путь к скрипту заключён в кавычки и явно указан shell Bash. В справочных материалах есть команды для отдельной установки прокси Unreal MCP и загрузки Python-компонентов в редакторе. Они запускаются вручную.
-- **Oleg Soroko.** Необязательный upstream-хук запускает `unreal_context.py` через PowerShell и Python. Он читает рабочую папку из JSON stdin, ищет признаки UE и читает локальный `.codex/config.toml` для обнаружения Unreal MCP. Он выдаёт JSON-контекст. В пак включён скилл, а хук остаётся в upstream. `.mcp.json` объявляет нативный loopback HTTP без команды запуска. Скилл также описывает работу с уже настроенным Python bridge.
-- **QuodSoler.** В репозитории Markdown-скиллы и справочники. Хуков, MCP-конфига и исполняемых файлов нет. README предлагает внешние установщики `npx skills` и SkillKit.
-- **DreamFX.** `dfx.ps1` разыскивает `.uproject` и движок через конфигурацию проекта, реестр Windows или манифест Epic Launcher. Скрипт запускает `UnrealEditor-Cmd.exe` с командами DreamFX, обрабатывает журнал и использует Git для классификации ассетов. Команды записи могут создать и перезаписать ассеты. `-CleanNew` может удалить новые незатреканные или игнорируемые ассеты. `dfx-lib.ps1` содержит вспомогательные функции диагностики, разбора результата и определения версий. В этих двух скриптах нет прямых сетевых запросов.
-- **Дополнительный код DreamFX в upstream.** `ci.ps1` запускает проверки и регрессии, `close-round.ps1` пересобирает ассеты и проверяет зеркала с corpus, `gen-diagnostics.ps1` и `gen-knowledge.ps1` обновляют диагностику, шпаргалку и фикстуры, `sync-skills.ps1` публикует скиллы в проект. `l3_equivalence.py` сравнивает результаты симуляции. `Tests/Tools` проверяет драйвер и Python-компаратор. `Tools/TestHost/New-DreamFXTestHost.ps1` готовит изолированный проект и Git worktree. Код C++ и правила сборки C# принадлежат плагину Unreal. GitHub Actions загружают `dreamdocs`, проверяют документацию, оповещают сайт через GitHub API и переводят материалы через настроенный API с возможной публикацией PR. Проверка knowledge запускает локальные генераторы. Эти компоненты остаются в upstream.
-- **Локальный Codex-скилл по механикам.** `scripts/print_shop.py` моделирует три стратегии инвестирования, используя локальный генератор псевдослучайных чисел, и печатает статистику.
+- **Epic Games.** `hooks/unreal-context.sh` on `SessionStart` walks up the tree looking for `.uproject` or `GenerateProjectFiles.*`. It checks for `.mcp.json`, prints a short JSON context and may write debug output to stderr. It only inspects file and directory names; it writes nothing to the project and makes no network requests. The pack quotes the script path and runs it with Bash explicitly. Reference material includes commands for installing the Unreal MCP proxy and loading Python components in the editor; these are run manually.
+- **Oleg Soroko.** The optional upstream hook runs `unreal_context.py` through PowerShell and Python. It reads the working directory from JSON on stdin, looks for UE markers and reads the local `.codex/config.toml` to detect Unreal MCP, then emits JSON context. The pack includes the skill; the hook stays upstream. `.mcp.json` declares native loopback HTTP without a launch command. The skill also covers an already configured Python bridge.
+- **QuodSoler.** Markdown skills and references only. No hooks, MCP config or executables. The README suggests the external `npx skills` and SkillKit installers.
+- **DreamFX.** `dfx.ps1` locates the `.uproject` and the engine via project configuration, the Windows registry or the Epic Launcher manifest. It runs `UnrealEditor-Cmd.exe` with DreamFX commands, processes the log and uses Git to classify assets. Write commands can create and overwrite assets; `-CleanNew` can delete new untracked or ignored assets. `dfx-lib.ps1` holds helpers for diagnostics, result parsing and version detection. Neither script makes direct network requests.
+- **Additional upstream DreamFX code.** `ci.ps1` runs checks and regressions, `close-round.ps1` rebuilds assets and checks mirrors against the corpus, `gen-diagnostics.ps1` and `gen-knowledge.ps1` regenerate diagnostics, the cheat sheet and fixtures, `sync-skills.ps1` publishes skills into a project. `l3_equivalence.py` compares simulation results. `Tests/Tools` covers the driver and the Python comparator. `Tools/TestHost/New-DreamFXTestHost.ps1` prepares an isolated project and Git worktree. The C++ code and C# build rules belong to the Unreal plugin. GitHub Actions fetch `dreamdocs`, validate documentation, notify the website through the GitHub API and translate material through a configured API, possibly opening PRs. The knowledge check runs local generators. None of this is included in the pack.
+- **Local Codex mechanics skill.** `scripts/print_shop.py` simulates three investment strategies with a local pseudo-random generator and prints statistics.

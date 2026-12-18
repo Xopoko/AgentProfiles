@@ -6,8 +6,9 @@ local model served by llama-server, so the orchestrator keeps working in the sam
 A request that names a local model goes straight to it: this is how subagents run on the
 local model inside Claude Code's own loop.
 
-Standard library only. Configuration: `config.json` next to this file, overridden by
-`LIMIT_GATEWAY_CONFIG` (a path).
+Standard library only, any OS. Configuration: `config.json` next to this file, overridden by
+`LIMIT_GATEWAY_CONFIG` (a path). Defaults touch nothing but the log file: no local fallback, no
+process starts. Optional integrations are enabled in the config.
 """
 import http.client
 import http.server
@@ -29,11 +30,19 @@ DEFAULTS = {
     'listen': '127.0.0.1:8796',
     'upstream': 'https://api.anthropic.com',
     # Tried in order after the requested Claude model runs out; models already out are skipped.
-    'claudeChain': ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5'],
-    'localFallback': True,
+    'claudeChain': [],
+    # Send a Claude request to the local model once every Claude model is out; off returns the 429.
+    'localFallback': False,
+    # Model names routed straight to the local model, besides anything starting with `local/`.
     'localAliases': ['local', 'qwen4'],
     'exhaustedMinutes': 30,
-    'log': str(pathlib.Path.home() / '.claude' / 'limit-gateway' / 'gateway.log'),
+    'log': str(pathlib.Path(os.environ.get('CLAUDE_CONFIG_DIR') or pathlib.Path.home() / '.claude') / 'limit-gateway' / 'gateway.log'),
+    # AgentProfiles scheme that can switch Claude routing off: "auto" reads
+    # $ORCHESTRATION_HOME/scheme.json (default ~/.orchestration), a path reads that file,
+    # null ignores it. A missing file changes nothing.
+    'orchestrationScheme': 'auto',
+    # Local model server settings, see `localmodel.DEFAULTS`.
+    'local': {},
 }
 HOP = {'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'te', 'trailers',
        'transfer-encoding', 'upgrade', 'host', 'content-length', 'accept-encoding'}
@@ -41,24 +50,40 @@ HOP = {'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 
 
 def load_config():
     config = dict(DEFAULTS)
-    path = os.environ.get('LIMIT_GATEWAY_CONFIG') or str(HERE / 'config.json')
+    path = os.path.expanduser(os.environ.get('LIMIT_GATEWAY_CONFIG') or str(HERE / 'config.json'))
     if os.path.exists(path):
-        with open(path, encoding='utf-8') as handle:
+        with open(path, encoding='utf-8-sig') as handle:
             config.update(json.load(handle))
+    config['log'] = os.path.expanduser(config['log'])
     return config
 
 
-def orchestration_disabled():
+def bypass_claude_routing():
     # Existing Claude processes retain their startup base URL after the user
     # disconnects the gateway. Forward their Claude calls without model routing.
-    home = os.environ.get('ORCHESTRATION_HOME') or pathlib.Path.home() / '.orchestration'
+    setting = CONFIG.get('orchestrationScheme')
+    if not setting:
+        return False
+    if setting == 'auto':
+        home = os.environ.get('ORCHESTRATION_HOME') or pathlib.Path.home() / '.orchestration'
+        path = pathlib.Path(home) / 'scheme.json'
+    else:
+        path = pathlib.Path(os.path.expanduser(setting))
     try:
-        scheme = json.loads((pathlib.Path(home) / 'scheme.json').read_text(encoding='utf-8-sig'))
+        scheme = json.loads(path.read_text(encoding='utf-8-sig'))
     except FileNotFoundError:
         return False
     except (OSError, ValueError):
         return True
-    return not isinstance(scheme, dict) or scheme.get('disabled') is True
+    if not isinstance(scheme, dict) or scheme.get('disabled') is True:
+        return True
+    leads = scheme.get('orchestrators', [])
+    if not isinstance(leads, list):
+        return True
+    active = {lead.get('agent') for lead in leads if isinstance(lead, dict)
+              and isinstance(lead.get('agent'), str) and not lead.get('off')}
+    return 'codex' in active or ('claude-code' not in active and any(
+        isinstance(lead, dict) and lead.get('agent') == 'claude-code' for lead in leads))
 
 
 CONFIG = load_config()
@@ -186,7 +211,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if is_local(model):
             return self.to_local(path, request, reason='requested')
         COUNTS['anthropic'] += 1
-        if request is None or not model or orchestration_disabled():
+        if (request is None or not model or
+                (not CONFIG['claudeChain'] and not CONFIG['localFallback']) or bypass_claude_routing()):
             status, headers, response = self.upstream(method, path, body, stream_to_client=True)
             if status is not None:
                 self.relay(status, headers, response)
@@ -204,7 +230,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.relay(status, headers, response)
             limited = status, headers, response
             until = EXHAUSTION.mark(name, headers)
-            log(f'limit {name} until {time.strftime("%Y-%m-%dT%H:%M", time.localtime(until))}: {response[:300]!r}')
+            log(f'limit {name} until {time.strftime("%Y-%m-%dT%H:%M", time.localtime(until))}')
         if CONFIG['localFallback']:
             return self.to_local(path, request, reason=f'Claude out for {model}')
         # Let Claude Code handle agent limits separately from the main session.
@@ -292,7 +318,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
 
 class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
-    allow_reuse_address = False
+    # launchd may restart the gateway while old terminal connections are in TIME_WAIT.
+    allow_reuse_address = sys.platform == 'darwin'
 
 
 def main():

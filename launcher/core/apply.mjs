@@ -19,7 +19,7 @@ const CLAUDE_MODEL_RE = /^(?:claude-[a-z0-9.-]+|sonnet|opus|fable|haiku|opusplan
 // Models each orchestrator CLI can run, so a model of one agent never lands in the other's config.
 const RUNS_MODEL = {
   'claude-code': (model) => CLAUDE_MODEL_RE.test(model),
-  codex: (model) => !CLAUDE_MODEL_RE.test(model) && !/^gemini-/i.test(model) && model !== 'local',
+  codex: (model) => !CLAUDE_MODEL_RE.test(model) && !/^gemini-/i.test(model) && model !== 'local' && model !== 'config',
 };
 
 /**
@@ -87,10 +87,9 @@ function codeLineFlags(lines) {
   });
 }
 
-// The original desktop setup disabled native Codex agents alongside the bridge.
-// Suspend that one key only in a managed installation. The marker remembers
-// ownership across restarts, without copying any other user settings.
-function nativeAgents(text, enabled, managed, eol) {
+// Restore only legacy AgentProfiles markers. A user's own [agents] setting
+// is independent of the MCP bridge and must survive pauses unchanged.
+function restoreNativeAgents(text, eol) {
   const lines = text.split(/\r?\n/);
   const code = codeLineFlags(lines);
   const marker = '# AgentProfiles: ';
@@ -105,10 +104,7 @@ function nativeAgents(text, enabled, managed, eol) {
     if (/^\s*enabled\s*=/.test(lines[i])) current = i;
     if (lines[i].startsWith(marker) && /^\s*enabled\s*=\s*false\s*(?:#.*)?$/.test(lines[i].slice(marker.length))) paused = i;
   }
-  if (!enabled && managed && current >= 0 && /^\s*enabled\s*=\s*false\s*(?:#.*)?$/.test(lines[current])) {
-    lines[current] = marker + lines[current];
-  }
-  if (enabled && paused >= 0) {
+  if (paused >= 0) {
     // Never duplicate a setting added by the user while paused.
     if (current < 0) lines[paused] = lines[paused].slice(marker.length);
     else lines.splice(paused, 1);
@@ -122,11 +118,14 @@ function nativeAgents(text, enabled, managed, eol) {
  * @param {string} mcpPath
  * @param {string} eol
  * @param {boolean} workspaceWriters
+ * @param {string} [orchestrationHome]
  */
-export function buildCodexManagedBlock(nodePath, mcpPath, eol = '\n', workspaceWriters = false) {
+export function buildCodexManagedBlock(nodePath, mcpPath, eol = '\n', workspaceWriters = false, orchestrationHome) {
   const runtime = path.resolve(nodePath);
   const args = [path.resolve(mcpPath)];
   if (workspaceWriters) args.push('--workspace-writers');
+  // The client may start in another directory with a different environment.
+  if (orchestrationHome) args.push('--orchestration-home', path.resolve(orchestrationHome));
   // Some Codex launches omit the MCP env table. Set Node mode at exec time
   // so the macOS app never receives a background request as a GUI launch.
   const macElectron = /\.app\/Contents\/MacOS\/(?:AgentProfiles|Electron)$/i.test(runtime);
@@ -156,7 +155,7 @@ export function buildCodexManagedBlock(nodePath, mcpPath, eol = '\n', workspaceW
  * `effort: null` removes the top-level `model_reasoning_effort`; `undefined` leaves it alone.
  *
  * @param {string} existing
- * @param {{ model?: string, effort?: string | null, enabled: boolean, workspaceWriters?: boolean, nodePath: string, mcpPath: string }} opts
+ * @param {{ model?: string, effort?: string | null, enabled: boolean, workspaceWriters?: boolean, orchestrationHome?: string, nodePath: string, mcpPath: string }} opts
  * @returns {{ content: string, changes: string[] }}
  */
 export function updateCodexConfigToml(existing, opts) {
@@ -234,7 +233,7 @@ export function updateCodexConfigToml(existing, opts) {
   const blockRe = new RegExp(
     `(?:\\r?\\n)*${MANAGED_START.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[\\s\\S]*?${MANAGED_END.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[ \\t]*\\r?\\n?`,
   );
-  const block = buildCodexManagedBlock(opts.nodePath, opts.mcpPath, eol, opts.workspaceWriters);
+  const block = buildCodexManagedBlock(opts.nodePath, opts.mcpPath, eol, opts.workspaceWriters, opts.orchestrationHome);
 
   if (opts.enabled) {
     if (blockRe.test(text)) {
@@ -267,8 +266,8 @@ export function updateCodexConfigToml(existing, opts) {
     changes.push('mcp_servers.orchestration=removed');
   }
 
-  const withAgents = nativeAgents(text, opts.enabled, existing.includes(MANAGED_START), eol);
-  if (withAgents !== text) changes.push(opts.enabled ? 'agents.enabled=false' : 'agents.enabled=default');
+  const withAgents = opts.enabled ? restoreNativeAgents(text, eol) : text;
+  if (withAgents !== text) changes.push('agents.enabled=restored');
   return { content: withAgents, changes };
 }
 
@@ -361,9 +360,8 @@ export async function applyOrchestrators(scheme, envOpts, previous) {
       } else if (switching) {
         keepDefaults = ((await readConfigText(suspended)) ?? previousKey) === key;
       }
-      if (!unchanged || agent === 'codex') {
-        await apply({ scheme, previous: prev, ctx, mcpPath, changed, unchanged, keepDefaults });
-      }
+      // A Codex-only change can also affect Claude's terminal endpoint.
+      await apply({ scheme, previous: prev, ctx, mcpPath, changed, unchanged, keepDefaults });
       if (switching && !scheme.disabled) await fs.rm(suspended, { force: true });
       appliedAgents.push(agent);
     } catch (err) {
@@ -382,12 +380,22 @@ export async function applyOrchestrators(scheme, envOpts, previous) {
 const CLAUDE_MOD = /^subagents-on-codex@(?:agentprofiles|subagents-on-codex)$/;
 const LOCAL_GATEWAY = /^http:\/\/(?:127\.0\.0\.1|localhost):8796\/?$/i;
 
-async function applyClaude({ scheme, ctx, changed, keepDefaults }) {
+async function applyClaude({ scheme, previous, ctx, changed, keepDefaults }) {
   const lead = pickOrchestrator(scheme, 'claude-code');
+  const codex = pickOrchestrator(scheme, 'codex');
+  const direct = scheme.disabled || (codex && !codex.off) || lead?.off;
   const first = !scheme.disabled && !keepDefaults && lead && !lead.off && firstRunnableModel(lead)?.model?.trim();
   const stateFile = path.join(ctx.orchestrationHome, 'paused-claude.json');
   const stateText = await readConfigText(stateFile);
-  if (!scheme.disabled && !first && !stateText) return;
+  if (!stateText && !first) {
+    // Saving a fresh scheme with both integrations off must not adopt a
+    // loopback URL or require a working Claude settings file.
+    const connected = (config) => ['codex', 'claude-code'].some(agent => {
+      const entry = pickOrchestrator(config ?? {}, agent);
+      return entry && !entry.off;
+    });
+    if (!direct || (!connected(scheme) && !connected(previous))) return;
+  }
   const existing = await readConfigText(ctx.claudeSettingsPath);
   let settings;
   try {
@@ -400,6 +408,13 @@ async function applyClaude({ scheme, ctx, changed, keepDefaults }) {
   }
   const changes = [];
   const saved = stateText ? JSON.parse(stateText) : { plugins: [] };
+  // Local Claude workers receive their URL explicitly in runClaudeCode.
+  // Never redirect independent terminal sessions through the managed proxy.
+  if (direct && LOCAL_GATEWAY.test(settings.env?.ANTHROPIC_BASE_URL)) {
+    saved.gateway = settings.env.ANTHROPIC_BASE_URL;
+    delete settings.env.ANTHROPIC_BASE_URL;
+    changes.push('gateway=off');
+  }
   if (scheme.disabled) {
     for (const [name, value] of Object.entries(settings.enabledPlugins ?? {})) {
       if (value === true && CLAUDE_MOD.test(name)) {
@@ -408,13 +423,6 @@ async function applyClaude({ scheme, ctx, changed, keepDefaults }) {
         changes.push(`${name}=false`);
       }
     }
-    if (LOCAL_GATEWAY.test(settings.env?.ANTHROPIC_BASE_URL)) {
-      saved.gateway = settings.env.ANTHROPIC_BASE_URL;
-      delete settings.env.ANTHROPIC_BASE_URL;
-      changes.push('gateway=off');
-    }
-    // Write the restore information first so a failed settings write can be retried.
-    if (changes.length) await writeFileAtomic(stateFile, JSON.stringify(saved) + '\n');
   } else {
     for (const name of saved.plugins) {
       if (CLAUDE_MOD.test(name) && settings.enabledPlugins?.[name] === false) {
@@ -422,7 +430,7 @@ async function applyClaude({ scheme, ctx, changed, keepDefaults }) {
         changes.push(`${name}=true`);
       }
     }
-    if (LOCAL_GATEWAY.test(saved.gateway) && settings.env?.ANTHROPIC_BASE_URL === undefined && existing !== null) {
+    if (!direct && LOCAL_GATEWAY.test(saved.gateway) && settings.env?.ANTHROPIC_BASE_URL === undefined && existing !== null) {
       settings.env ??= {};
       settings.env.ANTHROPIC_BASE_URL = saved.gateway;
       changes.push('gateway=on');
@@ -433,12 +441,19 @@ async function applyClaude({ scheme, ctx, changed, keepDefaults }) {
     }
   }
   if (changes.length) {
+    // Store detached settings before changing the CLI so a failed write is retryable.
+    if (direct && (saved.gateway || saved.plugins.length)) {
+      await writeFileAtomic(stateFile, JSON.stringify(saved) + '\n');
+    }
     const eol = detectEol(existing);
     const content = JSON.stringify(settings, null, 2).replace(/\n/g, eol) + eol;
     await writeFileAtomic(ctx.claudeSettingsPath, content);
     changed.push({ orchestrator: lead?.id || 'claude', path: ctx.claudeSettingsPath, changes });
   }
-  if (!scheme.disabled && stateText) await fs.rm(stateFile, { force: true });
+  if (!scheme.disabled && stateText) {
+    if (!direct || !saved.gateway) await fs.rm(stateFile, { force: true });
+    else if (saved.plugins.length) await writeFileAtomic(stateFile, JSON.stringify({ plugins: [], gateway: saved.gateway }) + '\n');
+  }
 }
 
 // Codex orchestrator -> config.toml top-level model/effort + managed MCP block
@@ -446,9 +461,12 @@ async function applyCodex({ scheme, previous, ctx, mcpPath, changed, unchanged, 
   const codexOrch = pickOrchestrator(scheme, 'codex');
   const prevCodex = previous ? pickOrchestrator(previous, 'codex') : null;
   const home = codexOrch && codexHomeOf(codexOrch, scheme, ctx);
-  if (unchanged && (!codexOrch || codexOrch.off)) return;
+  if ((!codexOrch || codexOrch.off) && (!prevCodex || prevCodex.off)) return;
   if (!scheme.disabled && codexOrch && !codexOrch.off && !unchanged && !(await isDir(home))) {
-    throw fileError('core.modelsHomeMissing', home, `Нет папки аккаунта Codex: ${home}`);
+    if (normPathKey(home, ctx.platform) !== normPathKey(ctx.codexHome, ctx.platform)) {
+      throw fileError('core.modelsHomeMissing', home, `Нет папки аккаунта Codex: ${home}`);
+    }
+    await fs.mkdir(home, { recursive: true, mode: 0o700 });
   }
   if (prevCodex) {
     const oldHome = codexHomeOf(prevCodex, previous, ctx);
@@ -478,6 +496,7 @@ async function applyCodex({ scheme, previous, ctx, mcpPath, changed, unchanged, 
         ...(enabled && !keepDefaults && { model: firstEntry?.model?.trim(), effort }),
         enabled,
         workspaceWriters: workspaceWritersEnabled(scheme),
+        orchestrationHome: ctx.env.ORCHESTRATION_HOME,
         nodePath: ctx.nodePath,
         mcpPath,
       });

@@ -61,6 +61,8 @@ function fixture($: Engine, on: On) {
   let geminiUsage = ''
   let strataHealth = () => true
   let strataStartExitCode = 0
+  let onStartLocal = () => {}
+  const lsModes = new Map<string, string>()
   let strataBase = 'http://127.0.0.1:8081'
   let localModel: string | null = null
   let localPick = JSON.stringify({ model: null })
@@ -223,9 +225,17 @@ function fixture($: Engine, on: On) {
       supportCalls.push([...e.argv])
       return result(JSON.stringify({ loaded: strataHealth(), ...(localModel ? { model: localModel } : {}) }))
     }
-    if (e.argv[0] === '/usr/bin/python3') {
+    if (e.argv[0] === '/usr/bin/id') return result('501\n')
+    if (e.argv[0] === '/bin/ls') {
+      const path = e.argv[2]!
+      const mode = lsModes.get(path) ?? (dirs.has(canon(path)) ? 'drwx------' : '-rwx------')
+      const [bits, owner = '501'] = mode.split(' ')
+      return result(`${bits}  1 ${owner}  20  0 Dec 18 12:00 ${path}\n`)
+    }
+    if (/\/start-local(?:\.exe)?$/.test(e.argv[0] ?? '')) {
       supportCalls.push([...e.argv])
-      return result('ready')
+      onStartLocal()
+      return result(strataStartExitCode ? 'start failed' : '', strataStartExitCode)
     }
     if (e.argv[0] === 'pwsh') {
       supportCalls.push([...e.argv])
@@ -390,6 +400,8 @@ function fixture($: Engine, on: On) {
     set geminiUsage(v: string) { geminiUsage = v },
     set strataHealth(v: typeof strataHealth) { strataHealth = v },
     set strataStartExitCode(v: number) { strataStartExitCode = v },
+    set onStartLocal(v: () => void) { onStartLocal = v },
+    lsModes,
     set strataBase(v: string) { strataBase = v },
     set localModel(v: string | null) { localModel = v },
     set localPick(v: string) { localPick = v },
@@ -686,12 +698,31 @@ check('failover checks the new account for the selected profile and restores a s
   expect(f.toasts).toEqual(['Profile research is not installed for Codex account Second; running standard'])
 })
 
-check('account homes get a fresh copy of the default AGENTS.md and keep one written there by hand', async ($, f) => {
+check('by default account homes keep their AGENTS.md and get no copy of the default one', async ($, f) => {
+  const { main, second, vars, statePath } = testAccounts(f)
+  f.put(f.root + '/.codex/AGENTS.md', '# Rules\n')
+  f.put(main + '/AGENTS.md', '# Own rules\n')
+  const stale = '<!-- Copied from the default Codex home by subagents-on-codex; changes here are replaced. -->\n# Old rules\n'
+  f.put(second + '/AGENTS.md', stale)
+  f.put(statePath, JSON.stringify({ sources: { 'openai-main': { exhaustedUntil: Date.now() + 120_000 } } }))
+  await f.start({ ...vars, CODEX_SUBAGENTS_SYNC_INSTRUCTIONS: '0' })
+  await f.spawn({})
+  await f.step()
+  expect(f.calls[0]!.env?.CODEX_HOME).toBe(second)
+  expect(f.files.get(second + '/AGENTS.md')).toBe(stale)
+  f.files.delete(f.root + '/.codex/AGENTS.md')
+  await $.turn.start({ agentId: 'agent-1', turnId: 'next', text: 'continue' })
+  await f.step(0, 'agent-1', 'next')
+  expect(f.files.get(second + '/AGENTS.md')).toBe(stale)
+  expect(f.files.get(main + '/AGENTS.md')).toBe('# Own rules\n')
+})
+
+check('with CODEX_SUBAGENTS_SYNC_INSTRUCTIONS=1 account homes get a fresh copy of the default AGENTS.md and keep one written there by hand', async ($, f) => {
   const { main, second, vars, statePath } = testAccounts(f)
   f.put(f.root + '/.codex/AGENTS.md', '# Rules\n')
   f.put(main + '/AGENTS.md', '# Own rules\n')
   f.put(statePath, JSON.stringify({ sources: { 'openai-main': { exhaustedUntil: Date.now() + 120_000 } } }))
-  await f.start(vars)
+  await f.start({ ...vars, CODEX_SUBAGENTS_SYNC_INSTRUCTIONS: '1' })
   await f.spawn({})
   await f.step()
   expect(f.calls[0]!.env?.CODEX_HOME).toBe(second)
@@ -722,9 +753,9 @@ check('a Codex mark that an early reset lifted is dropped on the check ten minut
   expect(JSON.parse(f.files.get(statePath)!).sources['openai-main']).toEqual({ lastResetAttempt: attempt })
 })
 
-check('discovered ProfileStore homes do not override the current login', async (_, f) => {
+check('account homes under a manager folder are not discovered and do not override the current login', async (_, f) => {
   const local = f.root + '/Local'
-  for (const name of ['account-2', 'second']) f.put(local + '/ProfileStore/codex-homes/' + name + '/config.toml', '')
+  for (const name of ['account-2', 'second']) f.put(local + '/AccountManager/codex-homes/' + name + '/config.toml', '')
   await f.start({ LOCALAPPDATA: local })
   await f.spawn()
   await f.step()
@@ -733,8 +764,8 @@ check('discovered ProfileStore homes do not override the current login', async (
 
 check('a new agent retries the same task on Second after the configured Main hits its limit', async ($, f) => {
   const local = f.root + '/Local'
-  const main = local + '/ProfileStore/codex-homes/account-2'
-  const second = local + '/ProfileStore/codex-homes/second'
+  const main = local + '/AccountManager/codex-homes/account-2'
+  const second = local + '/AccountManager/codex-homes/second'
   f.put(main + '/config.toml', 'model = "gpt-6.2-sol"\nmodel_reasoning_effort = "high"')
   f.put(second + '/config.toml', 'model = "gpt-6.2-sol"\nmodel_reasoning_effort = "high"')
   const resetsAt = Math.floor(Date.now() / 1000) + 3600
@@ -897,7 +928,7 @@ async function startExhausted(f: Fixture, vars: Record<string, string> = {}, fal
   const until = Date.now() + 3_600_000
   f.put(statePath, JSON.stringify({ sources: { 'openai-main': { exhaustedUntil: until }, 'openai-second': { exhaustedUntil: until }, ...fallbacks } }))
   const local = f.root + '/Local'
-  await f.start({ ...accounts, OS: 'Windows_NT', LOCALAPPDATA: local, ...vars })
+  await f.start({ ...accounts, OS: 'Windows_NT', LOCALAPPDATA: local, CODEX_SUBAGENTS_FALLBACK: 'antigravity,copilot,local,claude', ...vars })
   return { statePath, until, local }
 }
 
@@ -908,7 +939,7 @@ check('Codex exhaustion uses Antigravity stdin, the Neon effort mapping and full
   const reported = usage(Math.floor(Date.now() / 1000) + 3600, 0)
   f.codexFailure = request => reported.fail(request, usageFailure)
   f.rpcHandler = reported.handler
-  await f.start({ ...vars, OS: 'Windows_NT', LOCALAPPDATA: local })
+  await f.start({ ...vars, CODEX_SUBAGENTS_FALLBACK: 'antigravity,copilot,local,claude', OS: 'Windows_NT', LOCALAPPDATA: local })
   const task = 'a'.repeat(35_000)
   await f.spawn({ prompt: '[effort: max] [profile: research]\n' + task })
   const first = await f.step()
@@ -1041,14 +1072,12 @@ check('quota messages distinguish compound days, clock times and unknown units',
   }
 })
 
-check('Strata starts when down and a second local agent queues behind the first', async ($, f) => {
+check('without a scheme a second local agent queues behind the first and start-local never runs', async ($, f) => {
   f.put(f.root + '/.copilot/providers.json', providersJson(qwen))
+  f.put(f.root + '/.orchestration/start-local.exe', '')
   const { local } = await startExhausted(f, { CODEX_SUBAGENTS_FALLBACK: 'local' })
-  const script = local + '/Programs/llama.cpp/qwen4-server.ps1'
-  f.put(script, '')
-  let probes = 0
+  f.put(local + '/Programs/llama.cpp/qwen4-server.ps1', '')
   f.mutexWaits = 1
-  f.strataHealth = () => ++probes >= 3
   let enter!: () => void
   let release!: () => void
   const entered = new Promise<void>(resolve => { enter = resolve })
@@ -1063,8 +1092,6 @@ check('Strata starts when down and a second local agent queues behind the first'
   const first = f.step()
   try {
     await f.clock.settle()
-    expect(probes).toBe(2)
-    expect(f.calls).toHaveLength(0)
     await f.clock.advance(2000)
     await entered
     const second = $.turn.step({ turnId: 'turn-2', index: 0, model: 'claude', messageCount: 1, agentId: 'agent-2' })
@@ -1076,12 +1103,23 @@ check('Strata starts when down and a second local agent queues behind the first'
     expect(f.calls.map(call => option(call.argv, '--model'))).toEqual(['strata/qwen4', 'strata/qwen4'])
     expect(f.mutexCloses).toBe(2)
     expect((await first).chunks.some(chunk => chunk.kind === 'thinking' && chunk.text.includes('Local · waiting for Strata'))).toBe(true)
-    expect(f.supportCalls.map(argv => argv[0])).toEqual(['curl', 'pwsh', 'curl', 'curl', 'curl'])
-    expect(f.supportCalls[1]).toEqual(['pwsh', '-NoProfile', '-WindowStyle', 'Hidden', '-File', script, 'start', 'strata', 'original'])
+    expect(f.supportCalls.map(argv => argv[0])).toEqual(['curl', 'curl'])
   } finally {
     release()
     await first
   }
+})
+
+check('a down Strata without a scheme is skipped, with no private start script', async (_, f) => {
+  f.put(f.root + '/.copilot/providers.json', providersJson(qwen))
+  f.strataHealth = () => false
+  const { local } = await startExhausted(f, { CODEX_SUBAGENTS_FALLBACK: 'local' })
+  f.put(local + '/Programs/llama.cpp/qwen4-server.ps1', '')
+  await f.spawn()
+  const result = await f.step()
+  expect(f.calls).toHaveLength(0)
+  expect(f.supportCalls.map(argv => argv[0])).toEqual(['curl'])
+  expect(String(f.input(result.chunks).message)).toContain('Strata is not running at http://127.0.0.1:8081')
 })
 
 check('a restored Gemini agent moves to a new Copilot session with its original task, last answer and new message', async ($, f) => {
@@ -1146,7 +1184,7 @@ check('Claude and local model tags run the agent in the Claude Code loop, also a
 
 check('without the gateway a local tag stays on Copilot and no local guide is composed', async ($, f) => {
   f.put(f.root + '/.copilot/providers.json', providersJson(qwen))
-  await f.start({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:8796' })
+  await f.start({ CODEX_SUBAGENTS_FALLBACK: 'antigravity,copilot,local,claude', ANTHROPIC_BASE_URL: 'http://127.0.0.1:8796' })
   await f.spawn({ prompt: '[model: local]\nlist the files' })
   expect(f.spawns.at(-1)!.description).toBe('Copilot · test task')
   const guide = (await $.prompt.compose(composeFor(['Agent', 'Bash']))).sections.find(s => s.id === 'subagents-on-codex:native-agents')
@@ -1208,7 +1246,7 @@ check('an account whose usage is spent is skipped before Codex runs on it', asyn
 })
 
 check('a Claude model whose usage is spent hands the step to the next model, and later steps skip it', async (_, f) => {
-  await f.start()
+  await f.start({ CODEX_SUBAGENTS_CLAUDE_CHAIN: 'claude-fable-5-2,claude-opus-5-5,claude-sonnet-5-5' })
   const usageFile = `${f.root}/.orchestration/usage.json`
   f.refusedModels.add('claude-fable-5-2')
   f.spentModels.add('claude-fable-5-2')
@@ -1242,7 +1280,7 @@ check('a Claude model whose usage is spent hands the step to the next model, and
 check('spent Claude models come from the shared file until their recheck, and the chain can be turned off', async (_, f) => {
   f.put(`${f.root}/.orchestration/usage.json`,
     JSON.stringify({ sources: {}, models: { 'claude-fable-5-2': { exhaustedUntil: Date.now() + 600_000 }, 'claude-opus-5-5': { exhaustedUntil: Date.now() - 1 } } }))
-  await f.start()
+  await f.start({ CODEX_SUBAGENTS_CLAUDE_CHAIN: 'claude-fable-5-2,claude-opus-5-5,claude-sonnet-5-5' })
   await f.modelStep('claude-fable-5-2[1m]')
   expect(f.engineSteps.map(s => s.model)).toEqual(['claude-opus-5-5[1m]'])
 
@@ -2586,6 +2624,11 @@ check('claude-code orchestrator chain in scheme.json is re-read before moving a 
     sources: [{ id: 'openai-own', vendor: 'openai', name: 'Codex' }],
     orchestrators: [{ id: 'codex', agent: 'codex', source: 'openai-own', models: [{ model: 'gpt-6.2-astra' }] }],
   }))
+  await f.start({})
+  const unconfigured = await f.modelStep('claude-sonnet-5-5')
+  expect(unconfigured.result.stopReason).toBeNull()
+  expect(f.probes).toHaveLength(probes)
+
   await f.start({ CODEX_SUBAGENTS_CLAUDE_CHAIN: 'claude-opus-5-5,claude-haiku-5-5' })
   f.refusedModels.add('claude-opus-5-5')
   f.spentModels.add('claude-opus-5-5')
@@ -2812,46 +2855,104 @@ check('a Codex source sharing Main account id is never reset, while Second with 
   expect(saved.sources['openai-second'].lastResetAttempt.outcome).toBe('reset')
 })
 
-check('Main account id falls back to ProfileStore account-2 and unreadable auth.json fails closed', async (_, f) => {
-  const localAppData = f.root + '/LocalAppData'
-  const own = f.root + '/.codex'
-  const missing = f.root + '/missing-auth'
-  const other = f.root + '/other'
-  f.put(localAppData + '/ProfileStore/codex-homes/account-2/auth.json', JSON.stringify({ tokens: { account_id: 'acct-main' } }))
-  f.put(own + '/auth.json', jwtAuthJson('acct-main'))
-  f.put(other + '/auth.json', jwtAuthJson('acct-other'))
-  const resetsAt = Math.floor(Date.now() / 1000) + 3600
-  const reported = usage(resetsAt, 2)
+function resetScheme(f: Fixture, sources: { id: string; name: string; home: string }[]) {
+  f.put(schemePath(f), JSON.stringify({
+    version: 2,
+    sources: sources.map(src => ({ ...src, vendor: 'openai', resets: true })),
+    subagents: { levels: [{ id: 'l1', executors: sources.map(src =>
+      ({ id: 'codex-' + src.id, agent: 'codex', source: src.id, model: 'gpt-6.2-sol' })) }] },
+  }))
+}
+
+function resetOnlyOn(f: Fixture, other: string) {
+  const reported = usage(Math.floor(Date.now() / 1000) + 3600, 2)
   f.rpcHandler = reported.handler
   f.codexFailure = request => reported.fail(request,
     request.env?.CODEX_HOME !== other || !f.rpcCalls.some(call => call.method === consumeReset) ? usageFailure : undefined)
-  f.put(schemePath(f), JSON.stringify({
-    version: 2,
-    sources: [
-      { id: 'openai-own', vendor: 'openai', name: 'Codex', home: own, resets: true },
-      { id: 'openai-missing', vendor: 'openai', name: 'NoAuth', home: missing, resets: true },
-      { id: 'openai-other', vendor: 'openai', name: 'Third', home: other, resets: true },
-    ],
-    subagents: {
-      levels: [{
-        id: 'l1',
-        executors: [
-          { id: 'codex-own', agent: 'codex', source: 'openai-own', model: 'gpt-6.2-sol' },
-          { id: 'codex-missing', agent: 'codex', source: 'openai-missing', model: 'gpt-6.2-sol' },
-          { id: 'codex-other', agent: 'codex', source: 'openai-other', model: 'gpt-6.2-sol' },
-        ],
-      }],
-    },
-  }))
-  await f.start({ LOCALAPPDATA: localAppData })
-  await f.spawn({}, 'guard-profilestore-fallback')
-  const result = await f.step(0, 'guard-profilestore-fallback')
+}
+
+check('the default CODEX_HOME and every source on its account are protected, and unreadable auth.json fails closed', async (_, f) => {
+  const own = f.root + '/.codex'
+  const copy = f.root + '/copy-of-default'
+  const missing = f.root + '/missing-auth'
+  const other = f.root + '/other'
+  f.put(f.root + '/Local/AccountManager/codex-homes/account-2/auth.json', jwtAuthJson('acct-other'))
+  f.put(own + '/auth.json', jwtAuthJson('acct-main'))
+  f.put(copy + '/auth.json', jwtAuthJson('acct-main'))
+  f.put(other + '/auth.json', jwtAuthJson('acct-other'))
+  resetOnlyOn(f, other)
+  resetScheme(f, [
+    { id: 'openai-own', name: 'Codex', home: own },
+    { id: 'openai-copy', name: 'Copy', home: copy },
+    { id: 'openai-missing', name: 'NoAuth', home: missing },
+    { id: 'openai-other', name: 'Third', home: other },
+  ])
+  await f.start({ LOCALAPPDATA: f.root + '/Local' })
+  await f.spawn({}, 'guard-default-home')
+  const result = await f.step(0, 'guard-default-home')
   expect(f.input(result.chunks).message).toContain('done')
   expect(f.rpcCalls.filter(call => call.method === consumeReset).map(call => call.home)).toEqual([other])
   const saved = JSON.parse(f.files.get(usagePath(f))!)
-  expect(saved.sources['openai-own'].lastResetAttempt).toBeUndefined()
-  expect(saved.sources['openai-missing'].lastResetAttempt).toBeUndefined()
+  for (const id of ['openai-own', 'openai-copy', 'openai-missing']) expect(saved.sources[id]?.lastResetAttempt).toBeUndefined()
   expect(saved.sources['openai-other'].lastResetAttempt.outcome).toBe('reset')
+})
+
+check('a custom CODEX_HOME is protected by path even when its login cannot be read', async (_, f) => {
+  const custom = f.root + '/custom-codex'
+  const other = f.root + '/other'
+  f.put(custom + '/auth.json', jwtAuthJson('acct-custom'))
+  f.put(other + '/auth.json', jwtAuthJson('acct-other'))
+  resetOnlyOn(f, other)
+  resetScheme(f, [{ id: 'openai-custom', name: 'Work', home: custom + '/' }, { id: 'openai-other', name: 'Third', home: other }])
+  await f.start({ CODEX_HOME: custom })
+  await f.spawn()
+  await f.step()
+  expect(f.rpcCalls.filter(call => call.method === consumeReset).map(call => call.home)).toEqual([other])
+})
+
+for (const [name, auth] of [
+  ['the default home signs in to that account after start', () => jwtAuthJson('acct-other')],
+  ['the default login becomes unreadable', () => '{not json'],
+] as const) {
+  check(`a reset is refused when ${name}`, async (_, f) => {
+    const own = f.root + '/.codex'
+    const other = f.root + '/other'
+    f.put(own + '/auth.json', jwtAuthJson('acct-main'))
+    f.put(other + '/auth.json', jwtAuthJson('acct-other'))
+    resetOnlyOn(f, other)
+    resetScheme(f, [{ id: 'openai-other', name: 'Third', home: other }])
+    await f.start()
+    f.put(own + '/auth.json', auth())
+    await f.spawn()
+    await f.step()
+    expect(f.rpcCalls.filter(call => call.method === consumeReset)).toEqual([])
+  })
+}
+
+check('an API-key login in the default home does not block resets of other accounts', async (_, f) => {
+  const other = f.root + '/other'
+  f.put(f.root + '/.codex/auth.json', JSON.stringify({ OPENAI_API_KEY: 'sk-test' }))
+  f.put(other + '/auth.json', jwtAuthJson('acct-other'))
+  resetOnlyOn(f, other)
+  resetScheme(f, [{ id: 'openai-other', name: 'Third', home: other }])
+  await f.start()
+  await f.spawn()
+  await f.step()
+  expect(f.rpcCalls.filter(call => call.method === consumeReset).map(call => call.home)).toEqual([other])
+})
+
+check('a Codex card with model config runs the CLI default without -m and keeps its card', async (_, f) => {
+  const { main } = testAccounts(f)
+  f.put(main + '/config.toml', 'model = "gpt-6.2-sol"')
+  f.put(schemePath(f), JSON.stringify(levelsScheme(f, [{ id: 'l1', executors: [{ ...astraCard, model: 'Config' }] }])))
+  await f.start()
+  await f.spawn({}, 'plain')
+  await f.step(0, 'plain')
+  await f.spawn({ prompt: '[model: gpt-6.3-astra] tagged task' }, 'tagged')
+  await f.step(0, 'tagged')
+  expect(f.calls[0]!.argv).not.toContain('-m')
+  expect(f.calls[0]!.argv).not.toContain('config')
+  expect(f.calls.every(call => !call.argv.includes('-m'))).toBe(true)
 })
 
 check('usage.json migrates accounts.json and claude-limits.json once, recovers stale locks, and honours ORCHESTRATION_HOME', async (_, f) => {
@@ -2871,7 +2972,7 @@ check('usage.json migrates accounts.json and claude-limits.json once, recovers s
   f.put(lock, JSON.stringify({ at: Date.now() - 20_000 }))
   f.fileMtimes.set(lock, Date.now() - 20_000)
 
-  await f.start({ ...vars, ORCHESTRATION_HOME: customHome })
+  await f.start({ ...vars, CODEX_SUBAGENTS_FALLBACK: 'antigravity,copilot,local,claude', CODEX_SUBAGENTS_CLAUDE_CHAIN: 'claude-fable-5-2,claude-opus-5-5', ORCHESTRATION_HOME: customHome })
   expect(f.files.has(lock)).toBe(false)
   const migrated = JSON.parse(f.files.get(usagePath(f, customHome))!)
   expect(migrated.sources['openai-main'].exhaustedUntil).toBe(future)
@@ -3249,29 +3350,114 @@ check('disabling Claude as a leader hides routing guidance and keeps its native 
   expect(f.engineSteps.map(step => step.model)).toEqual(['claude'])
 })
 
-check('automatic routing skips Strata when it cannot start, while an explicit request stays on Strata', async (_, f) => {
+// Outside Windows the orchestration home must be an absolute POSIX path; the fake
+// filesystem maps it back onto the Windows-style test root.
+const posixHome = (f: Fixture) => '/' + f.root + '/.orchestration'
+const startLocal = (f: Fixture) => posixHome(f) + '/start-local'
+
+function strataScheme(f: Fixture, subagents: object = {}, url = 'http://127.0.0.1:8081') {
   const scheme = preferenceScheme(f, 'priority')
+  scheme.sources[3]!.url = url
   scheme.subagents.levels[0]!.executors.unshift({ id: 'strata-worker', agent: 'copilot', source: 'strata', model: 'strata/qwen4', tasks: 'all' })
   scheme.rules.selection.models.reverse().unshift({ model: 'strata/qwen4', tags: [] })
+  Object.assign(scheme.subagents, subagents)
   f.put(schemePath(f), JSON.stringify(scheme))
   f.put(f.root + '/.copilot/providers.json', providersJson(qwen))
+}
+
+check('automatic routing skips Strata when it cannot start, while an explicit request stays on Strata', async (_, f) => {
+  strataScheme(f, { autoStartLocal: true })
   f.strataHealth = () => false
-  await f.start({ LOCALAPPDATA: f.root + '/LocalAppData' })
+  await f.start({ LOCALAPPDATA: f.root + '/LocalAppData', ORCHESTRATION_HOME: posixHome(f) })
+  f.put(f.root + '/LocalAppData/Programs/llama.cpp/qwen4-server.ps1', '')
   await f.spawn({}, 'missing-script')
   await f.step(0, 'missing-script')
   expect(f.calls[0]?.argv[0]).toBe('fake-codex')
   expect(routingFrom(f.report('missing-script')).events).toEqual(expect.arrayContaining([
     expect.objectContaining({ kind: 'skipped', source: 'strata', reason: 'local-unavailable' }),
   ]))
-  f.put(f.root + '/LocalAppData/Programs/llama.cpp/qwen4-server.ps1', '')
+  expect(f.supportCalls.some(argv => argv[0] !== 'curl')).toBe(false)
+  f.put(startLocal(f), '')
   f.strataStartExitCode = 1
   await f.spawn({}, 'broken-script')
   await f.step(0, 'broken-script')
   expect(f.calls[1]?.argv[0]).toBe('fake-codex')
+  expect(f.supportCalls.filter(argv => argv[0] === startLocal(f))).toEqual([[startLocal(f)]])
   await f.spawn({ prompt: '[model: strata/qwen4] do work' }, 'explicit-local')
   await f.step(0, 'explicit-local')
   expect(f.calls).toHaveLength(2)
-  expect(f.report('explicit-local')).toContain('Strata failed to start')
+  expect(f.report('explicit-local')).toContain('Could not start the local model service')
+})
+
+for (const [name, subagents, url, runs] of [
+  ['autoStartLocal', { autoStartLocal: true }, 'http://127.0.0.1:8081', true],
+  ['legacy autoStartQwen4', { autoStartQwen4: true }, 'http://localhost:8081/v1', true],
+  ['legacy autoStartCyberfrost', { autoStartCyberfrost: true }, 'http://127.0.0.1:8081', true],
+  ['autoStartLocal false over a legacy true', { autoStartLocal: false, autoStartQwen4: true }, 'http://127.0.0.1:8081', false],
+  ['a missing flag', {}, 'http://127.0.0.1:8081', false],
+  ['a non-boolean flag', { autoStartLocal: 'yes' }, 'http://127.0.0.1:8081', false],
+  ['another port', { autoStartLocal: true }, 'http://127.0.0.1:8082', false],
+  ['a sub-path', { autoStartLocal: true }, 'http://127.0.0.1:8081/strata', false],
+] as const) {
+  check(`start-local with ${name} ${runs ? 'starts' : 'does not start'} Strata`, async (_, f) => {
+    strataScheme(f, subagents, url)
+    f.strataBase = url.replace(/\/v1$/, '').replace('localhost', '127.0.0.1')
+    let up = false
+    f.strataHealth = () => up
+    f.onStartLocal = () => { up = true }
+    f.put(startLocal(f), '')
+    await f.start({ ORCHESTRATION_HOME: posixHome(f) })
+    await f.spawn()
+    await f.step()
+    expect(f.supportCalls.filter(argv => argv[0] === startLocal(f))).toEqual(runs ? [[startLocal(f)]] : [])
+    expect(f.calls[0] && option(f.calls[0].argv, '--model')).toBe(runs ? 'strata/qwen4' : undefined)
+  })
+}
+
+check('start-local is skipped when Strata already runs and is not needed for it to work', async (_, f) => {
+  strataScheme(f, { autoStartLocal: true })
+  await f.start({ ORCHESTRATION_HOME: posixHome(f) })
+  await f.spawn({}, 'no-file')
+  await f.step(0, 'no-file')
+  f.put(startLocal(f), '')
+  await f.spawn({}, 'running')
+  await f.step(0, 'running')
+  expect(f.calls.map(call => option(call.argv, '--model'))).toEqual(['strata/qwen4', 'strata/qwen4'])
+  expect(f.supportCalls.filter(argv => argv[0] !== 'curl')).toEqual([])
+})
+
+for (const [name, path, mode] of [
+  ['a group-writable program', 'file', '-rwxrwx--- 501'],
+  ['a world-writable folder', 'dir', 'drwxrwxrwx 501'],
+  ['another user\'s program', 'file', '-rwx------ 502'],
+  ['a program that is not executable', 'file', '-rw------- 501'],
+] as const) {
+  check(`start-local refuses ${name}`, async (_, f) => {
+    strataScheme(f, { autoStartLocal: true })
+    f.strataHealth = () => false
+    f.put(startLocal(f), '')
+    f.lsModes.set(path === 'file' ? startLocal(f) : posixHome(f), mode)
+    await f.start({ ORCHESTRATION_HOME: posixHome(f) })
+    await f.spawn()
+    await f.step()
+    expect(f.supportCalls.filter(argv => argv[0] === startLocal(f))).toEqual([])
+    expect(f.calls[0]?.argv[0]).toBe('fake-codex')
+    expect(f.toasts.some(text => text.startsWith('Skipped ' + startLocal(f)))).toBe(true)
+  })
+}
+
+check('on Windows start-local.exe runs without arguments', async (_, f) => {
+  strataScheme(f, { autoStartLocal: true })
+  let up = false
+  f.strataHealth = () => up
+  f.onStartLocal = () => { up = true }
+  const exe = f.root + '/.orchestration/start-local.exe'
+  f.put(f.root + '/.orchestration/start-local', '')
+  f.put(exe, '')
+  await f.start({ OS: 'Windows_NT' })
+  await f.spawn()
+  await f.step()
+  expect(f.supportCalls.filter(argv => /start-local/.test(argv[0]!))).toEqual([[exe]])
 })
 
 check('a Strata executor checks health at the configured base when its URL includes v1', async (_, f) => {
@@ -3547,7 +3733,7 @@ check('bypassPermissions on a Claude Code card leaves the permission mode to the
   expect(f.calls).toEqual([])
 })
 
-check('native Qwen shares the launcher limit and starts the PC only after admission', async ($, f) => {
+check('native Qwen shares the launcher limit and runs start-local only after admission', async ($, f) => {
   f.gatewayUp = true
   const file = f.root + '/.orchestration/local-agents.json'
   const scheme = levelsScheme(f, [
@@ -3556,7 +3742,11 @@ check('native Qwen shares the launcher limit and starts the PC only after admiss
   Object.assign(scheme.subagents, { localLimit: 1, autoStartCyberfrost: true })
   f.put(schemePath(f), JSON.stringify(scheme))
   f.put(file, JSON.stringify({ launcher: Date.now() + 120_000 }))
-  await f.start({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:8796' })
+  f.put(startLocal(f), '')
+  let up = false
+  f.strataHealth = () => up
+  f.onStartLocal = () => { up = true }
+  await f.start({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:8796', ORCHESTRATION_HOME: posixHome(f) })
   await f.spawn({}, 'busy')
   const blocked = await f.step(0, 'busy')
   expect(blocked.result.answer).toContain('AgentProfiles (1)')
@@ -3568,7 +3758,7 @@ check('native Qwen shares the launcher limit and starts the PC only after admiss
   await f.spawn({}, 'available')
   await f.step(0, 'available')
   expect(f.engineSteps.map(s => s.model)).toEqual(['local'])
-  expect(f.supportCalls).toEqual([['/usr/bin/python3', '-I', '/Applications/AgentProfiles.app/Contents/Resources/launcher/core/start-qwen4.py']])
+  expect(f.supportCalls.filter(argv => argv[0] !== 'curl')).toEqual([[startLocal(f)]])
   expect(JSON.parse(f.files.get(file)!)).toEqual({})
 })
 
@@ -3599,7 +3789,7 @@ for (const [card, key] of [
     await f.spawn()
     const blocked = await f.step()
     const answer = blocked.result.answer || String(f.input(blocked.chunks).message)
-    expect(answer).toContain(`субагентов ${key} в настройках AgentProfiles (1)`)
+    expect(answer).toContain(`${key} subagent limit set in AgentProfiles (1)`)
     expect(answer).not.toContain('subagent failed')
     expect(f.report()).toContain('- Status: failed')
     expect(f.calls).toEqual([])
@@ -3622,7 +3812,7 @@ check('a full model stops a fallback card too instead of moving on', async (_, f
   spendSources(f, 'openai-main')
   await f.start()
   await f.spawn()
-  expect(String(f.input((await f.step()).chunks).message)).toContain('vendor/cloud:1 в настройках AgentProfiles (1)')
+  expect(String(f.input((await f.step()).chunks).message)).toContain('vendor/cloud:1 subagent limit set in AgentProfiles (1)')
   expect(f.calls).toEqual([])
 })
 
@@ -3986,9 +4176,36 @@ check('a spent Claude model or a reserve sends a levels request on along the lev
   expect(option(f.calls[1]!.argv, '-m')).toBe('gpt-6.3-astra')
 })
 
+check('without a scheme or env no fallback or Claude chain is implied, but explicit model tags still route', async (_, f) => {
+  const { vars, statePath } = testAccounts(f)
+  const until = Date.now() + 3_600_000
+  f.put(statePath, JSON.stringify({ sources: { 'openai-main': { exhaustedUntil: until }, 'openai-second': { exhaustedUntil: until } } }))
+  f.put(f.root + '/.copilot/providers.json', providersJson(qwen))
+  await f.start(vars)
+  await f.spawn({}, 'plain')
+  const plain = await f.step(0, 'plain')
+  expect(f.calls).toEqual([])
+  expect(f.engineSteps).toEqual([])
+  expect(String(f.input(plain.chunks).message)).toContain('Codex usage is exhausted')
+  expect(String(f.input(plain.chunks).message)).not.toContain('Fallbacks:')
+
+  f.refusedModels.add('claude-fable-5-2')
+  f.spentModels.add('claude-fable-5-2')
+  await f.modelStep('claude-fable-5-2')
+  expect(f.engineSteps.map(s => s.model)).toEqual(['claude-fable-5-2'])
+  expect(f.toasts.some(text => text.includes('going on with'))).toBe(false)
+
+  await f.spawn({ prompt: '[model: sonnet]\nwrite the parser' }, 'claude-tag')
+  await f.step(0, 'claude-tag')
+  expect(f.engineSteps.map(s => s.model).at(-1)).toBe('sonnet')
+  await f.spawn({ prompt: '[model: strata/qwen4]\nlist the files' }, 'byok-tag')
+  await f.step(0, 'byok-tag')
+  expect(f.calls.map(call => option(call.argv, '--model'))).toEqual(['strata/qwen4'])
+})
+
 check('without a scheme a spent Claude model still falls to the next chain model', async (_, f) => {
   f.put(usagePath(f), JSON.stringify({ sources: {}, models: { 'claude-opus-5-5': { exhaustedUntil: Date.now() + 3_600_000 } } }))
-  await f.start()
+  await f.start({ CODEX_SUBAGENTS_CLAUDE_CHAIN: 'claude-fable-5-2,claude-opus-5-5,claude-sonnet-5-5' })
   await f.spawn({ prompt: '[model: opus] write' })
   await f.step()
   expect(f.engineSteps.map(step => step.model)).toEqual(['claude-sonnet-5-5'])

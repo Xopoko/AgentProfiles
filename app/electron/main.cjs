@@ -14,16 +14,14 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const freshBuild = require('./fresh-build.cjs');
-const { historyQuery, zoomStep, savedZoom } = require('./helpers.cjs');
+const { historyQuery, zoomStep, savedZoom, profileDirectory } = require('./helpers.cjs');
 
 const languages = require('./languages.json');
 const english = require('../src/i18n/locales/en.json');
 
 const appName = 'AgentProfiles';
 app.setName(appName);
-// Keep the original profile location, including zoom and the existing browser session.
-app.setPath('userData', path.join(app.getPath('appData'), 'Оркестрация'));
-if (process.env.ORCHESTRATION_TEST_DATA) app.setPath('userData', process.env.ORCHESTRATION_TEST_DATA);
+app.setPath('userData', process.env.ORCHESTRATION_TEST_DATA || profileDirectory(app.getPath('appData')));
 const single = process.env.ORCHESTRATION_MULTI_INSTANCE === '1' || app.requestSingleInstanceLock();
 if (!single) app.quit();
 else if (process.platform === 'darwin' && app.isPackaged) app.setActivationPolicy('regular');

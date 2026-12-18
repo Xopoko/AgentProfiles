@@ -1,49 +1,50 @@
-"""The local model behind the gateway: which one fits the machine right now, and its server.
+"""The local model behind the gateway: an Anthropic-compatible server on a local port.
 
-The model runs in llama-server, which speaks the Anthropic Messages API. Before a start the
-manager reads free VRAM and RAM and whether a GPU-heavy program (Unreal Editor) is running,
-then picks the first model in the catalog that fits and lets llama-server's `--fit` place it:
-layers and MoE experts that do not fit in the VRAM left after the reserve stay in RAM, which
-is slower but leaves the GPU to the other program. A server already listening on the port is
-used as it is.
+By default the gateway only uses a server that already listens on `local.port` (llama-server,
+or any server speaking the Anthropic Messages API, possibly behind an SSH tunnel). Starting
+llama-server is opt-in: with `autoStart: true` and a non-empty `catalog`, the manager reads free
+RAM and VRAM (`nvidia-smi`, when present) and whether a GPU-heavy program from `gpuHeavy` is
+running, then starts the first catalog model whose files exist and that fits. llama-server's
+`--fit` places it: layers and MoE experts that do not fit in the VRAM left after the reserve
+stay in RAM.
 """
 import json
 import os
 import pathlib
+import shutil
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
 
-LOCALAPPDATA = os.environ.get('LOCALAPPDATA', '')
-MODELS = pathlib.Path.home() / '.lmstudio' / 'models'
-QWEN4 = MODELS / 'OpenUncensored' / 'Qwen4-35B-A3B-Uncensored-GGUF'
+STATE_DIR = pathlib.Path.home() / '.claude' / 'limit-gateway'
 DEFAULTS = {
-    'server': os.path.join(LOCALAPPDATA, 'Programs', 'llama.cpp', 'llama-server.exe'),
     'port': 8080,
+    # Exact model id the server on `port` must report from /v1/models; checked before each request.
+    'requiredAlias': None,
+    # Start llama-server when nothing answers on `port`. Off: the gateway never spawns processes.
+    'autoStart': False,
+    # llama-server executable: a path, or a name looked up on PATH.
+    'server': 'llama-server',
     'ctx': 131072,
     'parallel': 2,
     'maxTokens': 32768,
     'startSeconds': 600,
-    # VRAM left free for other programs: while a GPU-heavy program runs, and otherwise.
+    # VRAM left free for other programs: while a program from `gpuHeavy` runs, and otherwise.
     'reserveMiB': {'busy': 8192, 'idle': 1024},
-    'gpuHeavy': ['UnrealEditor.exe', 'UnrealEditor-Cmd.exe', 'UnrealEditor-Win64-DebugGame.exe'],
-    # First model that fits wins. `sizeGiB` covers weights plus what the server keeps beside them.
-    'catalog': [
-        {'alias': 'local-model-35b', 'sizeGiB': 44,
-         'args': ['-m', str(MODELS / 'LocalModels' / 'Local-Model-35B-GGUF' / 'Local-Model-35B-IQ4_XS.gguf'),
-                  '--ple', str(QWEN4 / 'Qwen4-35B-A3B-engram-Q8_0.gguf_file')]},
-        {'alias': 'qwen4-35b-a3b-uncensored', 'sizeGiB': 44,
-         'args': ['-m', str(QWEN4 / 'Qwen4-35B-A3B-Uncensored-IQ4_XS.gguf'),
-                  '--ple', str(QWEN4 / 'Qwen4-35B-A3B-engram-Q8_0.gguf_file')]},
-        {'alias': 'qwen3.8-27b', 'sizeGiB': 20,
-         'args': ['-m', str(MODELS / 'unsloth' / 'Qwen3.8-27B-GGUF' / 'Qwen3.8-27B-UD-Q4_K_M.gguf')]},
-    ],
-    'common': ['-fa', 'on', '-ctk', 'q8_0', '-ctv', 'q8_0', '--kv-unified', '--cache-ram', '16384',
-               '--load-mode', 'mmap', '-ot', 'per_layer_token_embd=CPU', '--jinja',
-               '--temp', '1.0', '--top-p', '0.95', '--top-k', '20', '--min-p', '0.0'],
-    'log': str(pathlib.Path.home() / '.claude' / 'limit-gateway' / 'llama-server.log'),
+    # Process names (e.g. "UnrealEditor.exe") that raise the VRAM reserve while they run.
+    'gpuHeavy': [],
+    # Fixed free RAM in GiB instead of probing the system; null probes.
+    'ramGiB': None,
+    # First entry that fits wins: {"alias", "sizeGiB", "args": ["-m", "~/models/x.gguf", ...]}.
+    # `sizeGiB` covers weights plus what the server keeps beside them.
+    'catalog': [],
+    # Extra llama-server arguments added to every catalog entry.
+    'common': ['-fa', 'on', '--jinja'],
+    'log': str(STATE_DIR / 'llama-server.log'),
 }
+FILE_ARGS = ('-m', '--model', '--ple', '--mmproj')
 # Request fields Claude Code sends that a local server has no use for.
 DROP_FIELDS = ('context_management', 'betas', 'metadata', 'output_config', 'mcp_servers', 'container',
                'thinking', 'service_tier', 'speed')
@@ -60,6 +61,8 @@ def configure(overrides, log):
     settings.clear()
     settings.update(DEFAULTS)
     settings.update(overrides or {})
+    settings['reserveMiB'] = {**DEFAULTS['reserveMiB'], **(settings.get('reserveMiB') or {})}
+    settings['log'] = os.path.expanduser(settings['log'])
     logger = log
 
 
@@ -76,6 +79,8 @@ def run(argv, timeout=20):
 
 
 def free_vram_mib():
+    if not shutil.which('nvidia-smi'):
+        return 0
     out = run(['nvidia-smi', '--query-gpu=memory.free', '--format=csv,noheader,nounits'])
     try:
         return int(out.split()[0])
@@ -84,16 +89,47 @@ def free_vram_mib():
 
 
 def free_ram_gib():
-    out = run(['powershell', '-NoProfile', '-Command', '(Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory'])
     try:
-        return int(out.strip()) / 1024 / 1024
-    except ValueError:
-        return 0.0
+        if os.name == 'nt':
+            import ctypes
+
+            class MemoryStatus(ctypes.Structure):
+                _fields_ = [('length', ctypes.c_ulong), ('load', ctypes.c_ulong)] + [
+                    (name, ctypes.c_ulonglong) for name in ('totalPhys', 'availPhys', 'totalPage', 'availPage',
+                                                            'totalVirtual', 'availVirtual', 'availExtended')]
+            status = MemoryStatus(length=ctypes.sizeof(MemoryStatus))
+            ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status))
+            return status.availPhys / 1024 ** 3
+        if sys.platform == 'darwin':
+            out = run(['vm_stat'])
+            page = int(out.split('page size of ')[1].split()[0])
+            pages = {k.strip(): int(v.strip(' .')) for k, v in
+                     (line.split(':', 1) for line in out.splitlines()[1:] if ':' in line)
+                     if v.strip(' .').isdigit()}
+            free = sum(pages.get(k, 0) for k in ('Pages free', 'Pages inactive', 'Pages speculative'))
+            return free * page / 1024 ** 3
+        with open('/proc/meminfo', encoding='ascii') as handle:
+            for line in handle:
+                if line.startswith('MemAvailable:'):
+                    return int(line.split()[1]) / 1024 ** 2
+    except (OSError, ValueError, IndexError, AttributeError):
+        pass
+    return 0.0
 
 
 def gpu_heavy_running(names):
-    out = run(['tasklist', '/FO', 'CSV', '/NH']).lower()
-    return [name for name in names if f'"{name.lower()}"' in out]
+    if not names:
+        return []
+    if os.name == 'nt':
+        running = {line.split('","')[0].strip('"').lower() for line in run(['tasklist', '/FO', 'CSV', '/NH']).splitlines()}
+    else:
+        running = {os.path.basename(line.strip()).lower() for line in run(['ps', '-axo', 'comm=']).splitlines()}
+    return [name for name in names if name.lower() in running]
+
+
+def entry_files(entry):
+    args = entry['args']
+    return [os.path.expanduser(args[i + 1]) for i, arg in enumerate(args[:-1]) if arg in FILE_ARGS]
 
 
 def choose(cfg, ram_gib, vram_mib, busy):
@@ -101,8 +137,7 @@ def choose(cfg, ram_gib, vram_mib, busy):
     reserve = cfg['reserveMiB']['busy' if busy else 'idle']
     usable = ram_gib + max(0, vram_mib - reserve) / 1024
     for entry in cfg['catalog']:
-        files = [entry['args'][i + 1] for i, arg in enumerate(entry['args'][:-1]) if arg in ('-m', '--ple', '--mmproj')]
-        if not all(os.path.exists(path) for path in files):
+        if not all(os.path.exists(path) for path in entry_files(entry)):
             continue
         if entry['sizeGiB'] <= usable:
             return entry, reserve
@@ -145,9 +180,19 @@ def ensure():
             alias = state['alias'] or served_alias(port) or 'local'
             state['alias'] = alias
             return {'port': port, 'alias': alias, 'maxTokens': cfg['maxTokens']}
+        if not cfg['autoStart']:
+            raise RuntimeError(f'no server on port {port} and local.autoStart is off')
+        if not cfg['catalog']:
+            raise RuntimeError('local.autoStart is on but local.catalog is empty')
+        server = shutil.which(os.path.expanduser(cfg['server']))
+        if not server:
+            raise RuntimeError(f'llama-server not found: {cfg["server"]}')
         busy = gpu_heavy_running(cfg['gpuHeavy'])
-        entry, reserve = choose(cfg, free_ram_gib(), free_vram_mib(), bool(busy))
-        argv = [cfg['server'], *entry['args'], '--alias', entry['alias'], '--host', '127.0.0.1', '--port', str(port),
+        ram = cfg['ramGiB'] if cfg.get('ramGiB') is not None else free_ram_gib()
+        entry, reserve = choose(cfg, ram, free_vram_mib(), bool(busy))
+        args = [os.path.expanduser(arg) if prev in FILE_ARGS else arg
+                for prev, arg in zip([None, *entry['args']], entry['args'])]
+        argv = [server, *args, '--alias', entry['alias'], '--host', '127.0.0.1', '--port', str(port),
                 '-c', str(cfg['ctx']), '-np', str(cfg['parallel']), '--fit', 'on', '--fit-target', str(reserve),
                 *cfg['common']]
         os.makedirs(os.path.dirname(cfg['log']), exist_ok=True)

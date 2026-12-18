@@ -2,9 +2,9 @@
 
 Run Claude Code subagents on the OpenAI Codex CLI by default. A model tag can select a BYOK model through GitHub Copilot CLI. Claude keeps planning, delegating and reviewing.
 
-[![CI](https://github.com/Xopoko/subagents-on-codex/actions/workflows/ci.yml/badge.svg)](https://github.com/Xopoko/subagents-on-codex/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/Xopoko/subagents-on-codex)](https://github.com/Xopoko/subagents-on-codex/releases/latest)
-[![License](https://img.shields.io/github/license/Xopoko/subagents-on-codex)](LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
+The mod lives in [Xopoko/AgentProfiles](https://github.com/Xopoko/AgentProfiles) under `orchestrators/claude/subagents-on-codex` and installs from the `agentprofiles` marketplace at that repository root.
 
 The mod routes delegation in the engine. A subagent runs through the selected CLI and comes back to Claude as an ordinary subagent result.
 
@@ -22,22 +22,24 @@ The mod routes delegation in the engine. A subagent runs through the selected CL
 In Claude Code, use the one-step install command (this syntax requires 2.1.275 or later):
 
 ```text
-/plugin install subagents-on-codex --marketplace Xopoko/subagents-on-codex
+/plugin install subagents-on-codex --marketplace Xopoko/AgentProfiles
 ```
 
 Or add the marketplace and install in two steps:
 
 ```text
-/plugin marketplace add Xopoko/subagents-on-codex
-/plugin install subagents-on-codex@subagents-on-codex
+/plugin marketplace add Xopoko/AgentProfiles
+/plugin install subagents-on-codex@agentprofiles
 ```
 
 From a shell:
 
 ```sh
-claude plugin marketplace add Xopoko/subagents-on-codex
-claude plugin install subagents-on-codex@subagents-on-codex
+claude plugin marketplace add Xopoko/AgentProfiles
+claude plugin install subagents-on-codex@agentprofiles
 ```
+
+From a local checkout of AgentProfiles, use its path instead of `Xopoko/AgentProfiles`, for example `claude plugin marketplace add ./AgentProfiles`.
 
 Requirements:
 
@@ -157,13 +159,26 @@ Claude's teammate messaging tools are not bridged into Codex.
 
 ### What about macOS and Linux?
 
-Both are untested. Test reports with OS and CLI versions are welcome in [issues](https://github.com/Xopoko/subagents-on-codex/issues).
+Both are untested. Test reports with OS and CLI versions are welcome in [issues](https://github.com/Xopoko/AgentProfiles/issues).
 
 ### Can agents commit?
 
 In `workspace-write`, `.git` is read-only, so sandboxed agents cannot stage or commit.
 Let Claude review and commit their changes, or set `CODEX_SUBAGENTS_SANDBOX=full-access` for writing agents that need to commit.
 Read-only agents remain read-only with that setting.
+
+## Move from the standalone marketplace
+
+Earlier releases were installed from the `Xopoko/subagents-on-codex` marketplace. Switch to the AgentProfiles marketplace:
+
+```text
+/plugin uninstall subagents-on-codex@subagents-on-codex
+/plugin marketplace remove subagents-on-codex
+/plugin marketplace add Xopoko/AgentProfiles
+/plugin install subagents-on-codex@agentprofiles
+```
+
+`CODEX_SUBAGENTS_*` variables, the AgentProfiles scheme, Copilot `providers.json`, reports and debug logs live outside the plugin folder and keep working.
 
 ## Upgrade from codex-subagents
 
@@ -172,8 +187,8 @@ Before 0.9.0, the plugin and marketplace were called `codex-subagents`. Remove t
 ```text
 /plugin uninstall codex-subagents@codex-subagents
 /plugin marketplace remove codex-subagents
-/plugin marketplace add Xopoko/subagents-on-codex
-/plugin install subagents-on-codex@subagents-on-codex
+/plugin marketplace add Xopoko/AgentProfiles
+/plugin install subagents-on-codex@agentprofiles
 ```
 
 Existing `CODEX_SUBAGENTS_*` variables, report paths and debug log paths keep their names.
@@ -183,7 +198,7 @@ See the [0.9.0 changes](CHANGELOG.md#090--2026-11-16).
 
 ## Development
 
-From the repository root:
+From `orchestrators/claude/subagents-on-codex` in AgentProfiles:
 
 ```sh
 claude plugin test plugins/subagents-on-codex

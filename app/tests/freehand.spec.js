@@ -44,7 +44,7 @@ test('FreeHand runs only its own model and only on a local Strata, the other Str
   }
   expect(modelEfforts(MODEL, 'freehand', catalog)).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
   expect(defaultEffortFor(MODEL, 'freehand', catalog)).toBe('low');
-  expect(modelEfforts('local-model-35b', 'freehand', catalog)).toEqual([]);
+  expect(modelEfforts('custom-model-35b', 'freehand', catalog)).toEqual([]);
   expect(modelEfforts('qwen4', 'copilot', catalog)).toEqual([]);
   expect(LEADERS.has('freehand')).toBe(false);
 

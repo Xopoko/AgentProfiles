@@ -61,6 +61,7 @@ CONFIG.write_text(json.dumps({
     'listen': '127.0.0.1:0',
     'upstream': f'http://127.0.0.1:{ANTHROPIC.server_address[1]}',
     'claudeChain': ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5'],
+    'localFallback': True,
     'log': str(CONFIG.parent / 'gateway.log'),
 }), encoding='utf-8')
 os.environ['LIMIT_GATEWAY_CONFIG'] = str(CONFIG)
@@ -103,6 +104,16 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(Fake.seen[0]['max_tokens'], 64000)
         self.assertEqual(LocalFake.seen, [])
 
+    def test_default_does_not_switch_models_or_cache_a_refusal(self):
+        model = 'chosen-by-client'
+        Fake.limited.add(model)
+        with patch.dict(gateway.CONFIG, claudeChain=gateway.DEFAULTS['claudeChain'], localFallback=gateway.DEFAULTS['localFallback']):
+            self.assertEqual(post(model)[0], 429)
+            Fake.limited.clear()
+            self.assertEqual(post(model)[0], 200)
+        self.assertEqual([b['model'] for b in Fake.seen], [model, model])
+        self.assertEqual(LocalFake.seen, [])
+
     def test_moves_to_next_claude_model_and_remembers_the_limit(self):
         Fake.limited.add('claude-fable-5-2')
         status, text = post('claude-fable-5-2')
@@ -110,6 +121,19 @@ class GatewayTest(unittest.TestCase):
         self.assertIn('claude-opus-5-5', text)
         post('claude-fable-5-2')
         self.assertEqual([b['model'] for b in Fake.seen], ['claude-fable-5-2', 'claude-opus-5-5', 'claude-opus-5-5'])
+
+    def test_codex_lead_ignores_cached_limits_for_existing_terminals_but_keeps_local(self):
+        scheme = CONFIG.parent / 'scheme.json'
+        self.addCleanup(scheme.unlink, missing_ok=True)
+        scheme.write_text('{"orchestrators":[{"agent":"codex"},{"agent":"claude-code","off":true}]}', encoding='utf-8')
+        model = 'claude-fable-5-2'
+        gateway.EXHAUSTION.mark(model, {})
+        self.assertIn(model, post(model)[1])
+        Fake.limited.add(model)
+        self.assertEqual(post(model)[0], 429)
+        self.assertEqual(post('local')[0], 200)
+        self.assertEqual([req['model'] for req in Fake.seen], [model, model])
+        self.assertEqual([req['model'] for req in LocalFake.seen], ['qwen4-test'])
 
     def test_existing_session_bypasses_routing_while_disabled(self):
         scheme = CONFIG.parent / 'scheme.json'
@@ -123,6 +147,19 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(gateway.EXHAUSTION.until, {})
         scheme.write_text('{}', encoding='utf-8')
         self.assertIn('claude-opus-5-5', post(model)[1])
+
+    def test_scheme_integration_can_be_switched_off(self):
+        scheme = CONFIG.parent / 'scheme.json'
+        self.addCleanup(scheme.unlink, missing_ok=True)
+        scheme.write_text('{"disabled":true}', encoding='utf-8')
+        self.assertTrue(gateway.bypass_claude_routing())
+        with patch.dict(gateway.CONFIG, orchestrationScheme=None):
+            self.assertFalse(gateway.bypass_claude_routing())
+        other = CONFIG.parent / 'other-scheme.json'
+        self.addCleanup(other.unlink, missing_ok=True)
+        other.write_text('{}', encoding='utf-8')
+        with patch.dict(gateway.CONFIG, orchestrationScheme=str(other)):
+            self.assertFalse(gateway.bypass_claude_routing())
 
     def test_goes_local_when_every_claude_model_is_out(self):
         Fake.limited.update({'claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5'})
@@ -189,6 +226,43 @@ class GatewayTest(unittest.TestCase):
         self.assertTrue(gateway.is_usage_limit(429, b'{"error": {"type": "rate_limit_error"}}'))
 
 
+class DefaultsTest(unittest.TestCase):
+    """Defaults work on any machine and never start or probe anything."""
+
+    def test_defaults_name_no_machine_specific_paths(self):
+        text = json.dumps([gateway.DEFAULTS, localmodel.DEFAULTS])
+        for marker in ('LOCALAPPDATA', '.lmstudio', '.exe', 'Unreal', 'D:\\\\', 'Python311'):
+            self.assertNotIn(marker, text)
+        self.assertFalse(gateway.DEFAULTS['localFallback'])
+        self.assertFalse(localmodel.DEFAULTS['autoStart'])
+        self.assertEqual((localmodel.DEFAULTS['catalog'], localmodel.DEFAULTS['gpuHeavy']), ([], []))
+
+    def test_default_local_model_never_spawns_or_probes(self):
+        with patch.dict(localmodel.settings, clear=True), patch.dict(localmodel.state), \
+                patch.object(localmodel, 'health', return_value=False), \
+                patch.object(localmodel.subprocess, 'run') as run, patch.object(localmodel.subprocess, 'Popen') as popen:
+            localmodel.configure(None, lambda text: None)
+            with self.assertRaisesRegex(RuntimeError, 'autoStart is off'):
+                real_ensure()
+            localmodel.configure({'autoStart': True}, lambda text: None)
+            with self.assertRaisesRegex(RuntimeError, 'catalog is empty'):
+                real_ensure()
+        run.assert_not_called()
+        popen.assert_not_called()
+
+    def test_partial_reserve_override_keeps_the_other_value(self):
+        with patch.dict(localmodel.settings, clear=True):
+            localmodel.configure({'reserveMiB': {'busy': 4096}, 'log': '~/x.log'}, lambda text: None)
+            self.assertEqual(localmodel.settings['reserveMiB'], {'busy': 4096, 'idle': 1024})
+            self.assertFalse(localmodel.settings['log'].startswith('~'))
+
+    def test_gateway_runs_without_a_config_file(self):
+        with patch.dict(os.environ, LIMIT_GATEWAY_CONFIG=str(CONFIG.parent / 'missing.json')):
+            config = gateway.load_config()
+        self.assertEqual(config['upstream'], 'https://api.anthropic.com')
+        self.assertFalse(config['localFallback'])
+
+
 class ChooseTest(unittest.TestCase):
     def setUp(self):
         self.dir = pathlib.Path(tempfile.mkdtemp())
@@ -209,6 +283,11 @@ class ChooseTest(unittest.TestCase):
         self.assertEqual((entry['alias'], reserve), ('small', 8192))
         entry, _ = localmodel.choose(self.cfg, ram_gib=30, vram_mib=20000, busy=False)
         self.assertEqual(entry['alias'], 'big')
+
+    def test_catalog_paths_may_start_with_home(self):
+        cfg = dict(self.cfg, catalog=[{'alias': 'home', 'sizeGiB': 1, 'args': ['-m', '~/small.gguf']}])
+        with patch.dict(os.environ, HOME=str(self.dir), USERPROFILE=str(self.dir)):
+            self.assertEqual(localmodel.choose(cfg, ram_gib=4, vram_mib=0, busy=False)[0]['alias'], 'home')
 
     def test_reports_when_nothing_fits(self):
         with self.assertRaisesRegex(RuntimeError, 'no catalog model fits'):

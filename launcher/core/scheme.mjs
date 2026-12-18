@@ -2,16 +2,15 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { applyOrchestrators } from './apply.mjs';
-import { accountIdFromCodexAuth } from './seed.mjs';
-import { createContext, isBusy, readJsonFile, retryBusy, writeFileAtomic } from './paths.mjs';
-import { seedScheme } from './seed.mjs';
+import { accountIdFromCodexAuth, EFFORTS, seedScheme } from './seed.mjs';
+import { createContext, isBusy, normPathKey, readJsonFile, retryBusy, writeFileAtomic } from './paths.mjs';
 import { MAX_LOCAL, validLimit } from './parallel.mjs';
 import { message } from './messages.mjs';
 
 export const SOURCE_KINDS = new Set(['subscription', 'api', 'local']);
 export const SANDBOX_MODES = new Set(['workspace-write', 'full-access', 'read-only']);
 export const TASK_SCOPES = new Set(['all', 'writers', 'read-only']);
-export const EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'config']);
+export { EFFORTS };
 
 const KNOWN_TOP_KEYS = new Set(['version', 'disabled', 'sources', 'orchestrators', 'subagents', 'rules']);
 
@@ -24,9 +23,8 @@ function isNonEmptyString(value) {
 }
 
 /**
- * Sources signed in to Main's ChatGPT account: the Main source itself, and any other
- * Codex home logged in to the same account. Main is the source named or id'd main, or,
- * without one, the ProfileStore `account-2` home. Such sources must never be reset.
+ * Protect the current Codex home, its other sign-ins and legacy Main sources.
+ * The home stays protected even if its label changes or it is absent from the list.
  * @param {object} scheme
  * @param {ReturnType<typeof createContext>} ctx
  * @returns {Promise<{ main: Set<string>, unknown: Set<string> }>}
@@ -37,13 +35,15 @@ export async function mainAccountSources(scheme, ctx) {
   );
   const homeOf = (s) => (typeof s.home === 'string' && s.home.trim() ? s.home.trim() : ctx.codexHome);
   const ids = new Map(await Promise.all(sources.map(async (s) => [s.id, await accountIdFromCodexAuth(homeOf(s))])));
-  const named = sources.filter((s) => isMainSource(s));
-  const mainIds = new Set(named.map((s) => ids.get(s.id)).filter(Boolean));
-  if (named.length === 0) {
-    const fallback = await accountIdFromCodexAuth(path.join(ctx.profileStoreHomesDir, 'account-2'));
-    if (fallback) mainIds.add(fallback);
+  const ownKey = normPathKey(ctx.codexHome, ctx.platform);
+  const own = sources.filter(s => normPathKey(homeOf(s), ctx.platform) === ownKey);
+  const protectedSources = new Set([...own, ...sources.filter(isMainSource)]);
+  const mainIds = new Set([...protectedSources].map(s => ids.get(s.id)).filter(Boolean));
+  if (!own.length) {
+    const current = await accountIdFromCodexAuth(ctx.codexHome);
+    if (current) mainIds.add(current);
   }
-  const main = new Set(named.map((s) => s.id));
+  const main = new Set([...protectedSources].map(s => s.id));
   const unknown = new Set();
   for (const s of sources) {
     const id = ids.get(s.id);
@@ -211,8 +211,8 @@ export function validateScheme(scheme) {
         Object.entries(sub.modelLimits).some(([model, limit]) => !isNonEmptyString(model) || !validLimit(limit)))) {
         problems.push(message('core.modelLimitRange', 'Лимит субагентов для каждой модели должен быть целым числом от 1 до 64.'));
       }
-      if ([sub.autoStartQwen4, sub.autoStartCyberfrost].some(value => value !== undefined && typeof value !== 'boolean')) {
-        problems.push(message('core.autoStartBoolean', 'Флаг автозапуска Qwen 4 должен быть логическим значением.'));
+      if ([sub.autoStartLocal, sub.autoStartQwen4, sub.autoStartCyberfrost].some(value => value !== undefined && typeof value !== 'boolean')) {
+        problems.push(message('core.autoStartBoolean', 'Флаг автозапуска локальной модели должен быть логическим значением.'));
       }
       if (sub.enabled !== undefined && typeof sub.enabled !== 'boolean') {
         problems.push(message('core.subagentsEnabledBoolean', 'subagents.enabled должен быть true или false.'));
@@ -523,7 +523,7 @@ export async function saveScheme(scheme, etag, envOpts, opts = {}) {
   if (problems.length === 0) {
     const { main, unknown } = await mainAccountSources(scheme, ctx);
     for (const s of scheme.sources.filter((src) => src.resets === true && !src.off)) {
-      if (main.has(s.id) && !isMainSource(s)) problems.push(message('core.resetsMainAccount', 'Источник «{name}» вошёл в тот же аккаунт, что Main: ресеты для него запрещены.', { name: s.name ?? s.id }));
+      if (main.has(s.id) && !isMainSource(s)) problems.push(message('core.resetsMainAccount', 'Источник «{name}» использует основной аккаунт: ресеты для него запрещены.', { name: s.name ?? s.id }));
       else if (s.vendor === 'openai' && unknown.has(s.id)) problems.push(message('core.resetsAccountUnknown', 'Не удалось узнать аккаунт источника «{name}»: ресеты для него нельзя включить.', { name: s.name ?? s.id }));
     }
   }

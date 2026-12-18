@@ -8,21 +8,17 @@ import {
   readTextFile,
 } from './paths.mjs';
 
+export const EFFORTS = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'config']);
 export const CLAUDE_MODELS = [
   'claude-fable-5-2',
   'claude-opus-5-5',
   'claude-sonnet-5-5',
   'claude-haiku-5-5',
 ];
-export const DEFAULT_CLAUDE_CHAIN = CLAUDE_MODELS.slice(0, 3);
+export const DEFAULT_CLAUDE_CHAIN = [];
 export const DEFAULT_CLAUDE_WRITER_MODEL = 'claude-sonnet-5-5';
-export const DEFAULT_FALLBACKS = ['antigravity', 'copilot', 'local', 'claude'];
+export const DEFAULT_FALLBACKS = [];
 export const DEFAULT_STRATA_URL = 'http://127.0.0.1:8081';
-
-const KNOWN_HOME_NAMES = {
-  'account-2': 'Main',
-  second: 'Second',
-};
 
 /**
  * Convert an arbitrary account/folder name to a clean lowercase slug.
@@ -140,9 +136,9 @@ function extractRuleEffort(text) {
 }
 
 /**
- * Parse the `# Сабагенты` section of CLAUDE.md into `{ guide, models }`.
+ * Parse the Subagents section of CLAUDE.md into `{ guide, models }`.
  * - `models`: from `- \`slug\` — description` bullets with their extracted effort.
- * - `guide`: the rest of the section as clean markdown (without the `# Сабагенты` heading).
+ * - `guide`: the rest of the section as clean markdown (without the heading).
  *
  * @param {string | null} markdown
  * @returns {{ guide: string, models: Array<{ model: string, effort?: string, when: string }> }}
@@ -150,17 +146,18 @@ function extractRuleEffort(text) {
 export function parseClaudeMdRules(markdown) {
   if (!markdown) return { guide: '', models: [] };
 
-  const headingMatch = /^# Сабагенты[ \t]*\r?$/m.exec(markdown);
+  markdown = markdown.replace(/\r\n?/g, '\n');
+  const headingMatch = /^(#{1,6})[ \t]+(?:Subagents|С[ау]багенты)[ \t]*$/im.exec(markdown);
   if (!headingMatch) return { guide: '', models: [] };
 
   const bodyStart = headingMatch.index + headingMatch[0].length;
   const afterHeading = markdown.slice(bodyStart);
-  const nextHeading = /\r?\n# /.exec(afterHeading);
+  const nextHeading = new RegExp('\\n#{1,' + headingMatch[1].length + '}[ \\t]').exec(afterHeading);
   const sectionBody = nextHeading ? afterHeading.slice(0, nextHeading.index) : afterHeading;
 
   const models = [];
   const keptLines = [];
-  const bulletRe = /^\s*-\s+`([a-z0-9._/-]+)`\s+—\s+(.+)$/i;
+  const bulletRe = /^\s*-\s+`([a-z0-9._/-]+)`\s+[—–-]\s+(.+)$/i;
 
   for (const line of sectionBody.split(/\r?\n/)) {
     const m = bulletRe.exec(line);
@@ -203,32 +200,31 @@ export async function readStrataUrl(ctx) {
 }
 
 /**
- * Discover ProfileStore codex-homes subdirectories.
+ * Discover profiles only in a directory the user selected.
  * @param {ReturnType<typeof createContext>} ctx
- * @returns {Promise<Array<{ name: string, dirName: string, home: string }>>}
+ * @returns {Promise<Array<{ name: string, home: string }>>}
  */
-export async function discoverProfileStoreHomes(ctx) {
-  if (!(await isDir(ctx.profileStoreHomesDir))) return [];
+export async function discoverCodexHomes(ctx) {
+  if (!ctx.codexHomesDir || !(await isDir(ctx.codexHomesDir))) return [];
   let entries;
   try {
-    entries = await fs.readdir(ctx.profileStoreHomesDir, { withFileTypes: true });
+    entries = await fs.readdir(ctx.codexHomesDir, { withFileTypes: true });
   } catch {
     return [];
   }
   const found = [];
   for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
     if (!entry.isDirectory()) continue;
-    const home = path.join(ctx.profileStoreHomesDir, entry.name);
-    const name = KNOWN_HOME_NAMES[entry.name] ?? entry.name;
-    found.push({ name, dirName: entry.name, home });
+    const home = path.join(ctx.codexHomesDir, entry.name);
+    found.push({ name: entry.name, home });
   }
   return found;
 }
 
 /**
  * Build an initial v2 orchestration scheme from today's environment variables,
- * ~/.claude/settings.json, Windows user environment, ProfileStore codex-homes,
- * ~/.codex/config.toml, and ~/.claude/CLAUDE.md (`# Сабагенты`).
+ * ~/.claude/settings.json, Windows user environment, optional additional profiles,
+ * ~/.codex/config.toml, and ~/.claude/CLAUDE.md (Subagents).
  *
  * @param {import('./paths.mjs').CoreContextOptions} [envOpts]
  */
@@ -250,7 +246,6 @@ export async function seedScheme(envOpts) {
     claudeChainRaw,
     ownConfig,
     claudeMdText,
-    strataUrl,
     discoveredHomes,
   ] = await Promise.all([
     get('CODEX_SUBAGENTS'),
@@ -266,8 +261,7 @@ export async function seedScheme(envOpts) {
     get('CODEX_SUBAGENTS_CLAUDE_CHAIN'),
     readCodexConfigModel(ctx.codexHome),
     readTextFile(ctx.claudeMdPath),
-    readStrataUrl(ctx),
-    discoverProfileStoreHomes(ctx),
+    discoverCodexHomes(ctx),
   ]);
 
   const enabled = enabledRaw !== 'off';
@@ -293,7 +287,7 @@ export async function seedScheme(envOpts) {
       if (name && home) accounts.push({ name, home });
     }
   } else {
-    // A current home that is a ProfileStore home keeps its name, so Main stays protected.
+    // Reuse the profile label if the current home is in the configured directory.
     const currentKey = normPathKey(ctx.codexHome, ctx.platform);
     const known = discoveredHomes.find((h) => normPathKey(h.home, ctx.platform) === currentKey);
     accounts = [{ name: known?.name ?? 'Codex', home: ctx.codexHome }];
@@ -339,16 +333,16 @@ export async function seedScheme(envOpts) {
       name: acc.name,
       home: acc.home,
     };
-    if (allowsResets(acc.name)) source.resets = true;
+    if (!isOwn && allowsResets(acc.name)) source.resets = true;
     sources.push(source);
     seenHomeKeys.add(homeKey);
     accountSources.push({ sourceId: id, name: acc.name, home: acc.home });
   }
 
-  // Add any extra discovered ProfileStore homes not already configured, switched off.
+  // Add extra discovered homes not already configured, switched off.
   for (const homeEntry of discoveredHomes) {
     const key = normPathKey(homeEntry.home, ctx.platform);
-    if (seenHomeKeys.has(key)) continue;
+    if (key === ownKey || seenHomeKeys.has(key)) continue;
     const id = allocateId(`openai-${slugify(homeEntry.name)}`);
     sources.push({
       id,
@@ -376,156 +370,55 @@ export async function seedScheme(envOpts) {
     seenHomeKeys.add(ownKey);
   }
 
-  // Non-OpenAI sources
-  sources.push(
-    { id: 'anthropic', kind: 'subscription', vendor: 'anthropic', name: 'Claude' },
-    { id: 'google', kind: 'subscription', vendor: 'google', name: 'Google AI' },
-    { id: 'github', kind: 'subscription', vendor: 'github', name: 'Copilot' },
-    { id: 'strata', kind: 'local', vendor: 'strata', name: 'Strata', url: strataUrl },
-    { id: 'openrouter', kind: 'api', vendor: 'openrouter', name: 'OpenRouter', keyEnv: 'OPENROUTER_API_KEY', off: true },
-  );
-
-  // Orchestrators
-  const chainStr = (claudeChainRaw || '').trim();
-  const chosenChain =
-    chainStr.toLowerCase() === 'off'
-      ? []
-      : chainStr
-        ? [...new Set(chainStr.split(',').map((m) => m.trim()).filter(Boolean))]
-        : DEFAULT_CLAUDE_CHAIN;
-
-  const claudeOrchModels = [
-    ...chosenChain.map((model) => ({ model })),
-    ...CLAUDE_MODELS.filter((m) => !chosenChain.includes(m)).map((model) => ({ model, off: true })),
-  ];
-
-  const codexOrchModel = ownConfig.model || 'gpt-6.2-astra';
-  const codexOrchEffort = ownConfig.effort || (ownConfig.model ? undefined : 'high');
-  const codexOrchModelEntry = { model: codexOrchModel };
-  if (codexOrchEffort) codexOrchModelEntry.effort = codexOrchEffort;
-
+  // The two primary switches need account references, even before sign-in.
+  // Keep them off until the user explicitly connects the corresponding CLI.
+  sources.push({ id: 'anthropic', kind: 'subscription', vendor: 'anthropic', name: 'Claude' });
+  const chain = (claudeChainRaw || '').trim();
+  const claudeModels = chain && chain.toLowerCase() !== 'off'
+    ? [...new Set(chain.split(',').map(model => model.trim()).filter(Boolean))]
+    : DEFAULT_CLAUDE_CHAIN;
   const orchestrators = [
+    { id: 'codex', agent: 'codex', source: ownSourceId, models: [], off: true },
     {
-      id: 'claude',
-      agent: 'claude-code',
-      source: 'anthropic',
-      models: claudeOrchModels,
-    },
-    {
-      id: 'codex',
-      agent: 'codex',
-      source: ownSourceId,
-      models: [codexOrchModelEntry],
-      off: true,
+      id: 'claude', agent: 'claude-code', source: 'anthropic',
+      models: claudeModels.map(model => ({ model })),
+      ...(!claudeModels.length && { off: true }),
     },
   ];
 
-  // Subagent levels
+  // Do not pin a model from a different account or invent a model ID for a
+  // new installation. "config" leaves the choice to the CLI at launch.
   const pinnedModel = (modelRaw || '').trim();
   const pinnedEffort = (effortRaw || '').trim();
-  const codexSubModel =
-    pinnedModel && pinnedModel !== 'config' ? pinnedModel : ownConfig.model || 'gpt-6.2-sol';
-  const codexSubEffort =
-    pinnedEffort && pinnedEffort !== 'config' ? pinnedEffort : ownConfig.effort || undefined;
-
-  const usedExecIds = new Set();
-  const allocExecId = (base) => {
-    let candidate = base;
-    let n = 2;
-    while (usedExecIds.has(candidate)) candidate = `${base}-${n++}`;
-    usedExecIds.add(candidate);
-    return candidate;
-  };
-
-  const l1Executors = accountSources.map((acc) => {
-    const exec = {
-      id: allocExecId(`codex-${slugify(acc.name)}`),
-      agent: 'codex',
-      source: acc.sourceId,
-      model: codexSubModel,
+  const executors = await Promise.all(accountSources.map(async (account) => {
+    const config = account.sourceId === ownSourceId ? ownConfig : await readCodexConfigModel(account.home);
+    const model = pinnedModel && pinnedModel !== 'config' ? pinnedModel : config.model || 'config';
+    const effort = pinnedEffort && pinnedEffort !== 'config' ? pinnedEffort : config.effort;
+    return {
+      id: 'codex-' + account.sourceId.slice('openai-'.length), agent: 'codex', source: account.sourceId,
+      model, ...(EFFORTS.has(effort) && { effort }), clean,
     };
-    if (codexSubEffort) exec.effort = codexSubEffort;
-    exec.clean = clean;
-    return exec;
-  });
-
-  // Fallbacks -> levels l2, l3, l4
-  const chosenFallbacks =
-    fallbackRaw === undefined
-      ? DEFAULT_FALLBACKS
-      : [
-          ...new Set(
-            fallbackRaw
-              .split(',')
-              .map((s) => s.trim().toLowerCase())
-              .filter((s) => DEFAULT_FALLBACKS.includes(s)),
-          ),
-        ];
-
-  const copilotModel = (copilotModelRaw || '').trim() || 'auto';
-  const claudeWriterModel = (claudeModelRaw || '').trim() || DEFAULT_CLAUDE_WRITER_MODEL;
-
-  const isFbEnabled = (name) => chosenFallbacks.includes(name);
-  const fbPos = (name) => {
-    const idx = chosenFallbacks.indexOf(name);
-    return idx === -1 ? 999 : idx;
-  };
-
-  const agyExec = {
-    id: allocExecId('agy'),
-    agent: 'antigravity',
-    source: 'google',
-    model: 'gemini-4-neon-high',
-    ...(isFbEnabled('antigravity') ? {} : { off: true }),
-  };
-  const copilotExec = {
-    id: allocExecId('copilot'),
-    agent: 'copilot',
-    source: 'github',
-    model: copilotModel,
-    ...(isFbEnabled('copilot') ? {} : { off: true }),
-  };
-  const qwenExec = {
-    id: allocExecId('qwen'),
-    agent: 'copilot',
-    source: 'strata',
-    model: 'qwen4',
-    ...(isFbEnabled('local') ? {} : { off: true }),
-  };
-  const claudeWritersExec = {
-    id: allocExecId('claude-writers'),
-    agent: 'claude-code',
-    source: 'anthropic',
-    model: claudeWriterModel,
-    tasks: 'writers',
-    ...(isFbEnabled('claude') ? {} : { off: true }),
-  };
-  const claudeLocalExec = {
-    id: allocExecId('claude-local'),
-    agent: 'claude-code',
-    source: 'strata',
-    model: 'local',
-    tasks: 'read-only',
-    ...(isFbEnabled('claude') ? {} : { off: true }),
-  };
-
-  // Order l2 pair according to chosenFallbacks relative order
-  const l2Execs =
-    fbPos('copilot') < fbPos('antigravity') ? [copilotExec, agyExec] : [agyExec, copilotExec];
-
-  const fallbackGroups = [
-    { key: 'cli', order: Math.min(fbPos('antigravity'), fbPos('copilot')), defaultIdx: 0, executors: l2Execs },
-    { key: 'local', order: fbPos('local'), defaultIdx: 1, executors: [qwenExec] },
-    { key: 'claude', order: fbPos('claude'), defaultIdx: 2, executors: [claudeWritersExec, claudeLocalExec] },
-  ].sort((a, b) => a.order - b.order || a.defaultIdx - b.defaultIdx);
-
-  const levels = [
-    { id: 'l1', executors: l1Executors },
-    ...fallbackGroups.map((group, idx) => ({
-      id: `l${idx + 2}`,
-      executors: group.executors,
-    })),
-  ];
+  }));
+  const levels = [{ id: 'l1', executors }];
+  // Only opt in to a second provider when the user explicitly requested it.
+  const fallbacks = new Set(fallbackRaw ? fallbackRaw.split(',').map(s => s.trim().toLowerCase()) : DEFAULT_FALLBACKS);
+  for (const name of fallbacks) {
+    let executor;
+    if (name === 'antigravity') {
+      sources.push({ id: 'google', kind: 'subscription', vendor: 'google', name: 'Google AI' });
+      executor = { id: 'agy', agent: 'antigravity', source: 'google', model: 'gemini-4-neon-high' };
+    } else if (name === 'copilot') {
+      sources.push({ id: 'github', kind: 'subscription', vendor: 'github', name: 'Copilot' });
+      executor = { id: 'copilot', agent: 'copilot', source: 'github', model: copilotModelRaw?.trim() || 'auto' };
+    } else if (name === 'local') {
+      sources.push({ id: 'strata', kind: 'local', vendor: 'strata', name: 'Strata', url: await readStrataUrl(ctx) });
+      executor = { id: 'qwen', agent: 'copilot', source: 'strata', model: 'qwen4' };
+    } else if (name === 'claude') {
+      executor = { id: 'claude-writers', agent: 'claude-code', source: 'anthropic',
+        model: claudeModelRaw?.trim() || DEFAULT_CLAUDE_WRITER_MODEL, tasks: 'writers' };
+    } else continue;
+    levels.push({ id: 'l' + (levels.length + 1), executors: [executor] });
+  }
 
   const rules = parseClaudeMdRules(claudeMdText);
 

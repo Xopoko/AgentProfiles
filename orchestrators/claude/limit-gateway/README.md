@@ -1,56 +1,99 @@
 # limit-gateway
 
-Локальный шлюз между Claude Code и API Anthropic. Нужен, чтобы оркестратор продолжал работу, когда у Claude кончился лимит, а субагенты могли работать на локальной модели внутри Claude Code, без отдельного CLI.
+A local gateway between Claude Code and the Anthropic API. When a Claude model hits its usage limit, the orchestrator keeps working on another Claude model, and optionally on a local model. Subagents can also run on a local model inside Claude Code itself, without a separate CLI.
 
-## Что делает
+Python 3 standard library only. It runs on macOS, Linux and Windows and needs no particular paths, tools or models. With no config file it forwards Claude requests as received. Only explicit local model names go to the local server. Process startup and GPU probing are opt-in.
 
-- Запросы к Claude проходят через шлюз без изменений, в том числе вход по подписке.
-- Если Anthropic отказывает по лимиту (429), тот же запрос уходит на следующую модель из `claudeChain`: по умолчанию Fable 5.2, затем Opus 5.5, затем Sonnet 5.5. Исчерпанную модель шлюз запоминает до времени сброса из ответа или на 30 минут.
-- Когда кончились все модели Claude, запрос уходит в локальную модель. llama-server понимает API Anthropic, поэтому у модели остаются системный промпт, инструменты и субагенты Claude Code.
-- Запрос с моделью `local` (или `qwen4`, или `local/…`) сразу идёт в локальную модель. Так мод `subagents-on-codex` запускает субагентов с тегом `[model: local]`.
+## What it does
 
-## Какая локальная модель
+- Passes Claude requests through unchanged, including subscription sign-in.
+- If you configure `claudeChain`, the gateway retries usage limits (429) with the next model in your list. It remembers the exhausted model until the reset time in the response, or for `exhaustedMinutes` (30) if the response has none.
+- When every Claude model is out, it returns the 429 to Claude Code. With `localFallback: true` it sends the request to the local model instead.
+- A request for model `local`, `qwen4` (`localAliases`) or `local/…` goes straight to the local model. The `subagents-on-codex` mod uses this to run subagents tagged `[model: local]`.
 
-Перед запуском шлюз смотрит на свободную видеопамять (`nvidia-smi`) и RAM и проверяет, работает ли Unreal Editor. Из каталога в `localmodel.py` выбирается первая модель, у которой есть файлы и которая помещается в RAM плюс доступную часть видеопамяти. llama-server с `--fit` сам решает, какие слои и эксперты MoE пойдут на видеокарту.
+## Configuration
 
-Запас видеопамяти, который остаётся другим программам: 8 ГБ, пока работает Unreal, иначе 1 ГБ. Qwen4-35B-A3B — модель MoE, примерно 3B активных параметров. Её экспертов можно держать в RAM, а на видеокарте оставить несколько гигабайт. Это медленнее, но не мешает тестам UE5. Сейчас в каталоге уже скачанные модели: Local-Model-35B и Qwen4-35B-A3B-Uncensored (IQ4_XS, с n-gram таблицей, около 44 ГБ) и Qwen3.8-27B (около 20 ГБ). Если на порту 8080 уже работает сервер, шлюз берёт его.
+The gateway reads `config.json` next to `gateway.py`. To use another file, set `LIMIT_GATEWAY_CONFIG` to its path. `~` is expanded. All keys are optional:
 
-## Запуск
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `listen` | `127.0.0.1:8796` | Address the gateway listens on. |
+| `upstream` | `https://api.anthropic.com` | Anthropic API base URL. |
+| `claudeChain` | `[]` | Models to try, in order, after the requested model runs out. |
+| `exhaustedMinutes` | `30` | How long a model counts as exhausted when the response has no reset time. |
+| `localFallback` | `false` | Send Claude requests to the local model once the whole chain is out. |
+| `localAliases` | `["local", "qwen4"]` | Model names that go straight to the local model. |
+| `log` | `~/.claude/limit-gateway/gateway.log` | Gateway log. Respects `CLAUDE_CONFIG_DIR`. |
+| `orchestrationScheme` | `"auto"` | AgentProfiles integration, see below. |
+| `local` | `{}` | Local model server, see below. |
 
-```powershell
-& D:\Examples\AgentProfiles\orchestrators\claude\limit-gateway\start-gateway.ps1
-```
+### Local model (optional)
 
-Шлюз слушает `127.0.0.1:8796`. Состояние: `http://127.0.0.1:8796/gateway/health` — сколько запросов ушло в Anthropic, сколько переведено на другую модель Claude и сколько на локальную, какие модели упёрлись в лимит. Журнал: `~/.claude/limit-gateway/gateway.log`, журнал llama-server — рядом. Если поток ответа оборвался, шлюз пишет в журнал `stream cut` и закрывает соединение, чтобы Claude Code сразу повторил запрос. Настройки можно переопределить в `config.json` рядом со скриптом (ключи как в `DEFAULTS` в `gateway.py`; локальная модель — в `local`).
+By default the gateway uses only a server that is already listening on `local.port` (8080). The server must speak the Anthropic Messages API, as llama.cpp's `llama-server` does, and may sit behind an SSH tunnel. If nothing answers on that port, local requests fail with 529 and the gateway starts nothing.
 
-Чтобы Claude Code ходил через шлюз, нужна переменная `ANTHROPIC_BASE_URL=http://127.0.0.1:8796` (блок `env` в `~/.claude/settings.json`). Её берут сессии `claude` из терминала. Приложение Claude держит свои сессии на API Anthropic и эту переменную не пропускает; там лимит отдельной модели обходит мод subagents-on-codex (раздел «Claude usage limits» в его README). Пока она задана, шлюз должен работать постоянно: без него ни одна терминальная сессия Claude Code не достучится до API. Поэтому вместе с переменной ставится автозапуск: ярлык `Claude limit gateway` в папке «Автозагрузка» запускает `pythonw.exe -X utf8 gateway.py` без окна. Если шлюз уже работает, второй экземпляр сразу выходит. Отключить шлюз — убрать `ANTHROPIC_BASE_URL` из `settings.json` и перезапустить сессии.
+| `local` key | Default | Meaning |
+| --- | --- | --- |
+| `port` | `8080` | Port of the local server on 127.0.0.1. |
+| `requiredAlias` | `null` | Exact model id the server must report in `/v1/models`. The gateway checks it before every request and returns an error if the server is down or serves another model. |
+| `maxTokens` | `32768` | Upper limit on `max_tokens` sent to the local model. |
+| `autoStart` | `false` | Start `llama-server` from `catalog` when nothing answers on `port`. |
+| `server` | `llama-server` | Executable to start: a path or a name on `PATH`. |
+| `catalog` | `[]` | Models to choose from, in order: `{"alias", "sizeGiB", "args": ["-m", "~/models/x.gguf"]}`. |
+| `common` | `["-fa", "on", "--jinja"]` | Extra arguments for every catalog entry. |
+| `ctx`, `parallel`, `startSeconds` | `131072`, `2`, `600` | Context size, parallel slots, start timeout. |
+| `reserveMiB` | `{"busy": 8192, "idle": 1024}` | VRAM left free for other programs, passed to `--fit-target`. |
+| `gpuHeavy` | `[]` | Process names (e.g. `UnrealEditor.exe`) that switch the reserve to `busy` while they run. |
+| `ramGiB` | `null` | Free RAM to assume instead of measuring it. |
+| `log` | `~/.claude/limit-gateway/llama-server.log` | llama-server output. |
 
-## Внешний сервер Qwen через SSH
+With `autoStart`, the gateway measures free RAM and free VRAM before it starts a model. VRAM comes from `nvidia-smi` and counts as 0 if that tool is missing. It then starts the first catalog entry whose files exist and whose `sizeGiB` fits in RAM plus the VRAM left after the reserve. `llama-server --fit` decides which layers and MoE experts go on the GPU.
 
-Если сервер поддерживает Anthropic Messages, пробросьте его порт на локальный адрес
-и задайте в конфигурации шлюза точное имя из `/v1/models`. Пример для Strata:
+Example for an external server on a forwarded port, with no local fallback:
 
 ```json
 {
   "claudeChain": ["claude-fable-5-2", "claude-opus-5-5"],
-  "localFallback": false,
   "local": { "port": 8081, "requiredAlias": "qwen4-35b-a3b" }
 }
 ```
 
-При `requiredAlias` шлюз проверяет модель перед каждым локальным запросом.
-Если сервер недоступен или загрузил другую модель, шлюз возвращает ошибку без запуска llama-server.
-При `localFallback: false` после исчерпания цепочки Claude шлюз возвращает 429.
-Мод Claude Code тогда сам выбирает следующего исполнителя для субагента.
-Явные запросы к `local` по-прежнему идут прямо на локальный сервер.
+Example that starts llama-server on demand and falls back to it:
 
-В схеме для встроенного субагента задайте `agent: "claude-code"`, источник Strata,
-`model: "local"` и `models: ["local", "qwen4"]`. Тогда теги `[model: local]`,
-`[model: qwen4]` и `[model: strata/qwen4]` на этой карточке вызывают Qwen
-через инструменты Claude Code. Отключите карточку Copilot для той же модели.
+```json
+{
+  "localFallback": true,
+  "local": {
+    "autoStart": true,
+    "server": "~/llama.cpp/build/bin/llama-server",
+    "gpuHeavy": ["UnrealEditor"],
+    "catalog": [
+      { "alias": "qwen4-35b-a3b", "sizeGiB": 44, "args": ["-m", "~/models/Qwen4-35B-A3B-IQ4_XS.gguf"] },
+      { "alias": "small", "sizeGiB": 20, "args": ["-m", "~/models/small-Q4_K_M.gguf"] }
+    ]
+  }
+}
+```
 
-## Проверка
+### AgentProfiles scheme (optional)
 
-```powershell
-cd D:\Examples\AgentProfiles\orchestrators\claude\limit-gateway; C:\Users\example\AppData\Local\Programs\Python\Python311\python.exe -m unittest test_gateway
+Claude Code processes keep the base URL they started with, even after AgentProfiles is switched off or the lead moves to Codex. With `orchestrationScheme: "auto"` the gateway reads `$ORCHESTRATION_HOME/scheme.json` (default `~/.orchestration/scheme.json`). If that scheme is disabled, Codex is an active lead, or the Claude Code lead is switched off, the gateway forwards Claude requests unchanged and skips model switching. Explicit local requests still go to the local model. A missing scheme file changes nothing. Set the key to a file path to read another scheme, or to `null` to ignore schemes.
+
+## Running
+
+```sh
+python3 gateway.py
+```
+
+On Windows, `start-gateway.ps1` starts it hidden unless it already answers on its port. It uses `pythonw`/`python` from `PATH` or the `py` launcher; pass `-Python <path>` to choose one.
+
+Health: `GET http://127.0.0.1:8796/gateway/health` reports how many requests went to Anthropic, how many moved to another Claude model, how many went to the local model, and which models are exhausted. If a response stream breaks, the gateway logs `stream cut` and closes the connection so Claude Code retries at once.
+
+To route Claude Code through the gateway, set `ANTHROPIC_BASE_URL=http://127.0.0.1:8796`, for example in the `env` block of `~/.claude/settings.json`. Terminal `claude` sessions use it. The Claude desktop app ignores it. While the variable is set, the gateway must stay up, or terminal sessions cannot reach the API. Start it at login with your OS service manager (launchd, systemd, a Windows Startup shortcut). To disconnect, remove the variable and restart the sessions.
+
+For a built-in Claude Code subagent on the local model, set `agent: "claude-code"`, `model: "local"` and `models: ["local", "qwen4"]` on its scheme card. Then `[model: local]` and `[model: qwen4]` tags run the local model through Claude Code's tools.
+
+## Tests
+
+```sh
+cd orchestrators/claude/limit-gateway && python3 -m unittest test_gateway
 ```

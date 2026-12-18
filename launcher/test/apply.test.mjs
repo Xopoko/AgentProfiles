@@ -239,6 +239,7 @@ describe('saveScheme applies only orchestrator changes', () => {
 
       const changed = structuredClone(first.scheme);
       const claude = changed.orchestrators.find((o) => o.agent === 'claude-code');
+      claude.off = false;
       claude.models = [{ model: 'claude-opus-5-5' }, ...claude.models.filter((m) => m.model !== 'claude-opus-5-5')];
       const second = await saveScheme(changed, first.etag, ctx);
       assert.equal(second.status, 200);
@@ -259,6 +260,32 @@ describe('applyOrchestrators follows the agent of each entry', () => {
     { id: 'b', kind: 'subscription', vendor: 'openai', home: path.join(dir, 'b') },
   ];
   const codex = (source, extra = {}) => ({ id: 'codex', agent: 'codex', source, models: [{ model: 'gpt-6.2-sol', effort: 'high' }], ...extra });
+
+  it('detaches the managed terminal gateway for Codex and respects user overrides', async (t) => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-direct-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const ctx = ctxFor(dir);
+    const file = path.join(dir, '.claude', 'settings.json');
+    await fs.mkdir(path.dirname(file));
+    await fs.mkdir(path.join(dir, 'a'));
+    const gateway = 'http://localhost:8796/';
+    const original = { env: { KEEP: 'yes', ANTHROPIC_BASE_URL: gateway }, model: 'opus' };
+    await fs.writeFile(file, JSON.stringify(original));
+    const claude = { id: 'c', agent: 'claude-code', source: 'anthropic', models: [{ model: 'opus' }] };
+    const on = { version: 2, sources: sources(dir), orchestrators: [claude, codex('a')] };
+    const off = { ...on, orchestrators: [claude, codex('a', { off: true })] };
+    const read = async () => JSON.parse(await fs.readFile(file, 'utf8'));
+    await applyOrchestrators(on, ctx, on);
+    assert.deepEqual(await read(), { env: { KEEP: 'yes' }, model: 'opus' });
+    await applyOrchestrators(off, ctx, on);
+    assert.deepEqual(await read(), original);
+    await applyOrchestrators(on, ctx, off);
+    assert.equal((await read()).env.ANTHROPIC_BASE_URL, undefined);
+    original.env.ANTHROPIC_BASE_URL = 'http://localhost:9001';
+    await fs.writeFile(file, JSON.stringify(original));
+    await applyOrchestrators(off, ctx, on);
+    assert.deepEqual(await read(), original);
+  });
 
   it('never writes a Claude model into config.toml, whatever the entry id', async (t) => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-apply-agent-'));
@@ -371,7 +398,7 @@ describe('global switch', () => {
     await save({ ...scheme, disabled: true });
     const paused = await fs.readFile(codex, 'utf8');
     assert.ok(!paused.includes(MANAGED_START));
-    assert.doesNotMatch(paused, /^enabled = false # bridge/m);
+    assert.match(paused, /^enabled = false # bridge/m);
     assert.match(paused, /max_threads = 5\n\[other\]\nenabled = false/);
     const native = JSON.parse(await fs.readFile(claude, 'utf8'));
     assert.deepEqual(native, { env: { KEEP: 'yes' }, enabledPlugins: { [plugin]: false, other: true } });
@@ -384,7 +411,12 @@ describe('global switch', () => {
     await save(edited);
     assert.deepEqual((await loadScheme(ctx)).scheme, edited);
     assert.equal(await fs.readFile(codex, 'utf8'), active);
-    assert.deepEqual(JSON.parse(await fs.readFile(claude, 'utf8')), { ...settings, theme: 'light' });
+    assert.deepEqual(JSON.parse(await fs.readFile(claude, 'utf8')), { ...settings, env: { KEEP: 'yes' }, theme: 'light' });
+    const withClaude = structuredClone(edited);
+    withClaude.sources.push({ id: 'anthropic', vendor: 'anthropic', kind: 'subscription' });
+    withClaude.orchestrators = [{ id: 'lead', agent: 'claude-code', source: 'anthropic', models: [{ model: 'opus' }] }];
+    await save(withClaude);
+    assert.deepEqual(JSON.parse(await fs.readFile(claude, 'utf8')), { ...settings, model: 'opus', theme: 'light' });
   });
 
   it('leaves unrelated bridges and manual plugin choices untouched', async (t) => {

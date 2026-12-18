@@ -320,7 +320,9 @@ export function createContext(opts = {}) {
     legacyClaudeLimitsPath: path.join(claudeConfigDir, 'codex-subagents', 'claude-limits.json'),
 
     localAppData,
-    profileStoreHomesDir: path.join(localAppData, 'ProfileStore', 'codex-homes'),
+    // Extra profile discovery is opt-in. Never scan unrelated applications' data.
+    codexHomesDir: env.AGENTPROFILES_CODEX_HOMES && path.isAbsolute(env.AGENTPROFILES_CODEX_HOMES)
+      ? env.AGENTPROFILES_CODEX_HOMES : null,
     codexHome,
     copilotHome,
     copilotProvidersPath: env.COPILOT_PROVIDERS_CONFIG || path.join(copilotHome, 'providers.json'),

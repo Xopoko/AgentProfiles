@@ -35,7 +35,7 @@ Codex и Claude Code учитывают запуски в общем файле 
 
 В `scheme.json` поле `subagents.localLimit` задаёт предел одновременных локальных субагентов от 1 до 32, по умолчанию 2. Ведущие с одной папкой `ORCHESTRATION_HOME` занимают места в общем файле `local-agents.json` под блокировкой. Место удерживается во время запуска модели, генерации и вызовов инструментов. Срок действия продлевается каждые 25 секунд. Если процесс аварийно закрылся, место освобождается через 120 секунд после последнего продления. Отказ содержит лимит и текущее число занятых мест. Повторный запуск запрашивает ведущий после завершения другой задачи.
 
-`subagents.autoStartQwen4` по умолчанию выключен. При чтении старой схемы учитывается `autoStartCyberfrost`. На Mac для локального порта 8081 включённый флаг позволяет выбрать ещё не запущенную модель. Заняв место, AgentProfiles проверяет Strata. Если нужно, он подключает туннель LocalTunnel и по SSH запускает на ПК `qwen4-server.cmd start strata original`. Запуск сериализован. Если сервер занят другой моделью, переключения не будет. При ошибке старта место возвращается.
+`subagents.autoStartLocal` по умолчанию выключен. Он действует только для стандартного локального источника Strata `http://127.0.0.1:8081`. Если флаг включён и модель ещё не запущена, AgentProfiles, заняв место, запускает только явно предоставленный пользователем исполняемый файл `<ORCHESTRATION_HOME>/start-local` (в Windows `start-local.exe`) без аргументов. Скриптов, туннелей и SSH ядро не подбирает. Нет файла — запуска нет. Скрипт должен обрабатывать одновременные вызовы и завершаться после готовности сервера. При ошибке старта место возвращается.
 
 ### FreeHand на Mac
 
@@ -51,7 +51,7 @@ Codex и Claude Code учитывают запуски в общем файле 
 
 Верхнеуровневый флаг `disabled: true` останавливает маршрутизацию независимо от `subagents.enabled` и переключателей ведущих. По умолчанию флага нет. Окно сохраняет изменение сразу и приостанавливает фоновые проверки лимитов. Ручное обновление остаётся доступным.
 
-- Из файла Codex убирается управляемый блок MCP. Если вместе с ним был отключён встроенный механизм субагентов в `[agents]`, его настройка временно комментируется. Активный мост отказывает в новом запуске и продолжении, но позволяет дождаться текущего хода и остановить его.
+- Из файла Codex убирается управляемый блок MCP. Секция `[agents]` и настройки встроенных субагентов остаются без изменений. Активный мост отказывает в новом запуске и продолжении, но позволяет дождаться текущего хода и остановить его.
 - В Claude Code временно выключается плагин `subagents-on-codex` и снимается локальная настройка `ANTHROPIC_BASE_URL` для шлюза на порту 8796. Шлюз остаётся доступен старым сессиям, пропуская запросы Claude без смены модели. Запросы к локальной модели остаются локальными.
 - Для восстановления в `~/.orchestration` записываются имена выключенных плагинов и адрес шлюза в `paused-claude.json`, а также параметры ведущих в `paused-*-defaults`. Они удаляются после успешного включения. При неизменном выборе ведущего переключатель сохраняет модель и уровень рассуждения, заданные в самом CLI.
 
@@ -61,9 +61,8 @@ Codex и Claude Code учитывают запуски в общем файле 
 {
   "version": 2,
   "sources": [
-    { "id": "openai-second", "kind": "subscription", "vendor": "openai", "name": "Second", "home": "C:\\Users\\me\\AppData\\Local\\ProfileStore\\codex-homes\\second", "resets": true },
-    { "id": "openai-main", "kind": "subscription", "vendor": "openai", "name": "Main", "home": "C:\\Users\\me\\AppData\\Local\\ProfileStore\\codex-homes\\account-2" },
-    { "id": "openai-own", "kind": "subscription", "vendor": "openai", "name": "Codex", "home": "C:\\Users\\me\\.codex" },
+    { "id": "openai-work", "kind": "subscription", "vendor": "openai", "name": "work", "home": "<AGENTPROFILES_CODEX_HOMES>/work", "resets": true },
+    { "id": "openai-own", "kind": "subscription", "vendor": "openai", "name": "Codex", "home": "<CODEX_HOME>" },
     { "id": "anthropic", "kind": "subscription", "vendor": "anthropic", "name": "Claude" },
     { "id": "google", "kind": "subscription", "vendor": "google", "name": "Google AI" },
     { "id": "github", "kind": "subscription", "vendor": "github", "name": "Copilot" },
@@ -81,8 +80,8 @@ Codex и Claude Code учитывают запуски в общем файле 
     "sandbox": "full-access",
     "levels": [
       { "id": "l1", "executors": [
-        { "id": "codex-second", "agent": "codex", "source": "openai-second", "model": "gpt-6.2-sol", "effort": "xhigh", "clean": true },
-        { "id": "codex-main", "agent": "codex", "source": "openai-main", "model": "gpt-6.2-sol", "effort": "xhigh", "clean": true }
+        { "id": "codex-work", "agent": "codex", "source": "openai-work", "model": "gpt-6.2-sol", "effort": "xhigh", "clean": true },
+        { "id": "codex-own", "agent": "codex", "source": "openai-own", "model": "gpt-6.2-sol", "effort": "xhigh", "clean": true }
       ] },
       { "id": "l2", "executors": [
         { "id": "agy", "agent": "antigravity", "source": "google", "model": "gemini-4-neon-high" },
@@ -117,7 +116,7 @@ Codex и Claude Code учитывают запуски в общем файле 
 - `vendor`: `openai`, `anthropic`, `google`, `github`, `strata`, `ollama`, `openrouter` и другие.
 - `home` — папка `CODEX_HOME` для подписок OpenAI. Один источник — один вход. Codex работает только на подписке: карточку Codex на источнике `api` или `local` оба маршрутизатора пропускают с причиной `unsupported-source`, окно такую пару не предлагает.
 - Claude Code работает на подписке Claude (`vendor: anthropic`, `kind: subscription`). Если у ведущего Claude Code указан аккаунт, карточку на другой подписке пропускают с причиной `unsupported-source`. Локальную модель Claude Code запускает через шлюз лимитов: моду нужен работающий шлюз по адресу `http://localhost[:порт]` или `http://127.0.0.1[:порт]` в `ANTHROPIC_BASE_URL`. Другие источники, включая ключ API Anthropic, пропускаются с причиной `unsupported-source`.
-- `resets: true` — когда лимит кончился у всех аккаунтов Codex, подходящих для поручения, мод может потратить кредит сброса этого аккаунта. **Аккаунт Main никогда не сбрасывается**, что бы ни стояло в схеме: ни источник с именем или id `main`, ни любой другой источник, вошедший в тот же аккаунт (сравнивается `chatgpt_account_id` из `auth.json`; без `Main` в схеме — аккаунт папки ProfileStore `account-2`). Если аккаунт источника не удалось определить, кредит сброса тоже не тратится. Для Main, других входов в Main и неопознанных аккаунтов окно не даёт включить автосброс.
+- `resets: true` — когда лимит кончился у всех аккаунтов Codex, подходящих для поручения, мод может потратить кредит сброса этого аккаунта. **Домашний аккаунт Codex никогда не сбрасывается автоматически**, что бы ни стояло в схеме: защищены источник с папкой текущего `CODEX_HOME` (даже если его переименовали или он отсутствует в списке), источники с устаревшим именем или id `main` и любые другие источники, вошедшие в тот же аккаунт (сравнивается `chatgpt_account_id` из `auth.json`). Если аккаунт источника не удалось определить, кредит сброса тоже не тратится. Для защищённых и неопознанных аккаунтов окно не даёт включить автосброс.
 - `off: true` — источник выключен: исполнители на нём пропускаются.
 
 ### Исполнители и уровни (`subagents`)
@@ -161,7 +160,7 @@ Codex и Claude Code учитывают запуски в общем файле 
 Оркестратор — тот, с кем разговаривает пользователь. Их может быть несколько; все раздают задачи по одним уровням. Запись оркестратора находят по `agent`; если записей одного агента несколько, действует первая не выключенная.
 
 - `claude` (`agent: claude-code`): `models` — основная модель и цепочка на случай лимита. Первая включённая — модель Claude Code (`model` в `~/.claude/settings.json`), весь включённый список — цепочка мода (бывший `CODEX_SUBAGENTS_CLAUDE_CHAIN`).
-- `codex` (`agent: codex`): первая включённая совместимая модель и её effort — `model` и `model_reasoning_effort` в `config.toml` папки аккаунта ведущего Codex (по умолчанию `~/.codex`). `off: false` — в этот же файл добавлен управляемый блок с MCP-сервером `launcher/mcp.mjs`, `off: true` — блок убран, модель и effort пользователя сохраняются. Для включения нужна существующая папка аккаунта. Цепочки моделей у Codex нет.
+- `codex` (`agent: codex`): первая включённая совместимая модель и её effort — `model` и `model_reasoning_effort` в `config.toml` папки аккаунта ведущего Codex (по умолчанию `~/.codex`). `off: false` — в этот же файл добавлен управляемый блок с MCP-сервером `launcher/mcp.mjs`, `off: true` — блок убран, модель и effort пользователя сохраняются. Папку активного `CODEX_HOME` ядро создаёт при включении, папки других аккаунтов должны существовать. Цепочки моделей у Codex нет.
 
 Эти файлы меняет ядро (`applyOrchestrators`), когда окно сохраняет схему: только перечисленные ключи и свой блок между метками, остальное не трогает. Модель, которую агент не запускает (Claude у Codex, GPT у Claude Code), в его файл не попадает. Когда Codex переезжает в другую папку или уходит из схемы, блок убирается из прежнего `config.toml`; effort, убранный у первой модели Codex, удаляется и из файла. Написанный вручную `[mcp_servers.orchestration]` вне меток ядро не дублирует, а сообщает об ошибке. Claude и Codex применяются независимо: сбой одного не мешает другому.
 
@@ -209,7 +208,7 @@ Codex и Claude Code учитывают запуски в общем файле 
 ```json
 {
   "sources": {
-    "openai-second": { "exhaustedUntil": 1797515176000, "lastResetAttempt": { "at": 1796910359755, "outcome": "reset" } }
+    "openai-work": { "exhaustedUntil": 1797515176000, "lastResetAttempt": { "at": 1796910359755, "outcome": "reset" } }
   },
   "models": {
     "claude-fable-5-2": { "exhaustedUntil": 1797199046000 },
@@ -238,20 +237,20 @@ Codex и Claude Code учитывают запуски в общем файле 
 
 - `loadScheme()` → `{ scheme, source: 'file' | 'seed', problems, etag, readOnlyReason? }`. Нет файла — начальная схема из нынешних настроек (`seedScheme`), `etag: 'none'`. При `readOnlyReason` возвращается начальная схема только для просмотра. `unreadable` — повреждён JSON или вместо объекта другое значение, `newer-version` — версия выше 2, `unknown-version` — версия отсутствует или не распознана. В `problems` приходят строки или объекты `{ message, line? }` с номером строки, если он известен. Пустые и битые записи в списках отбрасываются с пометкой в `problems`.
 - `saveScheme(scheme, etag, envOpts?, { force? })` → `{ status: 200 | 400 | 409 | 423, … }`: 400 с `problems`, 409 со свежей схемой, если файл менялся, 423 с `readOnlyReason`, если файл доступен только для просмотра. При `force: true` ядро перед заменой копирует существующий файл в `scheme.broken-YYYYMMDD-HHMM.json` рядом с ним (если имя занято — с `-1`, `-2`…) и возвращает путь копии в `backup`. Сохранения идут по одному под `scheme.json.lock`, etag сверяется ещё раз прямо перед `rename`. При 200 — запись файла и `applyOrchestrators`, в ответе записанная схема и etag её текста. Если применить настройки не вышло, ответ всё равно 200, с `applyError`, а `apply-pending.json` хранит для каждого агента (`byAgent`) схему, от которой он применял настройки в последний раз: следующее сохранение сравнивает уже с ней.
-- `seedScheme()` — схема из `CODEX_SUBAGENTS_*` (окружение, `~/.claude/settings.json`, реестр Windows), найденных папок ProfileStore и раздела «Сабагенты» в `~/.claude/CLAUDE.md` (правила).
-- `catalog()` → `{ agents, models, sources }`: что установлено (путь, версия), какие модели у какого агента на каком источнике, найденные источники (папки ProfileStore, `~/.codex`, Strata, Ollama — только если уже слушает порт, сам сервер не запускать).
+- `seedScheme()` — начальная схема из `CODEX_SUBAGENTS_*` (окружение, `~/.claude/settings.json`, реестр Windows), `~/.codex/config.toml` и раздела `Subagents`/`Сабагенты` в `~/.claude/CLAUDE.md` (правила). В ней есть домашний профиль Codex без автосброса и источник Claude. Оба ведущих по умолчанию выключены. Дополнительные профили берутся только из подпапок каталога, заданного явным абсолютным путём в `AGENTPROFILES_CODEX_HOMES`, и добавляются выключенными. Относительный путь игнорируется. Ведущий Claude включается только при заданной `CODEX_SUBAGENTS_CLAUDE_CHAIN`. Запасные уровни (`antigravity`, `copilot`, `local`, `claude`) появляются только из явной `CODEX_SUBAGENTS_FALLBACK`, по одному уровню в указанном порядке. Без явной модели исполнитель получает `model: "config"`: выбор остаётся за CLI.
+- `catalog()` → `{ agents, models, sources }`: что установлено (путь, версия), какие модели у какого агента на каком источнике, найденные источники (`~/.codex`, профили из `AGENTPROFILES_CODEX_HOMES`, Strata, Ollama — только если уже слушает порт, сам сервер не запускать).
 - `status()` → состояние для схемы и мониторинга:
 
 ```json
 {
   "at": "2026-12-11T12:00:00Z",
   "sources": {
-    "openai-second": { "ok": true, "plan": "Plus", "windows": [ { "name": "week", "usedPercent": 99, "resetsAt": "2026-12-17T14:46:00Z" } ], "resetCredits": 0, "exhaustedUntil": null },
+    "openai-work": { "ok": true, "plan": "Plus", "windows": [ { "name": "week", "usedPercent": 99, "resetsAt": "2026-12-17T14:46:00Z" } ], "resetCredits": 0, "exhaustedUntil": null },
     "google": { "ok": true, "windows": [ { "name": "5h", "usedPercent": 5, "resetsAt": "…" }, { "name": "week", "usedPercent": 23, "resetsAt": "…" } ] },
     "strata": { "ok": true, "model": "qwen4-35b-a3b", "family": "qwen4" }
   },
-  "services": { "gateway": { "up": false }, "strata": { "up": true } },
-  "running": [ { "id": "a1b2", "orchestrator": "claude", "executor": "codex-second", "agent": "codex", "model": "gpt-6.2-sol", "task": "…", "cwd": "…", "startedAt": "…" } ]
+  "services": { "localStart": false, "gateway": { "up": false }, "strata": { "up": true } },
+  "running": [ { "id": "a1b2", "orchestrator": "claude", "executor": "codex-work", "agent": "codex", "model": "gpt-6.2-sol", "task": "…", "cwd": "…", "startedAt": "…" } ]
 }
 ```
 
@@ -270,7 +269,7 @@ Codex и Claude Code учитывают запуски в общем файле 
 
 `missingAgents` — все поддерживаемые агенты, чья программа не найдена, даже если в схеме нет включённых карточек с ними. `services.claudeMod` показывает, установлен и включён ли мод (`{ installed, enabled, version? }`), `services.codexBridge.configured` — подключён ли мост в `config.toml` ведущего Codex.
 
-Окна лимита — `5h`, `week`, `month`. Для всех источников, включая Strata и Ollama, `sources[id].exhaustedUntil` содержит время окончания лимита в формате ISO 8601 или `null`, если активной отметки нет. При примерной отметке `sources[id].exhaustedEstimated: true` время `exhaustedUntil` означает следующую проверку. Источник аккаунта Main приходит с `mainAccount: true`, подписка OpenAI, чей логин не узнать, — с `accountUnknown: true`; обоим окно не даёт включить автосброс. Пробы кэшируются минуту, медленные идут параллельно, ни одна не ждёт дольше 15 секунд.
+Окна лимита — `5h`, `week`, `month`. Для всех источников, включая Strata и Ollama, `sources[id].exhaustedUntil` содержит время окончания лимита в формате ISO 8601 или `null`, если активной отметки нет. При примерной отметке `sources[id].exhaustedEstimated: true` время `exhaustedUntil` означает следующую проверку. Защищённый источник (домашний `CODEX_HOME`, устаревший Main и их входы) приходит с `mainAccount: true`, подписка OpenAI, чей логин не узнать, — с `accountUnknown: true`; обоим окно не даёт включить автосброс. Пробы кэшируются минуту, медленные идут параллельно, ни одна не ждёт дольше 15 секунд.
 
 - `previewRoutes(scheme, { status })` → `{ at, writers, readOnly }`: куда пойдёт следующее пишущее поручение и следующее поручение на чтение для схемы на экране, сохранённой или нет. Ничего не запускает, не проверяет заново и не тратит. План — `{ ok: true, executor, source, model, effort?, substituted, skipped, next }` или `{ ok: false, reason, error, skipped }`; в `skipped` — карточки выше выбранной, причина пропуска (`source-exhausted`, `model-exhausted`, `reserve-threshold`, `gateway-down`, `source-unavailable`…) и `resetsAt`. Окна, которые последнее состояние показывает исчерпанными, считаются отметками лимита, как их поставил бы раннер перед запуском: у Codex и Claude закрывается аккаунт, у Antigravity — группа квот. Copilot не закрывается: бесплатные модели работают и без премиальных запросов. У примерной отметки в `skipped` есть `estimated: true`, у окна без срока сброса `resetsAt` может отсутствовать.
   - `plan.next` в `writers` и `readOnly` показывает, кто возьмёт ту же задачу после исчерпания аккаунта выбранной карточки (у Antigravity — группы квот). Ответ — `{ ok: true, executor, source, model }` или `{ ok: false, reason }`. В обоих случаях `plan.next.takerResetsAt` — самый поздний известный сброс её окон в ISO. Если срок неизвестен, поля нет.

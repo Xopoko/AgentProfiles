@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { normalizeCatalog } from '../src/domain/normalize.js';
 import { executorStatus } from '../src/domain/executorStatus.js';
 import { accountStatus } from '../src/domain/format.js';
 import { quotaView } from '../src/domain/limits.js';
@@ -115,8 +116,9 @@ test('a missing agent, a blocking account problem and a guessed reset are told a
   const card = { agent: 'copilot', model: 'gpt-6.2-sol' };
   const catalog = { agents: [{ id: 'codex', installed: true }, { id: 'copilot', installed: false }] };
   expect(executorStatus(card, github, healthy, now, { catalog })).toMatchObject({ kind: 'missing', reason: 'agent-missing' });
-  // Before the catalog has found any agent, nothing is called missing.
-  expect(executorStatus(card, github, healthy, now, { catalog: { agents: [{ id: 'copilot', installed: false }] } }).kind).toBe('ready');
+  expect(executorStatus(card, github, healthy, now, { catalog: normalizeCatalog(null) }).kind).toBe('ready');
+  const emptyMachine = normalizeCatalog({ agents: { copilot: { installed: false } } });
+  expect(executorStatus(card, github, healthy, now, { catalog: emptyMachine }).kind).toBe('missing');
   expect(executorStatus(codex, openai, { ok: false, problem: 'not-logged-in', error: 'Войдите в Codex' }, now))
     .toMatchObject({ kind: 'blocked', label: 'Нужен вход', title: 'Войдите в Codex' });
   expect(executorStatus(codex, openai, { ok: false, problem: 'timeout' }, now)).toMatchObject({ kind: 'unknown', title: 'Не ответил вовремя' });
@@ -131,7 +133,7 @@ test('limits say what is wrong with a reading instead of a bare «unknown»', ()
   const qwen = { agent: 'copilot', model: 'qwen4' };
   expect(quotaView(qwen, strata, { s: { ok: true, model: 'llama5-70b', family: 'llama5' } }, now))
     .toMatchObject({ kind: 'other-model', tone: 'warn' });
-  expect(quotaView(qwen, strata, { s: { ok: true, model: 'local-model-35b', family: 'qwen4' } }, now).kind).toBe('local');
+  expect(quotaView(qwen, strata, { s: { ok: true, model: 'custom-model-35b', family: 'qwen4' } }, now).kind).toBe('local');
   expect(quotaView(qwen, strata, { s: { ok: false, error: 'ECONNREFUSED' } }, now).kind).toBe('offline');
   const account = { id: 'o', ...openai };
   expect(quotaView(codex, account, { o: { ok: false, problem: 'key-missing' } }, now))

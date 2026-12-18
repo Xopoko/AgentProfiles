@@ -75,7 +75,7 @@ skills = [
 
 [[sources]]
 id = "local-claude"
-origin = "~/.claude/skills"
+origin = "bundled"
 clients = ["claude"]
 skills = [
     "book-art-of-game-design-skill",
@@ -83,7 +83,7 @@ skills = [
 
 [[sources]]
 id = "local-codex"
-origin = "~/.codex/skills"
+origin = "bundled"
 clients = ["codex"]
 skills = [
     "book-art-of-game-design-skill",

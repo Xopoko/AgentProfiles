@@ -143,6 +143,8 @@ describe('agent runners and exhaustion migration', () => {
         fs.mkdir(projectDir, { recursive: true }),
       ]);
       await fs.writeFile(path.join(dir, 'repo', '.agent-profile'), 'custom-pack\n', 'utf8');
+      await fs.mkdir(path.join(dir, '.codex'));
+      await fs.writeFile(path.join(dir, '.codex', 'AGENTS.md'), 'Private instructions');
       await fs.writeFile(path.join(codexHome, 'custom-pack.config.toml'), 'model = "gpt-6.2-sol"\n', 'utf8');
 
       const spawns = [];
@@ -222,11 +224,14 @@ describe('agent runners and exhaustion migration', () => {
       assert.ok(first.args.includes('--dangerously-bypass-approvals-and-sandbox'));
       assert.ok(first.getStdin().includes('TASK:\nImplement X'));
 
+      const instructions = path.join(codexHome, 'AGENTS.md');
+      await assert.rejects(fs.stat(instructions), { code: 'ENOENT' });
+      ctx.env.CODEX_SUBAGENTS_SYNC_INSTRUCTIONS = '1';
       // Resume call uses `exec -p custom-pack resume ... <threadId> -`
       await runCodex(ctx, {
         source: { id: 'openai-second', name: 'Second', home: codexHome },
         executor: { id: 'codex-second', clean: true },
-        model: 'gpt-6.2-sol',
+        model: 'config',
         effort: 'high',
         profile: 'custom-pack',
         sandbox: 'workspace-write',
@@ -238,8 +243,10 @@ describe('agent runners and exhaustion migration', () => {
         skipUsageWatch: true,
       });
 
+      assert.match(await fs.readFile(instructions, 'utf8'), /Private instructions/);
       const second = spawns[1];
       assert.ok(second.args.includes('resume'));
+      assert.ok(!second.args.includes('-m') && !second.args.includes('config'));
       assert.ok(second.args.includes('thr_1234567890abcdef'));
       assert.ok(second.args.includes('sandbox_mode="read-only"'));
       assert.equal(second.getStdin(), 'Follow up');

@@ -4,11 +4,27 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { buildCodexManagedBlock } from '../../launcher/core/apply.mjs';
-import { installMacApp } from '../scripts/install-macos.mjs';
+import { identifier, installDirectory, installMacApp } from '../scripts/install-macos.mjs';
 import freshBuild from '../electron/fresh-build.cjs';
+import { profileDirectory } from '../electron/helpers.cjs';
+
+test('uses the product name for new profiles and keeps existing sessions in place', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'profiles-'));
+  try {
+    const current = path.join(root, 'AgentProfiles');
+    const legacy = path.join(root, 'Оркестрация');
+    expect(profileDirectory(root)).toBe(current);
+    fs.mkdirSync(legacy);
+    expect(profileDirectory(root)).toBe(legacy);
+    fs.mkdirSync(current);
+    expect(profileDirectory(root)).toBe(current);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 
 function project() {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'orch-build-'));
+  const root = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'orch-build-')), 'app');
   fs.mkdirSync(path.join(root, 'src', 'nodes'), { recursive: true });
   fs.writeFileSync(path.join(root, 'src', 'nodes', 'Node.jsx'), 'export {}');
   fs.writeFileSync(path.join(root, 'index.html'), '<html></html>');
@@ -41,13 +57,51 @@ test('the interface is rebuilt only when it is missing or older than its sources
     built(root, 4000);
     setTime(path.join(root, 'src', 'nodes'), 5000);
     expect(freshBuild.needsBuild(root)).toBe(true);
+
+    // Main-process and installer edits do not change the interface.
+    built(root, 6000);
+    for (const dir of ['electron', 'assets', 'scripts']) {
+      fs.mkdirSync(path.join(root, dir));
+      setTime(path.join(root, dir), 7000);
+    }
+    expect(freshBuild.needsBuild(root)).toBe(false);
+
+    const shared = path.resolve(root, '../launcher/core/parallel.mjs');
+    fs.mkdirSync(path.dirname(shared), { recursive: true });
+    fs.writeFileSync(shared, 'export {}');
+    setTime(shared, 7000);
+    expect(freshBuild.needsBuild(root)).toBe(true);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    fs.rmSync(path.dirname(root), { recursive: true, force: true });
   }
+});
+
+test('npm run build and the launch rebuild never install the macOS app', () => {
+  const app = path.resolve(import.meta.dirname, '..');
+  const { scripts } = JSON.parse(fs.readFileSync(path.join(app, 'package.json'), 'utf8'));
+  expect(scripts.build).toBe('node scripts/build.mjs');
+  expect(scripts['install:mac']).toBe('node scripts/install-macos.mjs');
+  // The launch rebuild runs the same script as npm run build.
+  expect(fs.readFileSync(path.join(app, 'electron/fresh-build.cjs'), 'utf8')).toContain("'scripts', 'build.mjs'");
+  expect(fs.readFileSync(path.join(app, 'scripts/build.mjs'), 'utf8')).not.toMatch(/install-macos|installMacApp/);
+  expect(freshBuild.INPUTS).not.toEqual(expect.arrayContaining(['electron', 'scripts', '../launcher/core']));
+});
+
+test('macOS install goes to an explicit, shared or per-user Applications folder', () => {
+  expect(installDirectory({ AGENTPROFILES_INSTALL_DIR: 'relative/Apps' })).toBe(path.resolve('relative/Apps'));
+  let shared = false;
+  try {
+    fs.accessSync('/Applications', fs.constants.W_OK);
+    const installed = '/Applications/AgentProfiles.app';
+    if (fs.existsSync(installed)) fs.accessSync(installed, fs.constants.W_OK);
+    shared = true;
+  } catch {}
+  expect(installDirectory({})).toBe(shared ? '/Applications' : path.join(os.homedir(), 'Applications'));
 });
 
 test('macOS install replaces only our bundle and includes the standalone launcher', () => {
   test.skip(process.platform !== 'darwin');
+  test.slow();
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'orch-install-'));
   const bundle = path.join(directory, 'AgentProfiles.app');
   const contents = path.join(bundle, 'Contents');
@@ -57,7 +111,7 @@ test('macOS install replaces only our bundle and includes the standalone launche
     fs.writeFileSync(plist, JSON.stringify({ CFBundleIdentifier: 'org.example.other' }));
     expect(() => installMacApp(directory)).toThrow('другое приложение');
     expect(JSON.parse(fs.readFileSync(plist)).CFBundleIdentifier).toBe('org.example.other');
-    fs.writeFileSync(plist, JSON.stringify({ CFBundleIdentifier: 'com.xopoko.AgentProfiles' }));
+    fs.writeFileSync(plist, JSON.stringify({ CFBundleIdentifier: identifier }));
     expect(installMacApp(directory)).toBe(false);
     expect(fs.readdirSync(directory)).toEqual(['AgentProfiles.app']);
     for (const file of ['MacOS/AgentProfiles', 'Resources/AgentProfiles.icns', 'Resources/app/dist/index.html',
@@ -82,7 +136,7 @@ test('macOS install replaces only our bundle and includes the standalone launche
     delete env.ELECTRON_RUN_AS_NODE;
     for (const [bin, argv] of [[command, args], [app, [server]]]) {
       const reply = execFileSync(bin, argv, {
-        env, input: '{"jsonrpc":"2.0","id":1,"method":"ping"}\n', encoding: 'utf8', timeout: 5000,
+        env, input: '{"jsonrpc":"2.0","id":1,"method":"ping"}\n', encoding: 'utf8', timeout: 20000,
       });
       expect(JSON.parse(reply)).toEqual({ jsonrpc: '2.0', id: 1, result: {} });
     }

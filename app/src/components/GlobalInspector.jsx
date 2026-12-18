@@ -1,9 +1,8 @@
 import { t, locale, languages, setLanguage } from '../i18n/index.js';
 import React, { useState } from 'react';
 import { AlertCircle, BookOpen, ChevronRight, Cpu, Languages, PanelRightClose, Shield, Sliders } from 'lucide-react';
-import { MAX_LOCAL, parallelLimit } from '../../../launcher/core/parallel.mjs';
+import { localStartEnabled, MAX_LOCAL, parallelLimit } from '../../../launcher/core/parallel.mjs';
 import { SANDBOX_MODES } from '../domain/catalog.js';
-import { startsQwen4 } from '../domain/executorStatus.js';
 import { queueExecutors } from '../domain/queue.js';
 
 function LanguagePicker() {
@@ -30,11 +29,11 @@ function LanguagePicker() {
   );
 }
 
-export function GlobalInspector({ scheme, problems, headingId, onMutate, onSelect, onCollapse }) {
+export function GlobalInspector({ scheme, status, problems, headingId, onMutate, onSelect, onCollapse }) {
   const enabled = scheme.subagents?.enabled !== false;
   const sandbox = scheme.subagents?.sandbox || 'workspace-write';
   const limit = parallelLimit(scheme.subagents, null);
-  const autoStart = startsQwen4(scheme);
+  const autoStart = localStartEnabled(scheme);
   const economy = scheme.subagents?.economy === true;
   const workspaceWriters = scheme.subagents?.workspaceWriters === true;
   const setLocal = (notice, patch) => onMutate(notice, (draft) => {
@@ -165,16 +164,21 @@ export function GlobalInspector({ scheme, problems, headingId, onMutate, onSelec
             </select>
           </div>
           <p id="local-limit-hint">{t('app.limitHint')}</p>
-          <div className="switch-row">
-            <span id="local-autostart-label">{t('app.auto')}</span>
-            <button type="button" className="switch" role="switch" aria-checked={autoStart}
-              aria-labelledby="local-autostart-label" aria-describedby="local-autostart-hint" data-testid="local-autostart"
-              onClick={() => onMutate(autoStart ? t('app.autoOff') : t('app.autoOn'), (draft) => {
-                draft.subagents = { ...draft.subagents, autoStartQwen4: !autoStart };
-                delete draft.subagents.autoStartCyberfrost;
-              })} />
-          </div>
-          <p id="local-autostart-hint">{t('app.autoHint')}</p>
+          {(status?.services?.localStart || autoStart) && (
+            <>
+              <div className="switch-row">
+                <span id="local-autostart-label">{t('app.auto')}</span>
+                <button type="button" className="switch" role="switch" aria-checked={autoStart}
+                  aria-labelledby="local-autostart-label" aria-describedby="local-autostart-hint" data-testid="local-autostart"
+                  onClick={() => onMutate(autoStart ? t('app.autoOff') : t('app.autoOn'), (draft) => {
+                    draft.subagents = { ...draft.subagents, autoStartLocal: !autoStart };
+                    delete draft.subagents.autoStartQwen4;
+                    delete draft.subagents.autoStartCyberfrost;
+                  })} />
+              </div>
+              <p id="local-autostart-hint">{t('app.autoHint')}</p>
+            </>
+          )}
         </section>
 
         <button

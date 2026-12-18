@@ -1,5 +1,6 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { localStartCommand } from './local-agents.mjs';
 import { parseReportHeader, readReportHeader, reportRun, REPORT_HEADER_BYTES } from './history.mjs';
 import { binaryLookup, claudeLimitKey, missingAgentIds, SUPPORTED_AGENTS } from './route.mjs';
 import { resolveAgentBinary } from './catalog.mjs';
@@ -968,6 +969,7 @@ export async function status(envOpts = {}) {
     services: {
       ...services,
       gateway: gatewayStatus,
+      localStart: Boolean(await localStartCommand(ctx)),
       strata: strataService,
     },
     running,

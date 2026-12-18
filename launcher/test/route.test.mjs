@@ -88,7 +88,7 @@ function makeModelData() {
     },
     resolveAgentBinary: () => 'installed',
     copilotProviders: {
-      strata: [{ id: 'qwen4', canonical: 'strata/qwen4', wireModel: 'local-model-35b' }],
+      strata: [{ id: 'qwen4', canonical: 'strata/qwen4', wireModel: 'custom-model-35b' }],
     },
     gatewayUp: true,
   };
@@ -801,7 +801,7 @@ describe('rules shared by both routers', () => {
     assert.equal(named.reason, 'model-not-offered');
     assert.equal(named.error, 'Ни одна доступная карточка не предлагает модель «gpt»');
     const run = (family) => routeTask({}, {
-      ...opts, fetch: async () => ({ ok: true, json: async () => ({ family, model: 'local-model-35b' }) }),
+      ...opts, fetch: async () => ({ ok: true, json: async () => ({ family, model: 'custom-model-35b' }) }),
     });
     assert.equal((await run('llama')).skipped[0].reason, 'source-unavailable');
     assert.equal((await run('qwen4')).executor, 'local');

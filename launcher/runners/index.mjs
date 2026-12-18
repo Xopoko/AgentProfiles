@@ -1,7 +1,7 @@
 import { blockedReason, checkWriterScope, effectiveSandbox, readDirectories } from '../core/task-access.mjs';
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { reserveAgent, startsQwen4, ensureQwen4 } from '../core/local-agents.mjs';
+import { reserveAgent, startsLocal, ensureLocal } from '../core/local-agents.mjs';
 import { createContext } from '../core/paths.mjs';
 import { appendMetrics } from '../core/team-metrics.mjs';
 import { bindSession, parentId, sessionIdentity, snapshot, TeamStore } from '../core/team-store.mjs';
@@ -758,9 +758,9 @@ export class AgentManager {
 
         if (agentPool(agent.route) === null) {
           const live = await this._currentScheme();
-          if (startsQwen4(live, agent.route.sourceConfig)) {
-            agent.activity = 'Запускаю Qwen 4 на ПК и проверяю SSH-туннель';
-            await ensureQwen4(this.ctx, controller.signal);
+          if (startsLocal(live, agent.route.sourceConfig)) {
+            agent.activity = 'Starting the local Strata server';
+            await ensureLocal(this.ctx, controller.signal);
           }
           controller.signal.throwIfAborted();
         }

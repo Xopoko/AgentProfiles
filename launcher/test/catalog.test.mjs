@@ -57,7 +57,7 @@ describe('catalog and humanModelName', () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-cat-'));
     try {
       const localAppData = path.join(dir, 'AppData', 'Local');
-      const secondHome = path.join(localAppData, 'ProfileStore', 'codex-homes', 'second');
+      const secondHome = path.join(dir, 'profiles', 'second');
       const agyExe = path.join(localAppData, 'agy', 'bin', 'agy.exe');
       const copilotDir = path.join(dir, '.copilot');
 
@@ -93,7 +93,7 @@ describe('catalog and humanModelName', () => {
         path.join(copilotDir, 'providers.json'),
         JSON.stringify({
           providers: [{ name: 'strata', baseUrl: 'http://127.0.0.1:8081/v1', type: 'openai' }],
-          models: [{ id: 'qwen4', provider: 'strata', wireModel: 'local-model-35b' }],
+          models: [{ id: 'qwen4', provider: 'strata', wireModel: 'custom-model-35b' }],
         }),
         'utf8',
       );
@@ -136,7 +136,7 @@ describe('catalog and humanModelName', () => {
         if (url === 'http://127.0.0.1:8081/health') {
           return {
             ok: true,
-            json: async () => ({ status: 'ok', model: 'local-model-35b', family: 'qwen4', loaded: true }),
+            json: async () => ({ status: 'ok', model: 'custom-model-35b', family: 'qwen4', loaded: true }),
           };
         }
         if (url === 'http://127.0.0.1:11434/api/tags') {
@@ -151,7 +151,7 @@ describe('catalog and humanModelName', () => {
       const cat = await catalog({
         home: dir,
         platform: 'win32',
-        env: { USERPROFILE: dir, LOCALAPPDATA: localAppData },
+        env: { USERPROFILE: dir, LOCALAPPDATA: localAppData, AGENTPROFILES_CODEX_HOMES: path.join(dir, 'profiles') },
         userEnv: {},
         runCommand,
         fetch: fakeFetch,
@@ -171,7 +171,7 @@ describe('catalog and humanModelName', () => {
 
       assert.equal(cat.models['claude-code'].anthropic.length, 4);
       assert.equal(cat.models['claude-code'].anthropic[0].name, 'Fable 5.2');
-      assert.equal(cat.models['claude-code'].strata[0].wireModel, 'local-model-35b');
+      assert.equal(cat.models['claude-code'].strata[0].wireModel, 'custom-model-35b');
 
       assert.equal(cat.models.antigravity.google.length, 2);
       assert.equal(cat.models.antigravity.google[0].id, 'gemini-4-neon-high');
@@ -191,7 +191,7 @@ describe('catalog with the scheme', () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-cat-scheme-'));
     t.after(() => fs.rm(dir, { recursive: true, force: true }));
     const localAppData = path.join(dir, 'AppData', 'Local');
-    const secondHome = path.join(localAppData, 'ProfileStore', 'codex-homes', 'second');
+    const secondHome = path.join(dir, 'profiles', 'second');
     const customHome = path.join(dir, 'custom-codex');
     const cache = JSON.stringify({ models: [{ slug: 'gpt-6.2-astra', visibility: 'list' }] });
     for (const home of [secondHome, customHome]) {
@@ -201,7 +201,7 @@ describe('catalog with the scheme', () => {
     const cat = await catalog({
       home: dir,
       platform: 'win32',
-      env: { USERPROFILE: dir, LOCALAPPDATA: localAppData },
+      env: { USERPROFILE: dir, LOCALAPPDATA: localAppData, AGENTPROFILES_CODEX_HOMES: path.join(dir, 'profiles') },
       userEnv: {},
       runCommand: async () => ({ stdout: '', stderr: '', exitCode: 1 }),
       fetch: async () => {
@@ -222,7 +222,7 @@ describe('catalog with the scheme', () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-cat-isolation-'));
     t.after(() => fs.rm(dir, { recursive: true, force: true }));
     const localAppData = path.join(dir, 'AppData', 'Local');
-    const secondHome = path.join(localAppData, 'ProfileStore', 'codex-homes', 'second');
+    const secondHome = path.join(dir, 'profiles', 'second');
     const customHome = path.join(dir, 'custom-codex');
     const emptyHome = path.join(dir, 'fresh-codex');
     const missingHome = path.join(dir, 'gone');
@@ -235,7 +235,7 @@ describe('catalog with the scheme', () => {
       const { models } = await catalog({
         home: dir,
         platform: 'win32',
-        env: { USERPROFILE: dir, LOCALAPPDATA: localAppData },
+        env: { USERPROFILE: dir, LOCALAPPDATA: localAppData, AGENTPROFILES_CODEX_HOMES: path.join(dir, 'profiles') },
         userEnv: {},
         runCommand: async () => ({ stdout: '', stderr: '', exitCode: 1 }),
         fetch: async () => {

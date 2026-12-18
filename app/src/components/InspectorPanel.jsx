@@ -69,6 +69,7 @@ export function InspectorPanel({
     >
       {!entity && (
         <GlobalInspector
+          status={status}
           scheme={scheme}
           problems={problems}
           headingId={headingId}
