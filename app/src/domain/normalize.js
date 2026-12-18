@@ -325,6 +325,21 @@ export function normalizeComparisons(raw) {
   return { ...counts, defaults: comparisonCounts(raw.defaults) };
 }
 
+// The two versions must have evaluated the same number of assignments.
+export function normalizePairedComparisons(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const version = (value) => ({
+    ...comparisonCounts(value),
+    defaults: comparisonCounts(value?.defaults),
+    nonDefault: comparisonCounts(value?.nonDefault),
+  });
+  const v1 = version(raw.v1);
+  const v2 = version(raw.v2);
+  const sum = (c) => c.matched + c.different + c.abstained;
+  if (!sum(v1) || sum(v1) !== sum(v2)) return null;
+  return { v1, v2 };
+}
+
 export function normalizeHistory(raw, days = 7) {
   if (!raw || typeof raw !== 'object') {
     return {
@@ -344,6 +359,7 @@ export function normalizeHistory(raw, days = 7) {
       recentRuns: [],
       teams: [],
       comparisons: null,
+      pairedComparisons: null,
     };
   }
 
@@ -635,6 +651,7 @@ export function normalizeHistory(raw, days = 7) {
     recentRuns: Array.isArray(raw.recentRuns) ? raw.recentRuns : [],
     teams: normalizeTeams(raw.teams),
     comparisons: normalizeComparisons(raw.comparisons),
+    pairedComparisons: normalizePairedComparisons(raw.pairedComparisons),
     events,
   };
 }

@@ -47,6 +47,31 @@ describe('history aggregation over sample reports', () => {
     assert.equal(parse(prediction, 'explicit'), undefined);
   });
 
+  it('keeps only complete Smart pairs in the common sample, including non-default abstentions', async t => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-compare-'));
+    t.after(() => fs.rm(home, { recursive: true, force: true }));
+    const dir = path.join(home, '.orchestration', 'reports');
+    await fs.mkdir(dir, { recursive: true });
+    const v1 = { version: 1, defaulted: false, model: selection.requestedModel };
+    const v2 = { version: 2, defaulted: false, model: null, reason: 'unsupported', fallback: 'other', signals: ['translation'] };
+    const routing = { selection: { ...selection, mode: 'smart' } };
+    const cases = [[v1], [v1, v2], [v1, { ...v2, version: 3 }], [v1, { ...v2, reason: 'error' }], [null, v2]];
+    for (const [i, [one, two]] of cases.entries()) {
+      await fs.writeFile(path.join(dir, i + '.md'), [
+        '- Status: completed', '- Routing: ' + JSON.stringify(routing),
+        one && '- Comparison: ' + JSON.stringify(one), two && '- Comparison v2: ' + JSON.stringify(two),
+        '## Task', '- Comparison v2: ' + JSON.stringify(v2),
+      ].filter(Boolean).join('\n'));
+    }
+    const data = await history({}, { home, env: { USERPROFILE: home } });
+    assert.equal(data.total, 5);
+    assert.equal(data.comparisons.matched, 4);
+    assert.equal(data.pairedComparisons.v1.matched, 1);
+    assert.equal(data.pairedComparisons.v2.nonDefault.abstained, 1);
+    assert.equal(data.recentRuns.find(r => r.id === '3').comparisonV2.outcome, 'error');
+    assert.deepEqual(data.recentRuns.find(r => r.id === '4').comparisonV2.signals, ['translation']);
+  });
+
   it('uses the final answer or report after any task template', async (t) => {
     const home = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-excerpt-'));
     t.after(() => fs.rm(home, { recursive: true, force: true }));

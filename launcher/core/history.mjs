@@ -66,18 +66,32 @@ export async function readReportHeader(fh, buf, limit = 4 * 1024 * 1024) {
   return { headerText: Buffer.concat(chunks).toString('utf8'), bytesRead };
 }
 
-function parseComparison(raw, selection) {
+const comparisonKey = model => parallelKey(model, resolveModelAlias);
+const abstentions = new Set(['unknown', 'unsupported', 'unavailable', 'tie']);
+
+function parseComparison(raw, selection, version) {
   if (!raw || selection?.mode !== 'smart' || !selection.requestedModel) return;
   let value;
   try { value = JSON.parse(raw); } catch { return; }
-  if (value?.version !== 1 || typeof value.defaulted !== 'boolean') return;
+  if (value?.version !== version || typeof value.defaulted !== 'boolean') return;
   const model = reportText(value.model);
   if (value.model !== null && (!model || model !== value.model)) return;
   const primary = selection.requestedModel;
+  const { defaulted, reason } = value;
+  if (reason === 'error' && !model) return { primary, defaulted, outcome: 'error' };
+  if (version === 2 || reason !== undefined) {
+    if (model ? !['tags', 'history'].includes(reason) : !abstentions.has(reason)) return;
+  }
   // Compare model families before the launcher's per-turn effort adjustment.
-  const key = id => parallelKey(id, resolveModelAlias);
-  const outcome = model === null ? 'abstain' : key(model) === key(primary) ? 'match' : 'different';
-  return { primary, model, defaulted: value.defaulted, outcome };
+  const outcome = model === null ? 'abstain' : comparisonKey(model) === comparisonKey(primary) ? 'match' : 'different';
+  const signals = Array.isArray(value.signals) && value.signals.filter(s => typeof s === 'string' && /^[a-zA-Z]{1,32}$/.test(s)).slice(0, 16);
+  const leaders = Array.isArray(value.leaders) && value.leaders.slice(0, 8).map(s => reportText(s)).filter(Boolean);
+  const fallback = version === 2 && reportText(value.fallback);
+  return {
+    primary, model, defaulted, outcome, ...(reason && { reason }),
+    ...(signals?.length && { signals }), ...(leaders?.length && { leaders }),
+    ...(fallback && { nonDefault: comparisonKey(fallback) !== comparisonKey(primary) }),
+  };
 }
 
 function parseRouting(raw) {
@@ -228,7 +242,8 @@ export function parseReportHeader(headerText, meta) {
   const model = modelRaw ? modelRaw.replace(/\s*\(default\)\s*$/i, '').trim() || 'unknown' : 'unknown';
 
   const routing = parseRouting(fields.get('Routing'));
-  const comparison = parseComparison(fields.get('Comparison'), routing.selection);
+  const comparison = parseComparison(fields.get('Comparison'), routing.selection, 1);
+  const comparisonV2 = parseComparison(fields.get('Comparison v2'), routing.selection, 2);
   const transition = routing.events.find((event) => event.kind === 'fallback');
   const fallback = fields.get('Fallback') || (transition ? transition.reason || 'fallback' : null);
   const usageResets = fields.get('Usage resets') || null;
@@ -272,6 +287,7 @@ export function parseReportHeader(headerText, meta) {
     durationMs,
     ...routing,
     ...(comparison && { comparison }),
+    ...(comparisonV2 && { comparisonV2 }),
   };
 }
 
@@ -300,6 +316,7 @@ export function reportRun(rec) {
     ...(rec.fullAccess && { fullAccess: true }),
     selection: rec.selection,
     ...(rec.comparison && { comparison: rec.comparison }),
+    ...(rec.comparisonV2 && { comparisonV2: rec.comparisonV2 }),
     events: rec.events,
     fallback: rec.fallback,
     ...(rec.threadId && rec.threadId !== 'not started yet' && { threadId: rec.threadId }),
@@ -505,7 +522,14 @@ export async function history(options = {}, envOpts) {
   const fallbackByReason = {};
   let fallbackTotal = 0;
   const counts = () => ({ matched: 0, different: 0, abstained: 0 });
-  let comparisons;
+  const pairedCounts = () => ({ ...counts(), defaults: counts(), nonDefault: counts() });
+  const tally = (totals, check, nonDefault) => {
+    const key = { match: 'matched', different: 'different', abstain: 'abstained' }[check.outcome];
+    totals[key]++;
+    if (check.defaulted) totals.defaults[key]++;
+    if (nonDefault) totals.nonDefault[key]++;
+  };
+  let comparisons, pairedComparisons;
   const resetsByAccount = {};
   const resetEvents = [];
 
@@ -517,11 +541,15 @@ export async function history(options = {}, envOpts) {
   const projectOf = await projectResolver(records);
 
   for (const rec of records) {
-    if (rec.comparison) {
+    const { comparison: v1, comparisonV2: v2 } = rec;
+    if (v1 && v1.outcome !== 'error') {
       comparisons ??= { ...counts(), defaults: counts() };
-      const key = { match: 'matched', different: 'different', abstain: 'abstained' }[rec.comparison.outcome];
-      comparisons[key]++;
-      if (rec.comparison.defaulted) comparisons.defaults[key]++;
+      tally(comparisons, v1);
+      if (v2 && v2.outcome !== 'error' && v1.defaulted === v2.defaulted) {
+        pairedComparisons ??= { v1: pairedCounts(), v2: pairedCounts() };
+        tally(pairedComparisons.v1, v1, v2.nonDefault);
+        tally(pairedComparisons.v2, v2, v2.nonDefault);
+      }
     }
     if (rec.status === 'running') activeIds.push(rec.id);
     if (rec.cwd) {
@@ -644,6 +672,7 @@ export async function history(options = {}, envOpts) {
     total: records.length,
     byStatus,
     ...(comparisons && { comparisons }),
+    ...(pairedComparisons && { pairedComparisons }),
     duration: summarizeDurations(allDurations),
     fallbacks: {
       total: fallbackTotal,

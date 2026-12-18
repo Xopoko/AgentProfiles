@@ -143,7 +143,7 @@ function leadChoice(run, catalog) {
     (event.kind === 'skipped' || event.kind === 'fallback') && event.reason && sameModel(event.model, proposed));
   return {
     smart,
-    basis: smart ? [t('runs.smartMode'), reason, tags.join(', '), comparisonLabel(run.comparison, catalog)].filter(Boolean).join(' · ')
+    basis: smart ? [t('runs.smartMode'), reason, tags.join(', '), ...comparisonLines(run, catalog)].filter(Boolean).join(' · ')
       : tags.length ? t('runs.byTags', { tags: tags.join(', ') }) : reason && t('runs.leadReason', { reason }),
     title: [tags.join(', '), reason].filter(Boolean).join('\n'),
     replaced,
@@ -413,27 +413,45 @@ function RunEffort({ run, catalog }) {
   );
 }
 
-const COMPARE_OUTCOMES = { match: 'runs.compareAgreed', different: 'runs.compareSuggested', abstain: 'runs.compareAbstained' };
+const COMPARE_OUTCOMES = {
+  match: 'runs.compareAgreed', different: 'runs.compareSuggested', abstain: 'runs.compareAbstained', error: 'runs.compareError',
+};
+const ABSTENTIONS = {
+  unknown: 'runs.compareUnknown', unsupported: 'runs.compareUnsupported',
+  unavailable: 'runs.compareUnavailable', tie: 'runs.compareTie',
+};
 
-function comparisonLabel(comparison, catalog) {
-  const key = COMPARE_OUTCOMES[comparison?.outcome];
-  if (!key) return '';
-  return t(key, { model: modelLabel(comparison.model, catalog) });
+function comparisonLines(run, catalog, details = false) {
+  return [run.comparison, run.comparisonV2].flatMap((check, i) => {
+    const key = COMPARE_OUTCOMES[check?.outcome];
+    if (!key) return [];
+    const label = t(key, { model: modelLabel(check.model, catalog) });
+    const prefix = run.comparisonV2 || check.reason ? `v${i + 1} · ` : '';
+    const parts = [prefix + label];
+    if (details) {
+      if (ABSTENTIONS[check.reason]) parts.push(t(ABSTENTIONS[check.reason]));
+      for (const skill of check.signals ?? []) {
+        const tag = 'catalog.tag.' + skill;
+        if (t(tag) !== tag) parts.push(t(tag));
+      }
+      if (check.reason === 'tie') parts.push(...(check.leaders ?? []).map(model => modelLabel(model, catalog)));
+    }
+    return [parts.join(' · ')];
+  });
 }
 
-// The background classifier's check of the choice: what the Primary Agent picked or left by
-// default, what the classifier picked, and the model the run really ended on if it was replaced.
+// The primary choice stays separate from a replacement made during execution.
 function RunComparison({ run, catalog }) {
-  const comparison = run.comparison;
-  const label = comparisonLabel(comparison, catalog);
-  if (!label || !comparison.primary) return null;
+  const comparison = run.comparison ?? run.comparisonV2;
+  const lines = comparisonLines(run, catalog, true);
+  if (!lines.length || !comparison?.primary) return null;
   return (
     <section className="ap-section ap-run-comparison" data-testid="run-comparison">
       <h3>{t('runs.compareTitle')}</h3>
       <p className="ap-run-note">
         {t(comparison.defaulted ? 'runs.compareDefault' : 'runs.compareLead', { model: modelLabel(comparison.primary, catalog) })}
       </p>
-      <p className="ap-run-note">{label}</p>
+      {lines.map(line => <p key={line} className="ap-run-note">{line}</p>)}
       {replacedModel(run) && <p className="ap-run-note">{t('runs.compareRan', { model: modelLabel(run.model, catalog) })}</p>}
     </section>
   );
@@ -518,12 +536,12 @@ function RunDetails({ runs, run, teams, onPick, onNavigate, onClose, names, cata
                 <ArrowUpRight size={16} />
               </button>
             )}
-            {requested && !run.comparison && (
+            {requested && !run.comparison && !run.comparisonV2 && (
               <p className="ap-run-note">
                 {t(lead?.smart ? 'runs.leadChose' : selection.mode === 'explicit' ? 'runs.requested' : 'runs.proposed', { model: modelLabel(requested, catalog) })}
               </p>
             )}
-            {lead?.smart && !requested && !run.comparison && <p className="ap-run-note">{mode}</p>}
+            {lead?.smart && !requested && !run.comparison && !run.comparisonV2 && <p className="ap-run-note">{mode}</p>}
             {lead?.replaced && (
               <p className="ap-run-note" data-tone="warn">{lead.cause ? t('runs.replacedWhy', { reason: lowerFirst(lead.cause) }) : t('runs.replaced')}</p>
             )}

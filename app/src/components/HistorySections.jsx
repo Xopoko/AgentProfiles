@@ -168,15 +168,44 @@ function DailyChart({ history, days, labelOf }) {
   );
 }
 
-// Background classifier checks: matches out of the comparable runs, abstentions apart.
-// The tooltip tells how many of them compared against a choice left by default.
-function ComparisonSummary({ comparisons }) {
+// Both versions see the same sample. Non-default recall includes abstentions.
+function PairedComparisonSummary({ paired }) {
+  const count = paired.v1.matched + paired.v1.different + paired.v1.abstained;
+  return (
+    <span className="hv-compare-pairs" data-testid="history-comparisons">
+      <span className="hv-compare-heading">{t('runs.compareTitle')} v1 + v2 · {t('history.runs', { count })}</span>
+      {['v1', 'v2'].map((key) => {
+        const counts = paired[key];
+        const other = counts.nonDefault;
+        const otherTotal = other.matched + other.different + other.abstained;
+        return (
+          <span key={key} className="hv-compare-row" data-testid={`history-comparisons-${key}`} title={t('history.compareTitle', counts.defaults)}>
+            <span className="hv-compare-version">{key}</span>
+            <span className="hv-compare-text">
+              {counts.matched + counts.different ? t('history.comparePair', {
+                matched: counts.matched, total: counts.matched + counts.different, abstained: counts.abstained,
+              }) : t('history.compareAbstained', { count: counts.abstained })}
+              {otherTotal > 0 && (
+                <span data-testid={`history-comparisons-${key}-other`}>
+                  {' · '}{t('history.compareOther', { matched: other.matched, total: otherTotal, abstained: other.abstained })}
+                </span>
+              )}
+            </span>
+          </span>
+        );
+      })}
+    </span>
+  );
+}
+
+function ComparisonSummary({ comparisons, paired }) {
+  if (paired) return <PairedComparisonSummary paired={paired} />;
   if (!comparisons) return null;
-  const { matched, different, abstained, defaults } = comparisons;
+  const { matched, different, abstained } = comparisons;
   const comparable = matched + different;
   return (
-    <span data-testid="history-comparisons" title={t('history.compareTitle', defaults)}>
-      {comparable > 0 && <>{t('history.compareMatched', { matched, total: comparable })}</>}
+    <span data-testid="history-comparisons" title={t('history.compareTitle', comparisons.defaults)}>
+      {comparable > 0 && t('history.compareMatched', { matched, total: comparable })}
       {comparable > 0 && abstained > 0 && ', '}
       {abstained > 0 && t('history.compareAbstained', { count: abstained })}
     </span>
@@ -199,7 +228,7 @@ function HistorySummary({ days, history }) {
       {median !== '—' && <span>{t('history.median')} <strong>{median}</strong></span>}
       {(total > 0 || fallbacks > 0) && <span><strong>{fallbacks}</strong> {t('history.fallbacksNoun', { count: fallbacks })}</span>}
       {resets > 0 && <span><strong>{resets}</strong> {t('history.resetsNoun', { count: resets })}</span>}
-      <ComparisonSummary comparisons={history?.comparisons} />
+      <ComparisonSummary comparisons={history?.comparisons} paired={history?.pairedComparisons} />
     </p>
   );
 }

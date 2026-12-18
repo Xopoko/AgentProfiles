@@ -38,7 +38,9 @@ import {
 } from './common.mjs';
 import { runFreeHand } from './freehand.mjs';
 import { runCopilot } from './copilot.mjs';
-import { classifyTask } from '../core/classifier.mjs';
+import { classifyTaskV1 } from '../core/classifier.mjs';
+import { classifyTaskV2 } from '../core/classifier-v2.mjs';
+import { parallelKey } from '../core/parallel.mjs';
 import { withProjectChecks } from './project-checks.mjs';
 
 export {
@@ -217,6 +219,44 @@ function sameModel(route, requested) {
 // Concurrency is checked again on resume and does not change session identity.
 function sessionSettings({ modelLimits, localLimit, ...settings } = {}) {
   return JSON.stringify(settings);
+}
+
+// Only prior, checked work on the same team, access level and provider route.
+// The observer never loads a transcript, probes a server or starts a model.
+function priorChecks(agents, current, route) {
+  const counts = { passed: 0, failed: 0 };
+  const key = model => parallelKey(model, resolveModelAlias);
+  for (const other of agents.values()) {
+    if (!other.finishedAt || other.finishedAt >= current.startedAt ||
+        other.parentThreadId !== current.parentThreadId || other.sandbox !== current.sandbox) continue;
+    for (const turn of other.effortTurns ?? []) {
+      if (turn.agent !== route.agent || turn.source !== route.source || key(turn.model) !== key(route.model)) continue;
+      if (typeof turn.checksPassed === 'boolean') counts[turn.checksPassed ? 'passed' : 'failed']++;
+    }
+  }
+  return counts;
+}
+
+function compareChoices(agent, available, agents) {
+  const defaulted = !agent.routingTask.model;
+  const readOnly = agent.sandbox === 'read-only';
+  const measure = (version, predict) => {
+    try {
+      return { version, defaulted, ...predict() };
+    } catch {
+      return { version, defaulted, model: null, reason: 'error' };
+    }
+  };
+  let assigned;
+  const profiles = () => assigned ??= assignedSelectionModels(agent.schemeSnapshot, { readOnly: agent.readOnly });
+  agent.comparison = measure(1, () => classifyTaskV1(agent.task, profiles()));
+  agent.comparisonV2 = measure(2, () => {
+    const active = new Map(available().map(profile => [profile.model, profile.routes[0]]));
+    const prediction = classifyTaskV2(agent.task, profiles(), {
+      readOnly, available: active, checks: model => priorChecks(agents, agent, active.get(model)),
+    });
+    return { ...prediction, fallback: agent.schemeSnapshot.rules.selection.fallback };
+  });
 }
 
 function formatProgressNote(agent, nowMs) {
@@ -444,7 +484,10 @@ export class AgentManager {
     if (!this.opts.skipPreRunProbe && !this.opts.customRunner) {
       await liftStaleCodexMarks(this._routeOpts(scheme)).catch(() => {});
     }
-    const route = await routeTask(routingTask, { ...this._routeOpts(scheme), signal });
+    let availableProfiles;
+    const route = await routeTask(routingTask, {
+      ...this._routeOpts(scheme), signal, observeSmart: read => { availableProfiles = read; },
+    });
     signal?.throwIfAborted();
 
     if (!route.ok) {
@@ -492,6 +535,7 @@ export class AgentManager {
         ? `model ${route.requestedModel || requestedModel} unavailable; substituted with ${route.executor}`
         : null,
       routingSelection: route.selectionPlan?.metadata,
+      availableProfiles,
       routingEvents: assignmentEvents(route, startedAt),
       effortTurns: [effortTurn(startedAt, requestedEffort, route, params.phase)],
       queue: [],
@@ -554,6 +598,7 @@ export class AgentManager {
       finishedAt: agent.finishedAt,
       routing: { selection: agent.routingSelection, events: [...agent.routingEvents] },
       comparison: agent.comparison,
+      comparisonV2: agent.comparisonV2,
       threadId: agent.threadId,
       fallbackReason: agent.fallbackReason,
       files: [...agent.files],
@@ -807,16 +852,12 @@ export class AgentManager {
           },
         });
         const choice = agent.routingSelection;
-        if (!isFollowUp && !agent.comparison && choice?.mode === 'smart' && choice.requestedModel) {
-          // The runner is already dispatched. No observer result enters routing,
-          // including retries and migrations, or the MCP response.
-          Promise.resolve().then(() => {
-            const profiles = assignedSelectionModels(agent.schemeSnapshot, { readOnly: agent.readOnly });
-            agent.comparison = {
-              version: 1, model: classifyTask(agent.task, profiles), defaulted: !agent.routingTask.model,
-            };
-          }).catch(() => {}); // Missing measurements are distinct from abstentions.
+        if (!isFollowUp && agent.availableProfiles && choice?.mode === 'smart' && choice.requestedModel) {
+          // Consume once after dispatch, including on retries and migrations.
+          const available = agent.availableProfiles;
+          queueMicrotask(() => compareChoices(agent, available, this.agents));
         }
+        agent.availableProfiles = undefined;
         const result = await running;
 
         if (agent.stoppedByUser || controller.signal.aborted) {

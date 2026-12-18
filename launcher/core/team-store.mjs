@@ -15,7 +15,7 @@ const fields = [
   'id', 'name', 'owner', 'parentThreadId', 'threadId', 'cwd', 'task', 'readOnly', 'sandbox',
   'requestedProfile', 'profile', 'profileMissingFor', 'extended', 'status', 'startedAt', 'updatedAt',
   'finishedAt', 'lastAnswer', 'error', 'files', 'commands', 'checks', 'metrics', 'fallbackReason',
-  'routingSelection', 'routingEvents', 'comparison', 'effortTurns', 'delivered', 'notice', 'ordinal', 'agyTotals',
+  'routingSelection', 'routingEvents', 'comparison', 'comparisonV2', 'effortTurns', 'delivered', 'notice', 'ordinal', 'agyTotals',
 ];
 const routeFields = [
   'agent', 'executor', 'source', 'model', 'cliModel', 'effort', 'supportedEfforts',

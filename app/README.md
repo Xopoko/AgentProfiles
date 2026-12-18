@@ -134,7 +134,7 @@ Open **Settings → Routing → Token savings**. Codex gets short reports and ca
 
 **History** shows runs for 7 or 30 days by day, model and project. Above the chart you see the run count, completion rate, median duration, fallbacks and limit resets. Use the arrows to change the period and move across chart days. The selected day's runs appear below.
 
-- For new Smart runs from Codex, the summary compares a local classifier with the primary choice. Hover for the default subset or open a run to see both choices. Abstentions are separate. The classifier never launches a worker or changes the route.
+- For new Smart runs from Codex, History compares [two background classifiers](../launcher/README.md#smart-mode) with the primary choice before substitutions. Both rows use the same assignments. Each shows matches among predictions, abstentions, and matches across all choices outside the configured default. Hover for the default subset or open a run to see individual predictions and reasons. Neither classifier launches workers or changes the route.
 - **Show N more** loads the next part of the list.
 - Select a run to see the model, access, **Task route** and reasoning effort for each turn. **Show all turns** expands long runs. Follow-ups don't add to the run count.
 - **Result**, **Why it failed** or **Why it was blocked** appear when the report has them.

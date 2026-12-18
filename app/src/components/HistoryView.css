@@ -40,6 +40,22 @@
 .hv-summary > span + span::before { content: '·' / ''; margin-inline: 9px; color: var(--text-3); }
 .hv-summary strong { color: var(--text); font-size: 16px; font-weight: 620; }
 
+.hv-summary > span.hv-compare-pairs {
+  display: flex;
+  flex-basis: 100%;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  margin-top: 8px;
+}
+.hv-compare-heading { color: var(--text); font-weight: 600; }
+.hv-compare-row { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.hv-compare-version { flex: none; color: var(--text-3); font-size: 12px; font-weight: 600; text-transform: uppercase; }
+.hv-compare-text { min-width: 0; overflow-wrap: anywhere; }
+.hv-summary > span.hv-compare-pairs::before { content: none; }
+
 .hv-swatch { flex: none; width: 8px; height: 8px; border-radius: 2px; }
 
 .hv-chart-body { min-width: 0; min-height: 128px; }

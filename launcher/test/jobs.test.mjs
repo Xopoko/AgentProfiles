@@ -224,7 +224,7 @@ describe('economy jobs batches', { timeout: 30_000 }, () => {
     assert.deepEqual(await request('tools/list', {}), before);
   });
 
-  it('compares one independent prediction per new Smart choice without changing the route or MCP answers', async t => {
+  it('compares both predictions once per new Smart choice without changing the route or MCP answers', async t => {
     const { scheme, call, dir, request } = await harness(t);
     Object.assign(scheme.rules.selection, { mode: 'smart', fallback: SOL });
     const init = await request('initialize', {});
@@ -239,17 +239,38 @@ describe('economy jobs batches', { timeout: 30_000 }, () => {
     assert.doesNotMatch(JSON.stringify(agents), /comparison/);
     await call('agent_read', { jobs: [{ id: agents[0].id, task: 'code', effort: 'medium' }] });
     const read = options => history(options, { home: dir, env: { USERPROFILE: dir } });
-    const { recentRuns, comparisons } = await read({ limit: 1 });
+    const { recentRuns, comparisons, pairedComparisons } = await read({ limit: 1 });
     assert.equal(recentRuns.length, 1);
     assert.deepEqual(comparisons, {
       matched: 1, different: 1, abstained: 1, defaults: { matched: 0, different: 1, abstained: 0 },
     });
+    const expected = { ...comparisons, nonDefault: { matched: 1, different: 0, abstained: 0 } };
+    assert.deepEqual(pairedComparisons, { v1: expected, v2: expected });
     const runs = (await read({})).recentRuns;
-    const result = i => runs.find(r => r.id === agents[i].id).comparison;
-    assert.deepEqual(result(0), { primary: SOL, model: TERRA, defaulted: true, outcome: 'different' });
-    assert.deepEqual(result(1), { primary: TERRA, model: TERRA, defaulted: false, outcome: 'match' });
-    assert.equal(result(2).model, null);
-    assert.equal(result(3), undefined);
+    for (const key of ['comparison', 'comparisonV2']) {
+      const result = i => runs.find(r => r.id === agents[i].id)[key];
+      assert.equal(result(0).model, TERRA);
+      assert.equal(result(0).primary, SOL);
+      assert.equal(result(1).outcome, 'match');
+      assert.equal(result(2).reason, 'unknown');
+      assert.equal(result(3), undefined);
+    }
+  });
+
+  it('records a v1 tie and a v2 recommendation without overriding the default', async t => {
+    const { scheme, call, dir } = await harness(t);
+    scheme.rules.selection = { mode: 'smart', fallback: SOL, models: [
+      { model: SOL, tags: ['complex development'] }, { model: TERRA, tags: ['independent review'] },
+    ] };
+    const { agents } = await call('agent_read', { jobs: [
+      { task: 'Review the code and recommend a small fix', effort: 'medium' },
+    ] });
+    assert.equal(agents[0].model, SOL);
+    const { pairedComparisons, recentRuns: [run] } = await history({}, { home: dir, env: { USERPROFILE: dir } });
+    assert.equal(run.comparison.reason, 'tie');
+    assert.equal(run.comparisonV2.model, TERRA);
+    assert.equal(pairedComparisons.v1.abstained, 1);
+    assert.equal(pairedComparisons.v2.different, 1);
   });
 
   it('keeps a successful Smart run when a malformed tag breaks classification', async t => {
@@ -262,6 +283,9 @@ describe('economy jobs batches', { timeout: 30_000 }, () => {
     const report = await history({}, { home: dir, env: { USERPROFILE: dir } });
     assert.equal(report.recentRuns.length, 1);
     assert.equal(report.comparisons, undefined);
+    assert.equal(report.pairedComparisons, undefined);
+    assert.equal(report.recentRuns[0].comparison.outcome, 'error');
+    assert.equal(report.recentRuns[0].comparisonV2.model, TERRA);
   });
 
   for (const mode of ['lead', 'smart']) it(`${mode} allows fallback unless explicitly disabled`, async t => {
@@ -280,8 +304,15 @@ describe('economy jobs batches', { timeout: 30_000 }, () => {
     assert.deepEqual(turns.map(o => o.prompt).sort(), ['code', 'default']);
     const report = await history({}, { home: dir, env: { USERPROFILE: dir } });
     const run = report.recentRuns.find(r => r.id === agents[2].id);
-    assert.deepEqual(run.comparison, mode === 'smart'
-      ? { primary: TERRA, model: SOL, defaulted: false, outcome: 'different' } : undefined);
+    for (const key of ['comparison', 'comparisonV2']) {
+      if (mode === 'lead') assert.equal(run[key], undefined);
+      else {
+        assert.equal(run[key].primary, TERRA);
+        assert.equal(run[key].model, SOL);
+        assert.equal(run[key].outcome, 'different');
+        assert.equal(run[key].defaulted, false);
+      }
+    }
   });
 
   it('waits by default and keeps reports that fit the shared budget', async t => {

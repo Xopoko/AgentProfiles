@@ -458,6 +458,37 @@ test('background comparisons: period summary and the choice in run details', asy
   await expect(details).toHaveCount(0);
 });
 
+test('paired comparisons: one row per classifier version instead of the legacy summary', async ({ page }) => {
+  const version = (matched, different, abstained, nonDefault) => ({
+    matched, different, abstained, defaults: { matched: 2, different: 1, abstained: 0 }, nonDefault,
+  });
+  const pairedComparisons = {
+    v1: version(5, 3, 2, { matched: 1, different: 2, abstained: 0 }),
+    v2: version(7, 2, 1, { matched: 2, different: 0, abstained: 1 }),
+  };
+  const comparisons = { matched: 9, different: 1, abstained: 0, defaults: { matched: 0, different: 0, abstained: 0 } };
+  const primary = 'gpt-6.2-sol';
+  const recentRuns = [run(0, {
+    model: primary, selection: { mode: 'smart', requestedModel: primary },
+    comparison: { primary, defaulted: true, outcome: 'abstain', reason: 'tie', leaders: [primary, 'claude-opus-5-5'] },
+    comparisonV2: { primary, defaulted: true, outcome: 'abstain', reason: 'unsupported', signals: ['translationEditing'] },
+  })];
+  await openHistory(page, { ...fixture.history, total: 10, recentRuns, comparisons, pairedComparisons });
+  await expect(page.getByTestId('history-comparisons')).toHaveCount(1);
+  await expect(page.getByTestId('history-comparisons')).toContainText('v1 + v2 · 10 запусков');
+  const v1 = page.getByTestId('history-comparisons-v1');
+  await expect(v1).toContainText('Совпадений 5 из 8 · Воздержаний 2');
+  await expect(v1).toHaveAttribute('title', /совпали 2, разошлись 1, воздержался 0/);
+  await expect(page.getByTestId('history-comparisons-v2')).toContainText('Совпадений 7 из 9');
+  await expect(page.getByTestId('history-comparisons-v1-other')).toHaveCount(1);
+  await expect(page.getByTestId('history-comparisons-v2-other')).toContainText('2 из 3 (из них без прогноза 1)');
+  await expect(page.getByTestId('history-comparisons')).not.toContainText('9 из 10');
+  await page.getByTestId('run-row-r0').click();
+  await expect(page.getByTestId('run-comparison').locator('p')).toHaveText([
+    /^Выбор по умолчанию/, /^v1 .*Равные оценки профилей.*Opus/, /^v2 .*Нет подходящего профиля.*редактура перевода/,
+  ]);
+});
+
 test('no comparisons in the report adds nothing to the summary', async ({ page }) => {
   await openHistory(page, { ...fixture.history, total: 1, recentRuns: [run(0)], comparisons: { matched: 0, different: 0, abstained: 0 } });
   await expect(page.getByTestId('history-total')).toHaveText('1');

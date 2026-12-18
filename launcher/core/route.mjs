@@ -1518,6 +1518,10 @@ export async function routeTask(task = {}, opts = {}) {
   const state = await planningState(scheme, ctx, opts);
   opts.signal?.throwIfAborted();
   const selection = scheme.rules?.selection;
+  // Defer observation until dispatch, reusing this launch's existing probes.
+  if (selection?.mode === 'smart') {
+    opts.observeSmart?.(() => availableSelectionModels(scheme, { readOnly: task.readOnly }, state));
+  }
   if (selection || opts.gatewayUp !== undefined) {
     if (
       selection?.mode === 'local' &&
