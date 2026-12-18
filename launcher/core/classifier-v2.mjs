@@ -33,6 +33,12 @@ function instructions(text) {
   return ' ' + normalize(positive) + ' ';
 }
 
+function mathProblem(task) {
+  if (/ (?:theorem|теорем|polynomial|многочлен|mathematical |математич|counterexample|контрпример|inequalit|неравенств|by induction |по индукции )/u.test(task)) return true;
+  return / (?:реши (?:самостоятельную )?задачу |solve (?:the |a )?problem )/u.test(task)
+    && / (?:равновероят|вероятност|probabilit|equally likely )/u.test(task);
+}
+
 function detect(task, readOnly) {
   const review = / (?:review |audit |ревью|аудит|независим\p{L}* (?:провер|взгляд|анализ)|проверь независимо)/u.test(task);
   const translation = / (?:translations? |locali[sz]ation |language qa |перевод|локализац)/u.test(task);
@@ -52,6 +58,8 @@ function detect(task, readOnly) {
   if (write && / (?:refactor |рефактор|отрефактор)/u.test(task)) return 'refactoring';
   if (write && / (?:rename |replace all |переименуй |замени все )/u.test(task)) return 'mechanicalEdits';
   if (write && / (?:implement |optimize |redesign |write tests|add tests|add support |разработай|реализуй|оптимизируй|добавь поддержку|(?:напиши|добавь) (?:\S+ ){0,3}тест)/u.test(task)) return 'complexDevelopment';
+  if (write && (/ (?:выполни|напиши|создай) (?:\S+ ){0,3}(?:модуль|движок|компонент|код|приложение) (?:и|с) (?:\S+ ){0,5}тест(?:ы|ами) /u.test(task)
+    || / (?:write|create) (?:\S+ ){0,3}(?:module|engine|component|code|app) (?:and|with) (?:\S+ ){0,5}tests /u.test(task))) return 'complexDevelopment';
   if (edit) return / (?:bug|crash|ошиб|сбой|падени)/u.test(task) ? 'debugging' : 'complexDevelopment';
   if (review) return 'independentReview';
   if (/ (?:compare |comparison |сравни|сопостав|сверь )/u.test(task)) return 'comparingOptions';
@@ -59,11 +67,17 @@ function detect(task, readOnly) {
   if (/ (?:design |дизайн|проектирован)/u.test(task)) return 'design';
   if (/ (?:document |documentation |документац|(?:update|write|обнови|напиши) (?:\S+ ){0,2}(?:readme |docs ))/u.test(task)) return 'documentation';
   if (/ (?:overview |summarize |обзор |обобщи |карту код)/u.test(task)) return 'codebaseOverview';
-  if (/ (?:research |prove |theorem |polynomial|исследуй|докажи |математич|многочлен|контрпример|реши (?:самостоятельную )?задачу )/u.test(task)) return 'research';
+  // An explicit proof of a mathematical claim can include a secondary check.
+  // Otherwise let a request to run tests or build take priority over "prove".
+  const proof = / (?:prove|докажи) \S/u.test(task);
+  const math = mathProblem(task);
+  if (/ (?:research |исследуй )/u.test(task) || (proof && math)) return 'research';
   if (/ (?:locate |find where |найди где |найди все |найди в |поиск |search )/u.test(task)) return 'targetedSearch';
   if (/ (?:run|rerun|запусти|прогони|перезапусти) (?:\S+ ){0,4}(?:tests? |тест|проверк)| (?:npm test|swift test|pytest) /u.test(task)) return 'runningTests';
   if (/ (?:build (?:the |project |app |only |and |$)|compile |собери |скомпилируй |запусти сборк)/u.test(task)) return 'builds';
   if (/ (?:terminal |shell command |терминал|выполни команд)/u.test(task)) return 'terminal';
+  if (math) return 'research';
+  if (proof && !/ (?:tests? |build |logs? |passes |works |тест|сборк|лог(?:и|ам|ах) |прохождени|работает |работоспособност)/u.test(task)) return 'research';
 }
 
 // Checked outcomes may break an otherwise exact tie. Unchecked completions,

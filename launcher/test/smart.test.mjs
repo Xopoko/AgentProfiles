@@ -54,6 +54,28 @@ it('distinguishes an unsupported deliverable from unknown work and incidental in
   assert.equal(classifyTaskV2('Implement login. Do not edit tests, README or build. I will run tests.', profiles).model, 'writer');
 });
 
+it('distinguishes research from implementing code and demonstrating that it works', () => {
+  const profiles = [
+    { model: 'writer', tags: ['complex development'] },
+    { model: 'tools', tags: ['running tests', 'builds'] },
+    { model: 'analyst', tags: ['research'] },
+  ];
+  const predict = (task, readOnly = false) => classifyTaskV2(task, profiles, { readOnly }).model;
+  const implementation = 'Выполни модуль и интеграционные тесты. Собери проект и докажи прохождение проверок.';
+  assert.equal(predict(implementation), 'writer');
+  assert.equal(predict(implementation, true), 'tools');
+  assert.equal(predict('Create a module with unit tests to prove it works.'), 'writer');
+  assert.equal(predict('Run the unit tests to prove that the patch works.'), 'tools');
+  assert.equal(predict('Докажи, что парсер обрабатывает пустой ввод, и запусти pytest.'), 'tools');
+  assert.equal(predict('Докажи, что сборка прошла, по логам.'), null);
+  assert.equal(predict('Реши задачу из очереди.'), null);
+  assert.equal(predict('Реши задачу о выборе измерений. Все исходы равновероятны.'), 'analyst');
+  assert.equal(predict('Докажи, что сумма двух чётных чисел чётна.'), 'analyst');
+  assert.equal(predict('Докажи неравенство Коши. Затем запусти тесты примеров.'), 'analyst');
+  assert.equal(predict('Prove the theorem or give a counterexample.'), 'analyst');
+  assert.equal(predict('Исследуй влияние климата на миграцию птиц.'), 'analyst');
+});
+
 it('filters unavailable profiles, gives synonyms one vote and requires checked evidence to break a tie', () => {
   const profiles = [{ model: 'a', tags: ['review', 'independent review'] }, { model: 'b', tags: ['ревью'] }];
   const predict = options => classifyTaskV2('Независимо проверь изменения', profiles, options);
