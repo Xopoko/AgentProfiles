@@ -1,82 +1,87 @@
-# AgentProfiles
+<h1 align="center">
+  <img src="app/assets/icon.svg" width="36" height="36" alt="" align="absmiddle">
+  AgentProfiles
+</h1>
 
-AgentProfiles lets you run subagents from Codex or Claude Code using your own CLI accounts. Choose which accounts may handle a task, set concurrency and usage limits, then inspect the route and outcome of each run.
+<p align="center"><strong>One subagent queue for Codex and Claude Code</strong></p>
+<p align="center">
+  <a href="#quick-start">Quick start</a> ·
+  <a href="docs/getting-started.md">First task</a> ·
+  <a href="launcher/README.md">CLI &amp; MCP</a> ·
+  <a href="docs/orchestration.md">Routing</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a>
+</p>
 
-The desktop app edits a local configuration shared by the command-line launcher and the optional Claude Code plugin. You can run the launcher by itself. The game development profiles, local model server and Claude gateway are optional.
+Choose which model and account handle each coding task. While you work in Codex or Claude Code, AgentProfiles shows which subagents are running, how much quota remains, and who takes the next task.
 
-## Run from source
+[![AgentProfiles showing six subagents, remaining quotas, two running tasks and a fallback from Labs to Core](docs/images/agentprofiles.png)](docs/images/agentprofiles.png)
 
-Use Node.js 22.12 or later and npm. Start in the repository root. Keep the checkout in a stable location if you plan to connect Codex.
+*Demo data. Labs reached its weekly reserve. Its current task finishes while Core takes the next one.*
+
+## What you can do
+
+- **Split up a change.** Send one reader to trace a bug and another to find missing tests. Give a separate worker permission to edit the project.
+- **Decide how to pick a model.** Run in queue order, match tasks to tags, let the primary agent weigh past results, or ask a local Strata model to choose.
+- **Reserve quota for later.** Set account reserves and concurrency limits. Inspect the next eligible worker before delegating.
+- **Trace a decision.** Open **History** to see which model ran, what it returned, and why a task switched accounts.
+
+## Quick start
+
+You need Git, Node.js 22.12 or newer, and npm. You can explore the desktop app before connecting an account.
 
 ```sh
-cd app
-npm ci
-npm run build
-npm start
+git clone https://github.com/Xopoko/AgentProfiles.git
+cd AgentProfiles
+npm --prefix app ci
+npm --prefix app run build
+npm --prefix app start
 ```
 
-`npm run build` writes the interface to `app/dist/`. On macOS, `npm run install:mac` separately builds and installs a locally signed app in `/Applications` or `~/Applications`. Set `AGENTPROFILES_INSTALL_DIR` to choose another directory. Use the source commands on Windows and Linux. The macOS installer and the FreeHand sandbox are platform-specific.
+Use these source commands on macOS, Windows and Linux. macOS also has an optional installer, `npm --prefix app run install:mac`. The app opens in English. Choose from 32 languages in **Settings → Language**.
 
-### Connect your first account
+### Delegate your first task
 
-1. Install a supported CLI and sign in with it. For a minimal setup, use Codex for both the primary agent and the first worker. Check that the CLI runs in your terminal.
-2. Open **Subagents → Accounts** and check **Programs**. If a CLI shows as missing, launch AgentProfiles from a shell with the correct `PATH`. The interface starts in English. You can change it under **Settings → Language**.
-3. Review the queue and file permissions. A fresh setup has both primary agents off, one Codex worker and no other fallback providers. The worker uses the current Codex profile. Add other accounts and workers only if you want them to receive tasks.
-4. Turn on **Codex** in **Programs**. AgentProfiles saves changes automatically and adds a marked `mcp_servers.orchestration` block to that profile's `config.toml`. Open a new Codex session and ask it to list the available subagent models with `agent_models`.
-5. For Claude Code as the primary agent, install the [Claude Code plugin](orchestrators/claude/subagents-on-codex/README.md) and enable Claude Code in **Programs**. The [limit gateway](orchestrators/claude/limit-gateway/README.md) is a separate opt-in service for model fallback and local execution.
+1. Install the Codex CLI and sign in with `codex login`. In AgentProfiles, open **Subagents → Accounts → Programs**.
+2. Turn on **Run subagents from Codex** and wait for **Saved**. This adds the `orchestration` MCP server to your Codex configuration.
+3. Start a new Codex session in a repository you're comfortable sharing with the configured provider. Try this prompt.
 
-If you move the checkout or change the Node installation, reopen the app from the new location and save the configuration to refresh the MCP command. To disconnect, turn off the primary agent before removing its installation. Use the switch beside the app logo to pause routing while retaining the queue.
+> Use the AgentProfiles `agent_read` tool with low effort to find the test command for this project. Return the command and the file that defines it. Do not run tests or edit files.
 
-## Configuration and privacy
+Open **History** to inspect the result. For Claude Code, follow the [plugin setup](docs/getting-started.md#use-claude-code). For a terminal-only workflow, start with [the launcher](launcher/README.md).
 
-| Setting | Purpose |
+## How it works
+
+Your **primary agent** plans the work. Each **subagent** combines a program, an account, a model, and the tasks it may accept. AgentProfiles checks the queue and starts an eligible worker through its CLI. The primary agent receives the result and decides what to do next.
+
+| Entry point | How to use it |
 | --- | --- |
-| `ORCHESTRATION_HOME` | Defaults to `~/.orchestration`. Contains `scheme.json`, usage, reports, task data and accounts added through the app. |
-| `CODEX_HOME` | Active Codex profile, normally `~/.codex`. The current account is protected from automatic resets across logins. |
-| `CLAUDE_CONFIG_DIR` | Claude Code settings and instructions, normally `~/.claude`. |
-| `AGENTPROFILES_CODEX_HOMES` | Optional absolute path to a directory of Codex profiles. Its immediate subdirectories are discovered by name. Extra profiles start disabled. |
-| `CODEX_SUBAGENTS_SYNC_INSTRUCTIONS=1` | Opt in to copying the active Codex home's `AGENTS.md` to alternate profiles. Hand-written instructions in the target are preserved. |
-| `AGENTPROFILES_INSTALL_DIR` | Destination directory for the optional macOS installer. |
+| [Desktop app](app/README.md) | Manage accounts, arrange the queue, and inspect running tasks. |
+| [Codex MCP server](launcher/README.md) | Ask Codex to delegate, wait for results, or continue an existing task. |
+| [Claude Code plugin](orchestrators/claude/subagents-on-codex/README.md) | Route Claude Code subagents through your queue. |
+| [Standalone CLI](launcher/README.md#cli) | Inspect configuration or run a single task from a shell or script. |
 
-Set custom directories consistently for the app and your CLIs. Without a saved scheme, existing `CODEX_SUBAGENTS_*` settings can supply accounts, models, fallback order and sandbox permissions. Check these before the first save. A saved scheme takes precedence over first-run defaults.
+Workers can use Codex, Claude Code, Antigravity, GitHub Copilot, or a configured local model. Availability depends on the installed programs, their sign-ins, and the task's required permissions.
 
-- **Account data**. The app can inspect CLI sign-ins, query usage and check local services. Keep the settings directory private. Reports can include prompts, file paths and responses. Use environment variable names for API credentials and remove private details before sharing diagnostics.
-- **CLI settings**. Choosing a primary model can update the corresponding CLI's default model and effort. Pausing removes the managed Codex bridge and suspends the AgentProfiles Claude plugin and local gateway settings when applicable. Back up custom CLI settings before connecting.
-- **Permissions**. A new queue uses workspace-write for editing tasks. Review access before delegating. Full access and automatic approval of Codex workspace writers are off by default. Each enabled provider can receive task content.
-- **Local startup**. For a Strata server on loopback port 8081, you may supply your own executable `start-local` (`start-local.exe` on Windows) directly in `ORCHESTRATION_HOME`. Enable it in Settings. It is invoked without arguments when a local task needs the server. It must handle concurrent calls and exit successfully once ready. On Unix, use a regular executable file and directory owned by you or root, with no group or other write permissions. Only use a script you trust.
+## Your settings and data
 
-## Command line
+A clean setup starts with both primary agents off and one Codex worker using the current profile. The desktop app saves the queue in `~/.orchestration/scheme.json` by default. Existing settings can change those defaults. Back up customized CLI settings before connecting a primary agent, since it can update the default model and reasoning effort.
 
-From the repository root, inspect the scheme before launching a task. These commands use Node's standard library and require no desktop dependencies.
+**Read-only tasks can still send code to a provider and consume quota.** Check the enabled accounts and fallbacks before sharing a project. Local reports may contain prompts, file paths, and model output. See [Security and privacy](SECURITY.md) for permissions, storage, and how to disconnect.
 
-```sh
-node launcher/cli.mjs --help
-node launcher/cli.mjs scheme
-node launcher/cli.mjs catalog
-node launcher/cli.mjs status
-```
+## Documentation
 
-To run a task with a signed-in worker, use `node launcher/cli.mjs run --read-only --cwd . --task "Summarize the repository layout"`. This sends the task to the configured provider and can consume account quota.
+| Goal | Guide |
+| --- | --- |
+| Connect a CLI and verify a first run | [Getting started](docs/getting-started.md) |
+| Configure the queue and keyboard shortcuts | [Desktop guide](app/README.md) · [Русский](app/README.ru.md) |
+| Automate a workflow | [CLI and MCP reference](launcher/README.md) · [Русский](launcher/README.ru.md) |
+| Understand selection, limits, and files | [Routing and configuration](docs/orchestration.md) · [Русский](docs/orchestration.ru.md) |
+| Set up optional integrations | [Claude limit gateway](orchestrators/claude/limit-gateway/README.md) · [Profile packs](docs/renderer.md) |
+| Diagnose a missing CLI, connection, or route | [Troubleshooting](docs/troubleshooting.md) |
+| Build, test, or contribute a change | [Contributing](CONTRIBUTING.md) |
 
-## Tests
+## License
 
-```sh
-npm --prefix launcher test
-python3 -m unittest discover -s orchestrators/claude/limit-gateway -p 'test_*.py'
-python3 -m pytest tests
-cd app
-npm ci
-npm run build
-npx playwright install chromium
-npm run test:ui
-```
+Copyright © 2026 Xopoko. AgentProfiles is licensed under the [GNU General Public License, version 3 only](LICENSE) (`GPL-3.0-only`), without warranty.
 
-The Python renderer requires Python 3.11+ and its tests use pytest. Browser tests use fixture accounts. The macOS bundle test installs into a temporary directory. See the [plugin test instructions](orchestrators/claude/subagents-on-codex/CONTRIBUTING.md) for Claude Code.
-
-## Further reading
-
-- [Desktop app guide in Russian](app/README.md)
-- [Launcher and MCP guide in Russian](launcher/README.md)
-- [Routing, limits and scheme reference in Russian](docs/orchestration.md)
-- [Optional Codex and Claude Code profile packs](docs/renderer.md)
-- [Third-party notices for the game development pack](packs/game-creating/licenses/)
+The [Claude Code plugin](orchestrators/claude/subagents-on-codex/LICENSE) retains its MIT license. Bundled third-party materials retain their own licenses. See the [game development pack notices](packs/game-creating/licenses/).

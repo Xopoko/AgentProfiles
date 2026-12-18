@@ -1,173 +1,339 @@
-# launcher
+# CLI and MCP reference
 
-Общий запуск агентов по схеме оркестрации ([docs/orchestration.md](../docs/orchestration.md)). Node 22, без сборки и без зависимостей.
+English · [Русский](README.ru.md)
 
-- `core/` — ядро: схема (чтение, проверка, запись, начальная схема из нынешних настроек), каталог агентов и моделей, состояние (usage, ресеты, сервисы, работающие агенты), статистика по отчётам, применение настроек оркестраторов, маршрут задачи, версии агентов и их обновление. Его же использует окно «Оркестрация» (`app/`).
-- `runners/` — запуск Codex, Antigravity, Copilot и Claude Code без окон, с продолжением по id потока и переездом к следующему исполнителю, когда кончился usage.
-- `mcp.mjs` подключает к Codex инструменты `agent_models`, `agent_read`, `agent_start`, `agent_wait`, `agent_message`, `agent_list` и `agent_stop`. Переключатель Codex в разделе «Агенты» управляет подключением в `~/.codex/config.toml`. Метод `agent_models` возвращает доступные модели, теги и заметки по текущей схеме. Перед запуском ядро заново проверяет права, доступность и резерв.
-- `cli.mjs` — проверки из терминала.
+Use the launcher to run a task from the terminal or expose your queue to Codex over MCP. It runs on Node.js 22 or newer with no build step or external packages. The scheme format is described in [docs/orchestration.md](../docs/orchestration.md). Common failures are covered in [docs/troubleshooting.md](../docs/troubleshooting.md). For the app as a whole, see the [root README](../README.md).
 
-В режиме «По тегам» MCP при `tools/list` встраивает в описания `agent_read` и `agent_start` отдельные списки назначенных моделей для чтения и записи. Их состав и порядок зависят от схемы. Изменения лимитов, доступности программ и состояния шлюза не меняют эти описания. Codex передаёт `model`, `allow_model_fallback: true`, `matched_tags` и краткую `selection_reason` сразу при запуске. Если совпадений нет, пропустите `model`. Перед запуском сервер перечитывает схему и проверяет доступность исполнителя. В режиме «По порядку» каталог не нужен.
+| Path | Contents |
+| --- | --- |
+| `core/` | Scheme read, validation, write and seeding, agent and model catalog, state (usage, resets, services, running agents), report statistics, orchestrator settings, task routing, agent versions and updates. The AgentProfiles desktop app in `app/` uses the same code. |
+| `runners/` | Headless runs of Codex, Antigravity CLI (AGY), Copilot and Claude Code. Sessions continue by thread ID and move to the next executor when usage runs out. |
+| `mcp.mjs` | Stdio MCP server named `orchestration` with the tools `agent_models`, `agent_read`, `agent_start`, `agent_wait`, `agent_message`, `agent_list` and `agent_stop`. |
+| `cli.mjs` | Terminal commands for inspection and single runs. |
 
-Если JSON списка превышает 1500 символов, инструмент предложит запросить полный список через `agent_models`. Это сохраняет все заметки и ограничения. Так же можно обновить варианты после изменения настроек, если клиент закэшировал описания. Для чтения передайте `read_only: true`, для записи — `false`.
+All commands below run from the repository root.
 
-В режиме Codex `read-only` используйте `agent_read` с задачей и рабочей папкой и `agent_wait` с полученным ID. Эти инструменты и `agent_list` помечены в MCP как доступные для чтения. Сервер принудительно задаёт `read_only: true` при вызове `agent_read`. Для Claude Code доступны `Read`, `Glob` и `Grep`, без оболочки и внешних MCP-серверов. Отчёты по-прежнему сохраняются в `~/.orchestration/reports`.
+## CLI
 
-Для задач с правом записи используется `agent_start`. Также он поддерживает прежний параметр `read_only`, но клиент проверяет права на инструмент целиком и может запросить подтверждение.
+```sh
+node launcher/cli.mjs scheme
+node launcher/cli.mjs status
+node launcher/cli.mjs catalog
+node launcher/cli.mjs history [--days N]
+node launcher/cli.mjs run --task "..." [--model M] [--effort E] [--profile P] [--name N] [--read-only] [--cwd DIR]
+```
 
-## Интеллектуальный выбор для Codex
+| Command | Output |
+| --- | --- |
+| `scheme` | The current scheme as JSON. |
+| `status` | Usage, resets, services and running agents. |
+| `catalog` | Installed agents and their models. |
+| `history` | Report statistics for the last 7 days. `--days 0` covers all reports. |
+| `run` | Starts one subagent, waits up to 1800 seconds and prints its final report. |
 
-В «Субагентах» выберите «Интеллектуальный» (`rules.selection.mode = "smart"`). Primary Agent уточняет цель по контексту, лично принимает ключевые решения, пишет нестандартный код и интегрирует изменения. По ходу работы он отдаёт независимые проверки, чтение и типовые правки, когда их проще поставить и проверить, чем делать самому. Для параллельной работы служит `wait_sec=0`. В конце запуска нет автоматического требования делегировать следующую фазу.
+The commands in this table print JSON to stdout. `scheme` and `history` only read local files. Without `scheme.json`, `scheme` prints the generated default scheme and does not write it. `status` probes every enabled account. It starts `codex app-server` for each ChatGPT profile and runs `agy usage` and `gh api copilot_internal/user`, so these probes reach provider servers. It also checks the Ollama, Strata and gateway health endpoints and may update the shared reserve snapshot in `ORCHESTRATION_HOME`. `catalog` runs each installed agent CLI with `--version`, runs `agy models` and checks the local Strata and Ollama endpoints. It never runs the `ollama` CLI. `run` launches a real agent and spends its usage.
 
-Codex выбирает `model` и `effort` из профилей в описаниях инструментов. Действуют те же права, лимиты, порядок замены, `matched_tags` и `selection_reason`, что в режиме «По тегам». Явный выбор закрепляет `allow_model_fallback=false`. При продолжении передавайте ID, изменение задачи и заново выбранный effort. В истории видны запрошенный и применённый уровни. У локальной модели через Claude Code effort фиксирован.
+Options for `run` accept both `--flag value` and `--flag=value`. `--task` is required. `--read-only` (alias `--read_only`) starts a reader. `--cwd` defaults to the current directory. Without `--model` the current routing mode selects the model. A `run` without `--read-only` starts a writer with the access set in the scheme. The CLI passes no Codex sandbox ceiling, so the workspace check from [workspace-write](#automatic-launch-in-workspace-write) does not apply. Global Read-only access still turns every run into a reader.
 
-- Профили для чтения и записи разделены. Снимок остаётся стабильным на время работы MCP с одной схемой, чтобы сохранить кэш. После смены режима клиент с кэшированием инструментов может потребовать переподключения MCP. Для свежих деталей есть `agent_models(read_only=true)` или `agent_models()`. Сравнение выполняет сам Primary Agent без отдельного запроса к модели для классификации.
-- В карточке под тегами откройте «История и бенчмарки». Учитываются последние 200 отчётов Codex за 30 дней для той же модели, CLI, источника и доступа. У Gemini Neon варианты effort одной модели сгруппированы. Счётчики `n`, `blocked` и `failed` описывают исходы, `p50s` — медиану времени завершённых обращений. В `done` число завершений показано при трёх и более наблюдениях на уровне. Качество кода и расход подписки из этих чисел вывести нельзя.
-- Для новых обращений учитывается каждый ход. Старый отчёт даёт только последний известный исход. Время ожидания продолжения и время до миграции исключены из медианы. Тексты задач, ответов и пути файлов в профили не попадают. При отсутствии данных остаются теги, заметки и порядок карточек.
-- В [таблице замеров](core/benchmarks.mjs) приведены [Terminal-Bench 4.1](https://www.tbench.ai/?efforts=all), [SWE-sweep](https://deepmind.google/models/model-cards/gemini-4-neon/) и Frontier v4 для [Claude Code](https://vulcanbench.com/benchmarks/swe-v4-opus55-v315.html) и [Antigravity](https://vulcanbench.com/benchmarks/swe-v4-gemini4-neon-v332.html). Сравнивайте только сходные задачи и условия запуска. Версии и ограничения видны в карточке. Для локальной производной модели баллы базовой модели не используются.
-- Необязательный локальный файл `<ORCHESTRATION_HOME>/benchmarks.json` содержит массив собственных замеров. Поля `model`, `agent`, `source` и `url` (если задан) должны совпадать с маршрутом. `effort` задаёт уровень прогона, `testSeconds` — медиану трёх запусков тестов, `editSeconds` — время одной правки с тестами. В клиент передаются только числа и уровень.
-- Если Primary Agent — Claude, его мод поддерживает выбор по тегам и роль Primary Agent. Статистика Codex в Claude не передаётся.
+```sh
+node launcher/cli.mjs history --days 30
+node launcher/cli.mjs run --task "Find the test script in launcher/package.json. Do not run it." --effort low --read-only
+node launcher/cli.mjs run --task="List the exported functions in core/route.mjs" --effort=low --read-only --cwd=launcher
+```
 
-## Продолжение работы с командой
+### Exit codes and errors
 
-Для сложных задач Codex получает рекомендации по этапам от сервера MCP. При разработке (`develop`) давайте исполнителям короткие имена. Для интеграции (`integrate`), тестов (`test`), исправлений (`fix`) и итоговой проверки (`verify`) передавайте прежние ID и только новые требования. Независимое ревью (`review`) поручайте другому исполнителю. Выбор задач остаётся за оркестратором. Сервер не запускает платные вызовы по расписанию.
+| Case | Exit code | Stream |
+| --- | --- | --- |
+| Success, including a `run` with status `completed`, `blocked` or `unavailable` | 0 | JSON on stdout |
+| `--help` or `-h` | 0 | Usage on stdout |
+| No command | 1 | Usage on stderr |
+| `Unknown command: …`, `Unknown argument: …`, `Missing value for --flag`, `Option --task is required.` | 1 | Message and usage on stderr |
+| `Invalid --days value: …` (negative or not a number) | 1 | Message on stderr |
+| `history --days` with no value | 1 | `Unknown argument: --days` and usage on stderr |
+| `run` ends with status `failed` or `cut off` | 1 | JSON on stdout |
+| Uncaught error, including a `run` that cannot be routed or starts while orchestration is off | 1 | Stack trace on stderr |
 
-В одном пакете можно продолжить несколько сессий и добавить нового исполнителя. У каждого поручения свой `effort`. Например, после первых правок вызовите `agent_start` с такими аргументами.
+Check `status` in the `run` output as well as the exit code, because `blocked` exits with 0.
+
+### Tests
+
+```sh
+npm --prefix launcher test
+```
+
+The script runs `node --test test/*.test.mjs` inside `launcher/`.
+
+## Environment
+
+| Variable | Effect |
+| --- | --- |
+| `ORCHESTRATION_HOME` | State directory. Default `~/.orchestration`. Holds `scheme.json`, `reports/`, `teams/` and optional `benchmarks.json`. |
+| `CODEX_HOME` | Codex config directory. Default `~/.codex`. |
+| `AGENTPROFILES_CODEX_HOMES` | Optional absolute directory containing additional Codex homes. The initial scheme adds discovered extra profiles in the off state. |
+| `CODEX_SUBAGENTS_SYNC_INSTRUCTIONS` | Set to `1` to copy the primary Codex home's `AGENTS.md` to additional Codex homes before use. Manually created files are preserved. Off by default. |
+| `CLAUDE_CONFIG_DIR` | Claude Code config directory. Default `~/.claude`. |
+| `COPILOT_HOME` | Copilot config directory. Default `~/.copilot`. |
+| `COPILOT_PROVIDERS_CONFIG` | Copilot providers file. Default `<COPILOT_HOME>/providers.json`. |
+| `ORCHESTRATION_DEPTH` | Set by the launcher for subagents. At `1` or higher the MCP server lists no tools and rejects calls, which prevents recursive delegation. |
+| `CODEX_THREAD_ID` | Fallback chat ID for team state when the MCP request has no Codex turn metadata. |
+| `XCODE_XCCONFIG_FILE` | If already set, the launcher keeps it and skips its own Swift sandbox override for `apple_build` runs. |
+
+## MCP server
+
+```sh
+node launcher/mcp.mjs [--workspace-writers] [--orchestration-home /absolute/path]
+```
+
+`--orchestration-home` sets `ORCHESTRATION_HOME` for the server and requires an absolute path. `--workspace-writers` enables automatic write delegation (see [workspace-write](#automatic-launch-in-workspace-write)). The server exits with 0 on SIGINT or SIGTERM after stopping its agents.
+
+Turning on **Run subagents from Codex** (**Subagents → Accounts → Programs**) in the AgentProfiles desktop app writes a managed block to `config.toml` in the Codex home of the Primary Agent's profile (`CODEX_HOME` or `~/.codex` by default). The app may also set the top-level `model` and `model_reasoning_effort` keys. The block looks like this sample.
+
+```toml
+# >>> orchestration (managed) >>>
+[mcp_servers.orchestration]
+command = "/usr/local/bin/node"
+args = ["/path/to/AgentProfiles/launcher/mcp.mjs", "--workspace-writers"]
+startup_timeout_sec = 20
+tool_timeout_sec = 3600
+tools.agent_start.approval_mode = "approve"
+tools.agent_message.approval_mode = "approve"
+# <<< orchestration <<<
+```
+
+The two `approval_mode` lines appear only with `--workspace-writers`. The app adds `--orchestration-home` when it knows the state directory. When the app itself runs as the Node runtime, the block sets `ELECTRON_RUN_AS_NODE=1` (on macOS through `/usr/bin/env`). Turning the toggle off removes the block. If `config.toml` already has a hand-written `[mcp_servers.orchestration]` table, the app does not duplicate it and reports an error. Remove that table to let the app manage the server.
+
+### Tools
+
+| Tool | Read-only hint | Required arguments | Purpose |
+| --- | --- | --- | --- |
+| `agent_models` | yes | none | Live model list, tags, notes and `parallel_limits`. Pass `read_only: true` for readers. |
+| `agent_read` | yes | `task`, `effort` or `jobs` | Starts or continues a reader. The server forces `read_only: true`. |
+| `agent_start` | no | `task`, `effort` or `jobs` | Starts or continues a writer. Also accepts `read_only: true` for readers. |
+| `agent_message` | no | `id`, `message`, `effort` | Sends a follow-up to an existing session. Queued while the agent is busy. |
+| `agent_wait` | yes | none | Waits for agents. `ids`, `mode` (`all` or `any`), `timeout_sec` (default 600, max 3000). |
+| `agent_list` | yes | none | Status of agents in this session. `context: true` returns the team map. |
+| `agent_stop` | no | `id` | Stops an agent, drops queued messages and marks the report `cut off`. |
+
+Optional fields for `agent_read` and `agent_start` are `name`, `model`, `allow_model_fallback`, `matched_tags` (up to 8), `selection_reason` (up to 180 characters), `alternative_models` (up to 8), `profile`, `cwd`, `id`, `phase`, `checkpoint` (up to 480 characters) and `wait_sec` (0 to 3000). `agent_read` also takes `read_dirs`. `agent_start` and `agent_message` also take `apple_build`. Phases are `develop`, `integrate`, `review`, `test`, `fix` and `verify`.
+
+A Codex session in `read-only` mode can call only the tools with the read-only hint. Use `agent_read` with `task`, `effort` and `cwd`, then `agent_wait` with the returned ID. Claude Code readers get `Read`, `Glob` and `Grep` with no shell and no external MCP servers. `agent_start` can also launch readers, but clients approve it as a whole tool and may ask for confirmation. When global file access is Read-only, every launch runs as a reader. Reports are saved as `<ORCHESTRATION_HOME>/reports/<id>.md`.
+
+```json
+{ "task": "Find where the scheme file is validated. Report paths and lines.", "effort": "low", "cwd": "/path/to/project", "wait_sec": 120 }
+```
+
+Agent statuses are `running`, `queued`, `completed`, `blocked`, `failed`, `cut off` and `unavailable`.
+
+### Effort
+
+`effort` is required for `agent_read`, `agent_start` and `agent_message`. A call without it returns a hint before any agent starts. An effort the user names explicitly takes priority.
+
+| Level | Use for |
+| --- | --- |
+| `low` | Look up a value or confirm a known fact |
+| `medium` | A routine change with a clear check |
+| `high` | Combine several sources or implement a related change |
+| `xhigh` | A hard-to-reproduce bug or a risky design decision |
+| `max` | Exceptionally hard tasks |
+
+Weigh uncertainty and the cost of a mistake. A short follow-up after an investigation may need only `low`. When a fallback executor takes over, the level adapts to its limits. Gemini tops out at `xhigh`. A local model run through Claude Code receives no `--effort` flag.
+
+### Model selection
+
+In tag mode the `tools/list` response embeds separate lists of assigned models for reading and writing in the `agent_read` and `agent_start` descriptions. Their contents and order come from the scheme. Limits, CLI availability and gateway state do not change these descriptions. Codex passes `model`, `allow_model_fallback: true`, `matched_tags` and a short `selection_reason` at launch. If nothing matches, omit `model`. Before each launch the server rereads the scheme and checks that the executor is available. Order mode needs no catalog.
+
+If a list exceeds 1500 characters of JSON, the description asks the client to call `agent_models` once. The full list keeps all notes and restrictions. Call it also when settings changed and the client cached the tool descriptions.
 
 ```json
 {
-  "wait_sec": 300,
-  "checkpoint": "Границы интервалов согласованы. Дальше проверить пустой ввод и сортировку.",
-  "jobs": [
-    { "id": "abc12345", "task": "Соедини модули и проверь пустой ввод", "phase": "integrate", "effort": "medium" },
-    { "id": "def67890", "task": "Добавь тесты сортировки", "phase": "test", "effort": "low" }
-  ]
+  "task": "Fix the off-by-one in the date range parser and run its tests.",
+  "effort": "medium",
+  "model": "claude-opus-5-5",
+  "allow_model_fallback": true,
+  "matched_tags": ["debugging"],
+  "selection_reason": "Small fix with an existing test suite.",
+  "alternative_models": ["local"]
 }
 ```
 
-Для одного продолжения подходят также `agent_message` и `agent_read` с ID читателя. При продолжении сохраняются права и рабочий каталог. Переход на другую модель при исчерпании лимита учитывается отдельно. Без ID сервер может подобрать завершённую сессию по уникальному имени для интеграции, тестов, исправления или проверки. Для этого должны совпасть чат, папка, режим доступа, профиль и настройки исполнителей. При неоднозначности продолжение по имени отключается.
+#### Smart mode
 
-После сжатия контекста, возобновления чата Codex или переподключения MCP вызовите `agent_list({"context":true})`. В ответе будут ID, владельцы, этапы, файлы, последние проверки и короткие итоги. Поле `checkpoint` хранит одну общую заметку до 480 символов. Новое значение заменяет старое. Для продолжения выбирайте исполнителей с `reusable: true` и передавайте только изменения.
+Select Smart under Subagents (`rules.selection.mode = "smart"`). The primary agent clarifies the goal from context, makes key decisions, writes unusual code and integrates changes. It delegates independent checks, reading and routine edits when they are easier to hand off and verify than to do directly. Use `wait_sec: 0` for parallel work. Nothing forces delegation of the next phase at the end of a run.
 
-Карта восстанавливается при первом обращении из того же чата Codex в той же рабочей папке. Открытие карты не запускает модели. Если клиент не передал действительный ID чата, карта остаётся в памяти текущего подключения. В режиме экономии `agent_wait` без ID не повторяет уже полученные ответы.
+Codex picks `model` and `effort` from the profiles in the tool descriptions. Permissions, limits, fallback order, `matched_tags` and `selection_reason` work as in tag mode. An explicit pick sets `allow_model_fallback: false`. When continuing, pass the ID, the change to the task and a freshly chosen effort. History shows both the requested and the applied level. A local model through Claude Code has a fixed effort.
 
-AgentProfiles хранит заметку и отдельные записи исполнителей в `~/.orchestration/teams/<ID чата>/<хеш рабочей папки>/`. Записи содержат исходную задачу, последний ответ, ID сессии CLI, маршрутизацию и историю этапов, усилий и проверок. Файлы создаются с правами `0600`. Сама переписка остаётся у CLI. Для продолжения нужна доступная сессия того же исполнителя. Повторный вызов может расходовать токены, даже если ID сохранился.
+- Reader and writer profiles are separate. The snapshot stays stable while the MCP server runs with the same scheme, which keeps the client cache valid. After a mode change a caching client may need to reconnect. For fresh detail call `agent_models({"read_only":true})` or `agent_models({})`. The primary agent compares profiles itself with no extra classification call.
+- Open History and benchmarks under a model card's tags. It counts the last 200 Codex reports from 30 days for the same model, CLI, source and access. Gemini Neon groups effort variants of one model. `n`, `blocked` and `failed` count outcomes. `p50s` is the median duration of completed calls. `done` shows completions once a level has three or more observations. These numbers say nothing about code quality or subscription spend.
+- New calls count every turn. Older reports contribute only their last known outcome. Time waiting for a follow-up and time before a migration are excluded from the median. Task text, answers and file paths never enter profiles. Without data the tags, notes and card order still apply.
+- The [benchmark table](core/benchmarks.mjs) lists [Terminal-Bench 4.1](https://www.tbench.ai/?efforts=all), [SWE-sweep](https://deepmind.google/models/model-cards/gemini-4-neon/) and Frontier v4 for [Claude Code](https://vulcanbench.com/benchmarks/swe-v4-opus55-v315.html) and [Antigravity](https://vulcanbench.com/benchmarks/swe-v4-gemini4-neon-v332.html). Compare only similar tasks and run conditions. Versions and limits appear on the card. A local derived model does not inherit its base model's scores.
+- An optional `<ORCHESTRATION_HOME>/benchmarks.json` holds an array of your own measurements. `model`, `agent`, `source` and `url` (when set) must match the route. `effort` is the run level, `testSeconds` the median of three test runs and `editSeconds` the time for one edit with tests. Only the numbers and the level reach the client.
+- When Claude is the primary agent, its mod supports tag selection and the primary role. Codex statistics are not passed to Claude.
 
-При возобновлении сервер сверяет настройки исполнителя и права записи. Дополнительные каталоги `read_dirs` и разрешение `apple_build` после перезапуска нужно передать заново. Прерванные задачи и очередь не запускаются автоматически. Сначала проверьте сделанные изменения и выдайте оставшуюся часть задачи. Если CLI не сохранил ID или вернул другой ID, сервер сообщает об этом.
+### Parallel jobs
 
-В «Истории» статистика ведущего относится ко всему чату Codex, а статистика исполнителей — к отчётам выбранного периода. Сжатие уже входит в итог ведущего. Новый ввод включает запись в кэш, повторное чтение показано отдельно. Это токены, по ним нельзя напрямую вычислить остаток лимита подписки. Для старых отчётов используются локальные журналы Codex и Claude Code при наличии точной связи по ID. Пропуски данных обозначены отдельно.
-
-Отказ инструмента считается решённым при подтверждённом успехе той же операции. Если выполнение остановилось из-за запрета, необработанные отказы показаны как нерешённые. При отсутствии доказательств исход остаётся неизвестным, в том числе у успешно завершившихся субагентов.
-
-## Автоматический запуск в workspace-write
-
-При `subagents.workspaceWriters: true` и режиме субагентов `workspace-write` в управляемом блоке Codex появляются разрешения только для `agent_start` и `agent_message`. Сервер запускается с `--workspace-writers` и проверяет режим текущего хода в метаданных Codex при старте и продолжении. При неизвестном режиме или `read-only` запись запрещена. В режиме `workspace-write` рабочим каталогом пишущего агента может быть каталог запуска MCP или его подкаталог. Проверка учитывает символические ссылки. При `danger-full-access` у ведущего сохраняется возможность указывать другие каталоги.
-
-Переключение субагентов на полный доступ или только чтение удаляет оба автоматических разрешения из конфигурации. После смены настроек переподключите клиент, если он кэширует описание сервера.
-
-## Доступ к файлам и проверкам
-
-Если для чтения нужны внешние каталоги, укажите в `agent_read` до восьми абсолютных путей в `read_dirs`. Например, `agent_read({"task":"Проверь имена ресурсов в Example.app","effort":"low","read_dirs":["/Applications/Example.app"]})`. Claude Code сохраняет `--restricted` и инструменты Read, Glob, Grep. В Antigravity сохраняется режим чтения. Название папки в тексте задачи само по себе доступа не даёт. Повторный вызов `agent_read` с ID читателя заменяет список при передаче нового массива. Пустой массив снимает дополнительные разрешения на следующий запуск. Уже прочитанное остаётся в контексте сессии.
-
-### Проверки в режиме чтения на Mac
-
-Claude Code (включая локальную Qwen) и AGY могут запросить у AgentProfiles `git diff HEAD`, `git diff HEAD -- путь` и `git show HEAD:путь`. Пути указываются относительно рабочего каталога. Если в нём есть исполняемый файл `dev`, доступны также `./dev check` и `./dev test changed --plan`. Для первой проверки AgentProfiles копирует исходники во временную папку без скрытых элементов верхнего уровня. План тестов выполняется на исходном дереве, чтобы видеть незакоммиченные изменения.
-
-Проверки выполняются в отдельной песочнице без сети и без записи в проект. Субагент получает вывод в той же сессии. В отчёт попадают команды и коды завершения. За один запрос можно передать до трёх команд, за ход — до шести разных команд. Произвольные аргументы и повторные запросы той же команды отклоняются. При отсутствии песочницы повторного запуска без ограничений нет.
-
-### Команды Antigravity CLI
-
-Для пишущих субагентов в режиме `workspace-write` AgentProfiles передаёт AGY настройку `proceed-in-sandbox`. Команды в песочнице выполняются без интерактивного согласования. Запрет `unsandboxed(*)` сохраняется. В режиме чтения у AGY нет прямого доступа к оболочке.
-
-Если AGY вернул `SUCCESS` с пустым ответом, учитываются отказы инструментов и текст, полученный в потоке после последнего действия. Отказ без итогового ответа даёт статус `blocked`, отсутствие ответа без известной причины — `failed`. Задание автоматически не повторяется, поскольку файлы уже могли измениться. Запросить итог можно в той же сессии по ID.
-
-### Тесты Xcode на Mac
-
-Для доверенного проекта передайте `apple_build: true` в `agent_start` или `agent_message`. Этот параметр действует один ход Claude Code или Antigravity CLI (AGY) в режиме `workspace-write` на macOS. При повторной проверке укажите его снова. Ведущий агент должен иметь право вызвать соответствующий инструмент MCP.
-
-В проектах с интерфейсом Play Isles субагент может запросить `./dev test -d UDID Suite1 Suite2` или `./dev ui -d UDID Suite`. Вместо UDID допускаются `phone` и `pad`. Запрос выполняет AgentProfiles в отдельной песочнице с доступом к CoreSimulator и службе тестирования Xcode. Сборка пишет в `.build`, временный каталог пользователя, журналы симулятора и кэши инструментов. Только этот запуск Xcode использует внешнюю песочницу для манифестов SwiftPM. Зависимости должны быть доступны локально, сетевые загрузки не разрешены. Доверие распространяется на скрипт проекта, зависимости и тестируемый код в симуляторе.
-
-Если субагент сам вызвал такую команду в оболочке и `xcrun` сообщил об ошибке подключения к CoreSimulatorService, AgentProfiles сверяет ошибку с конкретным вызовом инструмента, проводит разрешённую проверку и возвращает свежий вывод в ту же сессию. Команды из журналов и произвольного текста ответа для этого не используются. Падение самих тестов повторного запуска не вызывает.
-
-Внешняя песочница исполнителя остаётся включённой. Claude Code на этот ход получает разрешения на команды сборки и тестирования и запись во временный каталог пользователя macOS. AGY использует свой режим `proceed-in-sandbox` с запретом выхода из песочницы. Локальная настройка `XCODE_XCCONFIG_FILE` в процессе субагента добавляет `-disable-sandbox` к унаследованным флагам Swift. Подпроцессы компилятора, в том числе макросы, работают с правами внешней песочницы без второй изоляции Swift. Если собственный `XCODE_XCCONFIG_FILE` уже задан в окружении, он остаётся в силе и автоматическая поправка не применяется. Настройки проекта и самого Xcode не меняются.
-
-Для автономных модульных тестов macOS агент собирает схему командой `xcodebuild build-for-testing` и запускает каждый собранный пакет через `xcrun xctest`. Такой запуск не требует псевдотерминала. Агент получает отдельную папку DerivedData на время хода. Ориентируйтесь на итоговые счётчики XCTest и Swift Testing. Для тестов с приложением-хостом, симулятором, UI или специальным тест-планом прямой запуск пакета не заменяет выполнение схемы. Этот способ также не формирует полный отчёт `.xcresult` о тестировании.
-
-При блокировке обязательного шага исполнитель начинает ответ с `BLOCKED:` и причины. Сервер также учитывает отказы инструментов Claude Code. `agent_wait` возвращает `status: "blocked"`, причину в `error` и доступную часть работы в `answer`. Проверьте причину перед повторным обращением. Для чтения укажите необходимые каталоги и тот же ID. Для записи отправьте уточнение через `agent_message`. Автоматического перехода к полному доступу нет.
-
-## Выбор глубины рассуждения
-
-При каждом вызове `agent_read`, `agent_start` или `agent_message` оркестратор передаёт обязательный параметр `effort`. Уровень выбирается для текущего поручения. Если пользователь задал его явно, действует его выбор. Без параметра сервер возвращает подсказку до запуска исполнителя.
-
-| Уровень | Когда выбирать |
-| --- | --- |
-| `low` | Найти значение или проверить известный факт |
-| `medium` | Внести типовую правку с понятной проверкой |
-| `high` | Сопоставить несколько источников, реализовать связанное изменение |
-| `xhigh` | Найти трудно воспроизводимую ошибку, проверить рискованное решение |
-| `max` | Решить исключительную по сложности задачу |
-
-Учитывайте неопределённость и цену ошибки. Простое уточнение после расследования может потребовать только `low`. Группируйте в `parts` поручения одного уровня. При переходе к резервному исполнителю уровень подстраивается под его возможности. У Gemini верхняя граница — `xhigh`. Локальная модель через Claude Code не получает флаг `--effort`.
-
-## Параллельные поручения
-
-Вместо нескольких запусков и отдельного ожидания передайте от 1 до 64 независимых поручений в `jobs`. Укажите общий `cwd`, а для каждой задачи — `task` и `effort`. Для чтения используйте `agent_read`. Для изменений или смешанного пакета используйте `agent_start` и явно отметьте читателей полем `read_only`.
-
-Число одновременно работающих субагентов ограничивают [настройки модели](../docs/orchestration.md#параллельные-запуски). Primary Agent может использовать все разрешённые места для независимых задач. Значения доступны в инструкциях MCP, в описании `jobs` и через `agent_models` в поле `parallel_limits`. Если мест не хватает, только лишние задания получат отказ с указанием лимита и занятых мест. Дождитесь освобождения мест и повторите эти задания.
-
-Пример смешанного вызова `agent_start` для схемы с локальным исполнителем и Opus.
+Pass 1 to 64 independent tasks in `jobs` in place of several launches plus a wait. Each job needs `task` and `effort`. Only `cwd`, `wait_sec` and `checkpoint` may sit next to `jobs`. Use `agent_read` for reading. Use `agent_start` for edits or mixed batches and mark readers with `read_only: true`.
 
 ```json
 {
   "jobs": [
     {
-      "task": "Запусти готовые тесты Xcode без изменений в проекте.",
+      "task": "Run the existing Xcode tests without changing the project.",
       "effort": "low",
       "apple_build": true,
       "model": "local",
-      "matched_tags": ["запуск тестов"],
-      "selection_reason": "Достаточно запустить существующие проверки."
+      "matched_tags": ["test runs"],
+      "selection_reason": "Only existing checks need to run."
     },
     {
-      "task": "Проверь расчёт положения окна на дополнительном экране.",
+      "task": "Check the window position math on a secondary display.",
       "effort": "high",
       "read_only": true,
       "model": "claude-opus-5-5",
-      "matched_tags": ["отладка"],
-      "selection_reason": "Нужно сопоставить две системы координат."
+      "matched_tags": ["debugging"],
+      "selection_reason": "Two coordinate systems must be reconciled."
     }
   ],
   "wait_sec": 300
 }
 ```
 
-Внутри `jobs` модель по умолчанию считается рекомендацией. Для явного выбора без замены задайте `allow_model_fallback: false` в нужном задании. Если указания модели нет, действует текущий режим маршрутизации. Не смешивайте `jobs` с общим `task`, `parts` или продолжением по ID.
+Per-model [parallel limits](../docs/orchestration.md) cap how many subagents run at once. The primary agent may fill every allowed slot with independent work. The limits appear in the MCP instructions, in the `jobs` description and in `parallel_limits` from `agent_models`. When slots run out, only the extra jobs fail with the limit and the occupied slots. Wait for free slots and resend those jobs.
 
-До старта сервер проверяет формат всего пакета. Доступ, наличие исполнителя и лимит локальных агентов проверяются для каждого поручения отдельно. Ошибка запуска одного поручения не отменяет соседние. Ответы возвращаются в порядке отправки. По умолчанию сервер ждёт до 300 секунд. Укажите `wait_sec: 0` для немедленного ответа или передайте до 3000 секунд. При необходимости вызовите `agent_wait` только для оставшихся в работе ID.
+- A model inside `jobs` is a suggestion by default. Set `allow_model_fallback: false` on a job to pin it. Jobs without a model use the current routing mode.
+- Do not combine `jobs` with a shared `task`, with `parts` or with a top-level `id`.
+- The server validates the whole batch first, for example `Invalid jobs[1].effort`. Access, executor availability and the local agent limit are checked per job. One failed job does not cancel the others.
+- Results come back in submission order. Jobs wait 300 seconds by default. `wait_sec: 0` returns IDs at once and the maximum is 3000. Afterwards call `agent_wait` for the IDs still running.
 
-## Экономия токенов
+### Team continuity
 
-Настройка `subagents.economy` по умолчанию выключена. Включите её в окне настроек AgentProfiles. Если клиент кэширует инструменты, переподключите MCP. Для выбора модели по приоритету пропустите `agent_models` и параметр `model`.
+For multi-step work the server suggests next phases in a `next` field. Give `develop` agents short names. For `integrate`, `test`, `fix` and `verify` pass the existing IDs with only the new requirements. Assign `review` to a different executor. The orchestrator decides what to run and the server never starts paid calls on a schedule.
 
-- Передавайте общую задачу один раз. Например, `agent_read({"effort":"high","task":"Проверь обработку ошибок в модуле. Укажи только подтверждённые дефекты с путями и строками.","parts":["auth","sync"],"wait_sec":120})`. Укажите `cwd`, если каталог клиента отличается от каталога проекта. Каждая из 1–64 частей запускается отдельно с обычными проверками прав и лимита модели. Ответы и ошибки идут в порядке частей.
-- Для одиночного запуска и `parts` без `wait_sec` запуск фоновый. С ним сервер сам вызывает ожидание до 3000 секунд. Один запуск возвращает объект с ID, пакет — массив `agents`. Оставшиеся в работе задачи дождитесь через `agent_wait`. Вызов без ID пропускает уже доставленные ответы.
-- Уточняйте задачу по ID в том же чате через `agent_message` с полем `message`. Для читателя доступен также `agent_read` с `id` и `task`. Отправляйте только изменения. Новый запуск нужен при смене области доступа или набора инструментов.
-- Субагент получает просьбу уложиться в 60 слов, если задача допускает. Длинный ответ в MCP сокращается с отметкой `truncated`. Забрать последний результат целиком можно через `agent_wait({"ids":["…"],"full":true})` до следующего уточнения. У `agent_list` тоже есть `full`.
-- Пишущий Claude Code запускается с Read, Edit, Write, Glob, Grep и Bash, без подключения внешних MCP и раскрытия навыков. Для обычного набора передайте `extended:true` при запуске. Ограничения режима чтения сохраняются. Уже запущенные агенты сохраняют свои инструменты.
+One batch can continue several sessions and add a new agent, each with its own effort. A job with `id` accepts only `task`, `effort`, `phase` and `apple_build`.
 
-
-Прослойка не тратит кредиты ресета: это делает только мод Claude Code, и только для источников с включёнными ресетами, которые не вошли в защищённый аккаунт (домашний `CODEX_HOME` и устаревший Main).
-
-```powershell
-node cli.mjs status
+```json
+{
+  "wait_sec": 300,
+  "checkpoint": "Interval bounds agreed. Next check empty input and sorting.",
+  "jobs": [
+    { "id": "abc12345", "task": "Wire the modules together and handle empty input", "phase": "integrate", "effort": "medium" },
+    { "id": "def67890", "task": "Add sorting tests", "phase": "test", "effort": "low" },
+    { "name": "reviewer", "task": "Review the merged change for regressions", "phase": "review", "effort": "high", "read_only": true }
+  ]
+}
 ```
 
-```powershell
-node cli.mjs run --task "Ответь одним словом: готово" --model qwen4 --read-only
+For a single follow-up use `agent_message`, or `agent_read` with a reader ID. Follow-ups keep their access and working directory, and passing `model`, `name`, `read_only` or `profile` with `id` is rejected. A switch to another model after a usage limit is recorded separately. Without an ID the server may reuse a finished session by its unique name for `integrate`, `test`, `fix` or `verify`. Chat, folder, access mode, profile and executor settings must all match. Name reuse turns off when the match is ambiguous.
+
+```json
+{ "id": "abc12345", "message": "Also keep the old parser export for one release.", "effort": "low" }
 ```
 
-Тесты:
+After context compaction, a resumed Codex chat or an MCP reconnect, call `agent_list({"context":true})`. It returns IDs, owners, phases, files, recent checks and short summaries. `checkpoint` holds one shared note of up to 480 characters and each new value replaces the old one. Continue with agents marked `reusable: true` and send only changes.
 
-```powershell
-npm test
+The map is restored on the first call from the same Codex chat in the same folder. Opening it starts no models. If the client sends no valid chat ID, the map lives only in memory for the current connection. In economy mode `agent_wait` without IDs skips answers it already delivered.
+
+AgentProfiles stores the note and per-agent records in `~/.orchestration/teams/<chat ID>/<folder hash>/` with file mode `0600`. Records hold the original task, the last answer, the CLI session ID, routing and the history of phases, efforts and checks. The conversation itself stays with the CLI. Continuing requires the same executor's session to still exist. A follow-up may spend tokens even when the ID survived.
+
+On resume the server rechecks executor settings and write access. Pass `read_dirs` and `apple_build` again after a restart. Interrupted tasks and queued messages do not restart on their own. Review the changes already made and assign what remains. The server reports when the CLI saved no ID or returned a different one.
+
+In History, lead statistics cover the whole Codex chat and subagent statistics cover reports in the selected period. Compaction is already part of the lead total. New input includes cache writes, and cache reads are shown separately. These are token counts and do not translate into remaining subscription quota. Older reports use local Codex and Claude Code logs when the ID links them exactly. Missing data is marked.
+
+A tool denial counts as resolved when the same operation later succeeded. If a run stopped on a denial, unresolved denials are shown as such. Without evidence the outcome stays unknown, including for subagents that finished successfully.
+
+### Automatic launch in workspace-write
+
+With `subagents.workspaceWriters: true` and subagent mode `workspace-write`, the managed Codex block auto-approves only `agent_start` and `agent_message`. The server runs with `--workspace-writers` and reads the turn's sandbox mode from Codex metadata at every writer start and follow-up. With this flag an unknown mode blocks writes. Without it an unknown mode is allowed. In both cases a `read-only` turn blocks writers with `A Codex writer requires workspace-write. In read-only use agent_read.` In `workspace-write` a writer's `cwd` must be the MCP launch directory or below it, with symlinks resolved. Under `danger-full-access` the lead can still point writers at other directories. A subagent gets full access only when the turn is `danger-full-access` and either global access is Full access or the subagent card has its own full access.
+
+If the server runs with `--workspace-writers` but the setting is off in the scheme, writers fail with `Automatic Codex writers are disabled. Reconnect orchestration after changing settings.` Switching subagents to full access or read-only removes both auto-approvals from the config. Reconnect clients that cache server descriptions after changing this setting.
+
+## File access and checks
+
+### Extra read directories
+
+`agent_read` accepts up to eight absolute paths in `read_dirs`. Each path must be an existing directory. Symlinks are resolved. The filesystem root, your home directory and its parent, `/Applications`, `/System`, `/Library`, `/private`, `/private/tmp`, `/private/var`, `/usr` and `/opt` are rejected as too broad, so name a narrower folder. A folder named only in the task text grants no access. Claude Code keeps `--restricted` with Read, Glob and Grep. AGY stays in read mode. Passing `read_dirs` to `agent_start` fails with `Use agent_read for read_dirs.`
+
+```json
+{ "task": "Check resource names in Example.app", "effort": "low", "read_dirs": ["/Applications/Example.app"] }
 ```
+
+A follow-up `agent_read` with the reader's ID and a new array replaces the list. An empty array removes the extra access for the next run. Content already read stays in the session context.
+
+### Read-only checks on macOS
+
+Claude Code (including a local Qwen) and AGY readers can ask AgentProfiles to run `git diff HEAD`, `git diff HEAD -- <path>` and `git show HEAD:<path>`, with paths relative to the working directory. If the directory has an executable `dev`, `./dev check` and `./dev test changed --plan` are also available. For `./dev check` AgentProfiles copies the sources to a temp folder without top-level hidden entries. The test plan runs on the original tree so it sees uncommitted changes.
+
+These checks run in a separate sandbox with no network and no project writes. Output returns to the same session and the report records commands and exit codes. One request may carry up to three commands and one turn up to six distinct commands. Arbitrary arguments and repeats of the same command are rejected. If no sandbox is available, nothing runs unrestricted.
+
+### Antigravity CLI commands
+
+For AGY writers in `workspace-write`, AgentProfiles passes `proceed-in-sandbox`. Sandboxed commands run without interactive approval and the `unsandboxed(*)` deny rule stays. AGY readers have no direct shell.
+
+If AGY returns `SUCCESS` with an empty answer, the launcher uses tool denials and the streamed text after the last action. A denial with no final answer becomes `blocked`. A missing answer with no known cause becomes `failed`. The job is not retried automatically because files may already have changed. Ask for the result in the same session by ID.
+
+### Xcode tests on macOS
+
+For a trusted project pass `apple_build: true` to `agent_start` or `agent_message`. It lasts one Claude Code or AGY turn in `workspace-write` on macOS, so repeat it for each check. Readers reject it with `apple_build is a boolean for writers only.` The lead agent needs permission to call the MCP tool.
+
+```json
+{ "id": "abc12345", "message": "Run the unit tests again after the fix.", "effort": "low", "apple_build": true }
+```
+
+If the working directory contains a regular executable file named `dev`, the subagent may request `./dev test -d UDID Suite1 Suite2` or `./dev ui -d UDID Suite`, where `phone` or `pad` may replace the UDID. AgentProfiles runs the request in a separate sandbox with access to CoreSimulator and the Xcode test service. The build writes to `.build`, the user temp directory, simulator logs and tool caches. Only this Xcode run uses the outer sandbox for SwiftPM manifests. Dependencies must already be local because network downloads are blocked. Trust extends to the project script, its dependencies and the code under test in the simulator.
+
+If the subagent ran such a command in its own shell and `xcrun` failed to connect to CoreSimulatorService, AgentProfiles matches the error to that exact tool call, runs the allowed check and returns fresh output to the same session. Commands from logs or free answer text are ignored. Failing tests do not trigger a rerun.
+
+The executor's outer sandbox stays on. For that turn Claude Code gets permission for build and test commands and for writes to the macOS user temp directory. AGY uses `proceed-in-sandbox` with sandbox escape denied. A local `XCODE_XCCONFIG_FILE` in the subagent process adds `-disable-sandbox` to inherited Swift flags, so compiler subprocesses including macros run under the outer sandbox without a second Swift sandbox. A custom `XCODE_XCCONFIG_FILE` already in the environment wins and the override is skipped. Project and Xcode settings stay unchanged.
+
+For standalone macOS unit tests the agent builds the scheme with `xcodebuild build-for-testing` and runs each built bundle with `xcrun xctest`. This needs no pseudo-terminal. The agent gets its own DerivedData folder for the turn. Rely on the final XCTest and Swift Testing counters. Tests with a host app, a simulator, UI or a custom test plan still need the scheme run, and this path produces no full `.xcresult`.
+
+### Blocked runs
+
+When a required step is blocked, the subagent starts its answer with `BLOCKED:` and the reason. The server also counts Claude Code tool denials. `agent_wait` then returns `status: "blocked"`, the reason in `error` and any partial work in `answer`. Check the reason before retrying. For readers, add the needed `read_dirs` and reuse the ID. For writers, send a clarification through `agent_message`. Access is never escalated automatically.
+
+## Token economy
+
+`subagents.economy` is off by default. Turn it on in AgentProfiles settings and reconnect MCP if the client caches tools. Economy mode shortens tool descriptions and adds `parts` and `extended` to `agent_read` and `agent_start`, `wait_sec` to `agent_message` and `full` to `agent_wait` and `agent_list`. `wait_sec` on `agent_read` and `agent_start` is available in every mode. In **In order** and **Local model** modes the economy schemas drop `matched_tags`, `selection_reason` and `alternative_models`. To pick models by priority, skip `agent_models` and `model`.
+
+- Send a shared task once with `parts`. Each of 1 to 64 parts runs separately with the usual access and model limit checks, and answers and errors come back in part order. Set `cwd` when the client directory differs from the project.
+
+  ```json
+  { "effort": "high", "task": "Review error handling in the module. Report only confirmed defects with paths and lines.", "parts": ["auth", "sync"], "wait_sec": 120 }
+  ```
+
+- A single launch or `parts` without `wait_sec` runs in the background. With `wait_sec` the server waits up to 3000 seconds inline. A single launch returns one object and a batch returns an `agents` array. Collect the rest with `agent_wait`. A call without IDs skips answers already delivered.
+- Refine a task by ID in the same chat with `agent_message` and `message`, or with `agent_read` plus `id` and `task` for readers. Send only the change. Start a new agent when access scope or tool set must change.
+- Subagents are asked to stay within 60 words when the task allows. Long MCP answers are shortened and marked `truncated`. Fetch the full last result with `agent_wait({"ids":["abc12345"],"full":true})` before the next follow-up. `agent_list` also takes `full`.
+- Claude Code writers start with Read, Edit, Write, Glob, Grep and Bash, without external MCP servers or skills. Pass `extended: true` at launch for the usual set. Read-only restrictions still apply. Running agents keep their tools.
+
+## Reset credits
+
+The launcher never spends reset credits. Only the Claude Code mod does that, and only for sources with resets enabled that are outside the protected account (the home `CODEX_HOME` and the legacy Main source).
+
+## MCP errors
+
+Tool failures return a normal result with `isError: true` and a text message. Protocol errors use JSON-RPC codes `-32602` for a missing or unknown tool name, `-32601` for an unknown method, `-32600` for an invalid request and `-32603` for an internal error.
+
+| Message | Cause |
+| --- | --- |
+| `Choose effort for this task. …` | `effort` is missing or invalid. |
+| `wait_sec must be between 0 and 3000.` | `wait_sec` is out of range. |
+| `Supply a shared task and 1–64 nonempty parts.` | Bad `parts` or empty `task`. |
+| `Use jobs only with cwd, wait_sec and checkpoint. …` | Extra top-level fields next to `jobs`, or `jobs` on `agent_message`. |
+| `Invalid jobs[N].field` | Job N failed validation, including duplicate IDs or extra fields with `id`. |
+| `Cannot batch a follow-up.` | `parts` combined with `id`. |
+| `A follow-up keeps its session settings. …` | Routing, name or access fields passed with `id`. |
+| `checkpoint must be a short team note (up to 480 characters).` | `checkpoint` too long or not a string. |
+| `Unknown work phase.` | `phase` is outside the six phases. |
+| `Orchestration tools are disabled inside a subagent (ORCHESTRATION_DEPTH >= 1).` | A subagent tried to delegate. |
+| `Subagent orchestration is off in AgentProfiles: …` | AgentProfiles is turned off. No new launches or follow-ups start. |
+| `A Codex writer requires workspace-write. …` | Writer requested from a `read-only` Codex turn, or from an unknown mode with `--workspace-writers`. |
+| `Writer cwd must be inside the current Codex workspace.` | Writer `cwd` is outside the MCP launch directory in `workspace-write`. |
+| `Automatic Codex writers are disabled. …` | The server has `--workspace-writers` but the scheme setting is off. |
+| `Use agent_read for read_dirs.` | `read_dirs` passed to `agent_start`. |
+| `Use absolute directory paths in read_dirs.`, `Specify a narrower directory in read_dirs, …` | A relative path or a too broad directory in `read_dirs`. |
+| `apple_build is a boolean for writers only.` | `apple_build` on a reader or with a non-boolean value. |
+| `Supply 1–64 independent jobs.` | `jobs` is empty, not an array or longer than 64. |
+| A routing error such as `Could not route task to any executor.` | No subagent in the queue can take the task right now. The message names the cause when it is known. |
+
+While orchestration is turned off globally, `tools/list` keeps only `agent_wait`, `agent_list` and `agent_stop` so running agents can still be managed.

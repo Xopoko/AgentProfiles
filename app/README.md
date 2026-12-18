@@ -1,151 +1,180 @@
-# AgentProfiles
+# AgentProfiles desktop app
 
-Настольное приложение на Electron и React для настройки и наблюдения за системой оркестрации ИИ-агентов.
+English · [Русский](README.ru.md)
 
-## Язык интерфейса
+Use the desktop app to connect accounts, arrange subagents and review their work. For a walkthrough, start with [your first task](../docs/getting-started.md). See [routing and configuration](../docs/orchestration.md) for the rules behind each choice or [troubleshooting](../docs/troubleshooting.md) if a worker won't start.
 
-При первом запуске AgentProfiles открывается на английском. Чтобы выбрать русский или другой язык, откройте **Settings → Language**. Список содержит 32 варианта, включая упрощённый и традиционный китайский. Изменение действует сразу. Выбор сохраняется на этом компьютере отдельно от схемы агентов.
+## Change the language
 
-Список языков находится в `electron/languages.json`, переводы в `src/i18n/locales/`. Если перевод недоступен, приложение использует английский.
+Open **Settings** in the top-right corner and choose **Language**. The list has 32 options, including Simplified and Traditional Chinese. The change applies immediately and is stored on this computer, separately from your agent setup. English is the default and the fallback for any missing translation.
 
-## Первый запуск
+## Turn on a Primary Agent
 
-В чистом окружении оба переключателя ведущих агентов (Claude Code и Codex) выключены, и AgentProfiles ничего не меняет в их настройках. Чтобы включить ведущего агента, нажмите **Аккаунты** в разделе «Субагенты» и в блоке **Программы** включите нужный переключатель. Codex по умолчанию использует профиль из `CODEX_HOME`, а если переменная не задана — из `~/.codex`.
+A primary agent plans the work and delegates tasks to subagents. On a clean setup, both Codex and Claude Code start disconnected.
 
-## Как отключить AgentProfiles
+1. In **Subagents**, click **Accounts**.
+2. Under **Programs**, turn on **Run subagents from Claude Code** or **Run subagents from Codex**.
 
-Нажмите тумблер рядом с логотипом в левом верхнем углу. Он доступен во всех разделах. Claude Code и Codex возвращаются к встроенным средствам. Новые задачи больше не попадают в очередь. Текущий запуск может закончиться, а отложенные сообщения через мост не отправляются.
+Wait for **Saved** and start a new session. Claude Code also needs the [subagent plugin](../docs/getting-started.md#use-claude-code). Codex uses the profile in `CODEX_HOME`, or `~/.codex` when the variable isn't set.
 
-Для повторного включения нажмите тот же тумблер. Очередь, приоритеты и выбранные аккаунты сохраняются. Если уже открытая сессия не увидела изменение набора инструментов, откройте новую сессию. При ошибке применения нажмите «Не применено» для повтора.
+## Turn AgentProfiles off and on
 
-## Запись без подтверждения Codex
+Use the toggle next to the logo in the top-left corner. It's available in every section.
 
-В настройках откройте «Права на файлы», выберите «Песочница» и включите «Запись без подтверждения Codex». Для новой установки переключатель выключен. Переподключите MCP или перезапустите Codex, если старый сеанс сохранил прежние разрешения.
+- **Off.** Claude Code and Codex return to their built-in tools. New tasks no longer enter the queue. A run in progress may finish, but queued bridge messages aren't sent.
+- **On.** The queue, priorities and selected accounts come back as they were.
 
-В режиме Codex `workspace-write` ведущий сможет запускать пишущих субагентов и продолжать их сеансы в текущем проекте. В `read-only` для запросов без правки используйте `agent_read`. Переключатель не меняет режим самого Codex, разрешения команд оболочки и настройки других серверов.
+If an open session doesn't pick up the new tool set, start a new session. If the top bar shows **Not applied**, click it to retry.
 
-## Полный доступ одного субагента
+## Add a subagent
 
-В разделе «Субагенты» откройте субагента, включите «Полный доступ» и подтвердите выбор. В общем режиме «Песочница» это разрешает всем моделям этого субагента читать, изменять и удалять файлы за пределами проекта и выполнять команды без запроса в пределах прав вашей учётной записи. Разрешение видно в очереди и в подробностях запусков. По умолчанию оно выключено. Смена основной модели, исполнителя или аккаунта сбрасывает разрешение. Копия субагента его не получает.
+1. In **Subagents**, click **Add subagent**.
+2. Choose a connected account or **Connect a new account**. A newly connected account is selected automatically. Disabled accounts and API keys can't be selected.
+3. If several programs can use the account, pick one in **Run with**.
+4. Choose a model. The list comes from the account's CLI profile or, for local models, a running server. If the list doesn't load, click **Retry**.
+5. Choose which **Tasks** it takes and, optionally, add a model tag. The first tag can turn on **By tags** mode.
+6. Click **Add subagent**. It appears in the queue and its settings open on the right.
 
-В Codex для такого запуска нужен полный доступ у самого Primary Agent. Задачи на чтение и общий режим «Только чтение» сохраняют ограничения. Встроенные субагенты Claude наследуют права родительского процесса. Если в общих настройках уже включён полный доступ для всех, сначала выберите «Песочница», чтобы управлять доступом отдельных субагентов.
+From an account's settings, **Add subagent** skips straight to choosing the program.
 
-При замене исполнителя действуют права нового субагента. Отключение не останавливает уже запущенную команду. После изменения прав создайте нового пишущего субагента в Codex.
+## Arrange the queue
 
-## Как уменьшить расход токенов
+The queue sets priority. The header shows which subagent **Takes tasks**, which one is **Next** when a limit runs out, and which ones are skipped. Warnings appear here when the Claude Code integration is missing or off, the Codex bridge isn't connected, or a selected subagent **Won't start**.
 
-Откройте шестерёнку → «Маршрутизация» → «Экономия токенов». Codex получает короткие отчёты и может отправить несколько задач с общей инструкцией за один вызов. Для уточнений он может продолжить ту же сессию. Пишущий Claude Code по умолчанию получает шесть основных инструментов. Ведущий агент может запросить полный ответ или обычный набор инструментов. [Параметры вызовов](../launcher/README.md#экономия-токенов).
+- **Reorder.** Drag the handle on the left, or focus the handle and press the up or down arrow. `Home` and `End` move to the start or end of the queue. Subagents of one model stay together. Inside a group you reorder accounts. Outside it the whole group moves.
+- **Change the model.** Click the model name in a row to open a searchable list. If another agent runs that model, the subagent switches to that agent and a matching account.
+- **Edit details.** Click the agent and account line to open the panel on the right. The **Settings** tab holds state, agent, account limits, **Reasoning (effort)** and **Tasks**. Rare options are under **Advanced**. The **Model tags** tab holds tags and notes. `Escape` closes the panel and returns focus to the row.
+- **Pause, copy or remove.** The switch in a row turns a subagent off and keeps its place. **Duplicate** and **Delete** are in the panel.
 
-## Что внутри
+A subagent set to **Write tasks only** stops taking tasks when file access is **Read-only**.
 
-- **Субагенты** — ведущие агенты и очередь субагентов. Для каждого субагента выбирают аккаунт, программу и модель. Место в очереди задаёт приоритет. Кнопка **Аккаунты** открывает справа панель с подключениями, лимитами, службами, обновлением программ и переключателями ведущих агентов. Очередь остаётся слева.
-- **История** — запуски за 7 или 30 дней по дням, моделям и проектам.
-- **Настройки** (шестерёнка вверху) — маршрутизация целиком, доступ пишущих агентов, указания ведущему и ошибки в настройках.
+## Choose how models are selected
 
-Приложение обращается к общему ядру `../launcher/core/index.mjs` из главного процесса Electron и не хранит секретов в схеме.
+Pick a mode above the queue.
 
-## Сколько субагентов можно запускать одновременно
+- **In order.** The first available subagent takes the task. When its limit is reached, the next one does. Tags are kept but ignored.
+- **By tags.** The Primary Agent matches the task against model tags and notes. Queue order breaks ties.
+- **Smart.** The Primary Agent picks the model and effort for each task, weighing notes along with benchmarks and history. If it names no model or the model is unavailable, queue order applies.
+- **Local model.** A local Strata server picks a model by tags. If Strata doesn't respond, tasks run in order.
 
-Откройте субагента и выберите **Настройки → Субагентов одновременно**. Для облачной модели доступно от 1 до 64 мест, по умолчанию 32. Все аккаунты и уровни effort одной модели делят эти места. Primary Agent получает разрешение использовать их по необходимости. Он сам решает, сколько задач можно выполнять независимо.
+In the tag and smart modes, a lower subagent can get a task first when it fits better. **Recent decisions** shows up to three recent tasks with the reason for each choice.
 
-У локальных субагентов общий предел на машину для всех исполнителей локальной модели. Его также можно изменить в общих настройках. Нажмите шестерёнку и найдите **Локальная модель**. В поле **Субагентов одновременно** выберите от 1 до 32. По умолчанию разрешены два одновременных локальных запуска. Лимит общий для чатов Codex и Claude Code на этом компьютере. Когда места заняты, ведущий получает отказ с числом занятых мест и установленным лимитом. Снижая лимит, вы не прерываете уже запущенные задачи.
+### Tags and notes
 
-**Автозапуск локальной модели** — необязательный флаг `autoStartLocal`. Переключатель можно включить, если доступен доверенный исполняемый файл `<ORCHESTRATION_HOME>/start-local` (в Windows — `start-local.exe`), и действует только для источника Strata на `http://127.0.0.1:8081`. Содержимое скрипта вы настраиваете сами. Если скрипт удалён, ранее включённый автозапуск можно выключить. Открытие окна или проверка лимитов модель не запускает.
+Click the tags under a model to edit them. Paste a list separated by commas or new lines. `Enter` adds, `Esc` cancels. A model can have up to 32 tags. Tags, **Strengths** and **Limitations** are shared by all subagents of that model. **Consider strengths and limitations** turns notes on or off for every model.
 
-## Как добавить субагента
+## Manage accounts
 
-1. В разделе «Субагенты» нажмите **+ Добавить субагента**. Выберите подключённый аккаунт или **Подключить новый аккаунт**. Новый аккаунт выберется автоматически. Выключенные аккаунты и ключи API выбрать нельзя.
-2. Если с аккаунтом совместимо несколько программ, выберите нужную в поле **Запуск через**.
-3. Выберите модель. Список приходит из профиля CLI этого аккаунта или с локального сервера, поэтому сервер должен быть доступен. Если список не загрузился, нажмите «Повторить».
-4. Укажите, какие задачи брать, и при необходимости добавьте тег модели. Тег общий для всех субагентов этой модели. Первый тег может включить режим «По тегам».
-5. Нажмите **Добавить субагента**. Он появится в очереди, а справа откроются его настройки.
+Click **Accounts** in **Subagents**. A searchable list of accounts and agents opens on the right. Click an account to open its settings. The arrow returns to the list and the cross closes the panel. `Escape` steps back by clearing the search, returning to the list or closing the panel.
 
-Из настроек аккаунта кнопка «Добавить субагента» сразу ведёт к шагу 2.
+### Connect an account
 
-## Как настроить очередь
+Click **Accounts → Add**, then choose a provider.
 
-В режиме «По порядку» задачу берёт первый подходящий субагент. Вверху видно, какие субагенты пропущены, кто берёт задачи на чтение и запись и кто подменит исполнителя при исчерпании лимита. В режимах «По тегам» и «Локальной моделью» заголовок показывает исполнителя по умолчанию. Модель ниже в очереди может получить задачу первой, если подходит лучше.
+- **OpenAI.** Choose the ChatGPT account in the browser and confirm. AgentProfiles creates a separate Codex profile and opens its settings. Signing in to an account that's already connected doesn't create a duplicate.
+- **Anthropic, Google, GitHub.** Sign-in runs through Claude Code, Antigravity and Copilot. These programs share one sign-in with AgentProfiles, so switching accounts affects the program too. Copilot limits need a separate GitHub CLI sign-in.
+- **Local server.** Ollama or Strata.
+- **API key.** Enter the name of the environment variable that holds the key. Running subagents with an API key isn't available yet.
+- **Advanced.** Import an existing Codex profile.
 
-Здесь же появится предупреждение, если мод Claude Code не установлен или выключен, мост Codex не подключён или выбранный субагент не запустится. Если обновить данные не удалось и им больше двух минут, окно покажет время последней удачной проверки.
+New ChatGPT profiles are stored in `~/.orchestration/accounts`, or in `accounts` under `ORCHESTRATION_HOME` when it's set. Codex keeps sign-in data in its local `auth.json`. Your setup stores only the profile path, which you can view under **Connection → Advanced**. Removing an account from the list keeps its folder and sign-in on disk.
 
-- «Берёт задачи» и «Следующий» отмечают текущего субагента и его замену. При правах «Только чтение» у субагента «Только пишущие» будет «Не берёт задачи».
-- «Не установлен» относится к программе. При «Не запустится» проверьте причину в колонке лимитов, например «Нужен вход» или «Нет папки аккаунта». У локального сервера может быть «Загружена другая модель».
-- В строке субагента видны остаток и сброс каждого лимита. «Лимит модели» значит, что лимит кончился у одной модели Claude или у группы моделей Antigravity, а не у всего аккаунта. «Проверю в …» — время повторной проверки: точный срок сброса неизвестен.
+If a Codex account has no folder or needs sign-in, click **Sign in with ChatGPT** in its settings.
 
-1. Перетащите субагента за ручку слева или нажмите на ручке стрелку вверх или вниз. `Home` и `End` перемещают в начало и конец очереди. Субагенты одной модели стоят подряд: сначала выбирается модель, потом её аккаунт. Внутри группы меняется порядок аккаунтов, за её пределами переезжает вся группа.
-2. Нажмите на название модели в строке субагента: откроется список моделей с поиском. Если выбранную модель запускает другой агент, субагент перейдёт на него и на подходящий аккаунт. Например, субагент Codex может перейти на Claude Code, если выбрана модель Claude. Остальное — в панели справа (нажмите на строку с агентом и аккаунтом): состояние, агент, аккаунт с его лимитами, рассуждение (effort), какие задачи берёт; редкие настройки — в «Дополнительно». `Escape` закрывает панель и возвращает фокус на субагента.
-3. Выберите режим. В режиме «По тегам» ведущий агент сопоставляет поручение с тегами и заметками доступных моделей. При равном соответствии или отсутствии совпадений приоритет у верхнего субагента. В режиме «Локальной моделью» поручение классифицирует сервер Strata. В режиме «По порядку» теги сохраняются до следующего включения.
-4. Переключатель в строке выключает субагента, но оставляет его на месте. Кнопки в панели справа дублируют и удаляют.
+### Account settings
 
-Нажмите на теги под моделью, чтобы открыть редактор. Можно вставить список через запятую или с новой строки. Enter добавляет теги, Esc отменяет ввод. Субагенты одной модели используют общие теги и заметки. Флажок «Учитывать сильные стороны и ограничения» управляет заметками всех моделей.
+- **Personal reserve.** Subagents skip the account when any limit window has the set percentage or less left, or when fresh limit data is missing. At 0% the reserve is off.
+- **Auto-reset.** When every Codex account suitable for a task runs out, Claude Code can spend a reset credit from this account. The Codex bridge never spends credits. The current Codex profile and older profiles with the same account ID are protected. Auto-reset can only be turned off there.
+- **Subagents.** Shows each subagent's place in the queue. Click one to open it, or add a new one on this account.
 
-В режиме «По тегам» блок «Последние решения» показывает до трёх недавних поручений с объяснением выбора. Нажмите на поручение, чтобы увидеть теги, причину выбора и возможную замену в истории.
+## Read limits
 
-## Аккаунты
+Each subagent row shows what's left in every limit and when it resets.
 
-В разделе «Субагенты» нажмите **Аккаунты**. Справа откроется список с поиском по аккаунтам и агентам. Нажмите на аккаунт, чтобы открыть его настройки. Стрелка вверху возвращает к списку, крестик закрывает панель. `Escape` делает шаг назад: очищает поиск, возвращает к списку или закрывает панель.
+- **Until 13:22** means a known reset time.
+- **Will check at 13:22** means the reset time is unknown and the app will check again then.
+- **Model limit** means one Claude model or one Antigravity model group ran out, while the rest of the account still works.
+- **Won't start** has a reason in the limits column, such as a needed sign-in, a missing account folder or a different model loaded on the local server.
 
-Чтобы добавить второй аккаунт ChatGPT, откройте **Аккаунты → + Добавить → OpenAI**. Выберите другой аккаунт в браузере и подтвердите вход. AgentProfiles создаст отдельный профиль Codex и откроет его настройки. Здесь можно переименовать аккаунт и добавить первого субагента в очередь. Повторный вход в уже подключённый аккаунт не создаёт дубликат.
+If a refresh fails and the data is over two minutes old, the window shows the time of the last successful check.
 
-Для Anthropic, Google и GitHub приложение запускает вход через Claude Code, Antigravity и Copilot соответственно. У каждого из этих агентов один общий вход с AgentProfiles. Смена аккаунта затронет и саму программу. Для проверки лимитов Copilot нужен отдельный вход в GitHub CLI.
+## Run subagents in parallel
 
-В «Локальном сервере» доступны Ollama и Strata. В «Ключе API» укажите имя переменной окружения с ключом. В «Дополнительно» можно импортировать готовый профиль Codex. Запуск субагентов по ключу пока недоступен.
+- **Cloud models.** Open a subagent and go to **Settings → Concurrent subagents**. Choose 1 to 64, default 32. All accounts and effort levels of one model share these slots.
+- **Local model.** Open **Settings → Local model → Concurrent subagents**. Choose 1 to 32, default 2. The limit covers every local subagent on this computer, across Codex and Claude Code chats.
 
-Новые профили ChatGPT хранятся в `~/.orchestration/accounts` или в `accounts` внутри заданного `ORCHESTRATION_HOME`. Codex сохраняет данные входа в локальном `auth.json`. В схему попадает только путь к профилю. Его можно посмотреть и изменить в «Подключение → Дополнительно». Удаление аккаунта из списка сохраняет папку и вход на диске. Чтобы сохранить правки в текстовом поле, нажмите `Enter` или выйдите из поля. `Escape` возвращает прежнее значение.
+When all slots are busy, the Primary Agent gets a notice with the number of busy slots and the limit. Lowering a limit doesn't stop running tasks.
 
-- **Состояние.** У исчерпанного аккаунта в списке стоит ближайшее время, когда он снова сможет брать задачи: «до 13:22» — известный сброс, «проверю в 13:22» — повторная проверка, точный срок неизвестен. У Antigravity это время первой группы моделей, которая освободится.
-- Если у Codex нет папки аккаунта или нужен вход, нажмите «Войти через ChatGPT» в настройках этого аккаунта.
-- **Автосброс.** Claude Code может потратить кредит сброса аккаунта, когда лимит кончился у всех аккаунтов Codex, подходящих для поручения. Мост Codex кредиты не тратит. Защищены текущий профиль Codex и прежние профили Main с тем же account ID: у них автосброс можно только выключить, пока он включён, настройки не сохраняются. То же у неопознанного аккаунта, если он включён.
-- **Личный резерв.** Аккаунт пропускают, если хотя бы в одном его лимите осталось не больше порога или свежих данных об остатке нет. При 0% резерв выключен. Если порог поднял другой вход в тот же аккаунт, рядом видно его имя.
-- **Субагенты.** Видно место каждого включённого субагента в очереди, выключенные отмечены. Нажмите на субагента, чтобы открыть его, или добавьте нового на этом аккаунте.
-- Если проверить обновления не удалось, в «Программах» будет «Не удалось проверить обновления», причина — во всплывающей подсказке.
+**Start local Strata server automatically** runs your own `<ORCHESTRATION_HOME>/start-local` script (`start-local.exe` on Windows) when a task arrives. It applies only to Strata at `http://127.0.0.1:8081` and needs the script to be present. The script takes no arguments, must handle concurrent calls and should exit successfully once the server is ready. Opening the window or checking limits doesn't start the model. Review [hook permissions](../SECURITY.md#local-hook-trust) before enabling it.
 
-## История
+## Control file access
 
-Статус «Заблокирован» означает, что субагенту не хватило доступа для обязательного шага. В подробностях запуска видны причина и частичный результат, если он есть. Такие запуски не входят в число завершённых. Ведущий агент получает причину и может продолжить работу в той же сессии с [уточнёнными разрешениями](../launcher/README.md#доступ-к-файлам-и-проверкам).
+Open **Settings → File access**.
 
-Под моделью виден последний уровень рассуждения (effort). Выберите запуск, чтобы увидеть время и выбор оркестратора для каждого обращения. Если исполнитель применил другой уровень или не поддерживает настройку, это указано отдельно. Длинный список раскрывается кнопкой «Показать все обращения». Продолжения не увеличивают число запусков. Для старых отчётов виден только сохранённый уровень, если он известен.
+- **Read-only.** All tasks run as readers.
+- **Sandbox.** Writers can edit the project within their CLI's sandbox.
+- **Full access.** Writers can run outside the sandbox when the primary agent allows it. [Review the risks](../SECURITY.md#permissions-and-sandbox).
 
-Над графиком — число запусков за период, доля завершённых, медиана длительности, переезды и сбросы лимита, если они были. Стрелками выбирайте период и переходите по дням графика. Под графиком видны данные выбранного дня.
+**Write without Codex approval** (off by default, under **Sandbox**) lets Codex start and resume writing subagents in its `workspace-write` mode. It doesn't change Codex's own mode, shell command approvals or other servers. Reconnect MCP or restart Codex if an old session keeps the previous permissions.
 
-Счётчик охватывает весь период, «Показать ещё» открывает следующую часть списка. В запуске видны модель и права, а если в отчёте есть ответ или описание ошибки — «Итог» или «Почему не получилось». В маршруте видно, сколько времени задача была у каждого субагента и почему переехала; пропущенные субагенты приглушены.
+### Full access for one subagent
 
-После трёх минут без обновлений появится «Нет вестей N мин», после 30 — «Похоже, прервался». Через два часа запуск исчезнет из списка работающих, через шесть часов тишины в истории будет «Прервался».
+With **Sandbox** selected, open a subagent, turn on **Full access** and confirm. All models of that subagent can then write outside the project and run commands without confirmation, within your user account's rights. Read-only tasks still can't write.
 
-## Окно и сохранение
+- Changing the main model, program or account clears the permission. A duplicate doesn't inherit it.
+- Codex needs full access for the Primary Agent itself.
+- Built-in Claude subagents inherit the parent process permissions.
+- Turning access off doesn't stop a running command. After changing access, start a new writing subagent in Codex.
 
-- `Ctrl+=` и `Ctrl+-` меняют масштаб, `Ctrl+0` возвращает исходный. Масштаб сохраняется. В свёрнутом окне опрос приостановлен. При закрытии во время обновления агента можно выбрать «Закрыть после обновления».
-- `Ctrl+Z` отменяет правку, `Ctrl+Y` возвращает её. Работают и на переключателях. Уведомление остаётся на экране, пока на нём указатель или фокус.
-- Если файла настроек ещё нет, вверху «Не записано», а «Записать и применить» запишет начальные настройки. Правки окно сохраняет само («Сохраняю…», «Сохранено»). Если вверху «Не сохранено» или «Не применено», нажмите на надпись, чтобы повторить.
-- «Файл с ошибками» означает, что настройки прочитаны с исправлениями. При «Только просмотр» видны причина, путь и, если известна, строка ошибки. Можно открыть папку и перечитать файл. «Заменить файл» сохранит копию рядом. Для более новой версии замена недоступна.
-- Если файл изменили снаружи во время правки, выберите «Вернуть мои правки» или «Оставить новые».
+## Save tokens
 
-## Запуск
+Open **Settings → Routing → Token savings**. Codex gets short reports and can send several tasks with shared instructions in one call. It can continue the same session for follow-ups. A writing Claude Code subagent gets six core tools by default. The Primary Agent can still ask for a full report or the full tool set.
 
-```bash
-cd app
-npm ci
+## Review history
+
+**History** shows runs for 7 or 30 days by day, model and project. Above the chart you see the run count, completion rate, median duration, fallbacks and limit resets. Use the arrows to change the period and move across chart days. The selected day's runs appear below.
+
+- **Show N more** loads the next part of the list.
+- Select a run to see the model, access, **Task route** and reasoning effort for each turn. **Show all turns** expands long runs. Follow-ups don't add to the run count.
+- **Result**, **Why it failed** or **Why it was blocked** appear when the report has them.
+- **Blocked** means the subagent lacked access for a required step. These runs don't count as completed. The Primary Agent gets the reason and can continue in the same session with adjusted permissions.
+
+A silent run shows **No updates for N min** after 3 minutes and **Seems to have stopped** after 30. It leaves the running list after 2 hours and appears as **Interrupted** after 6 hours of silence.
+
+## Saving and undo
+
+The window saves edits on its own and shows **Saving…** then **Saved**.
+
+- **Not saved yet** means no settings file exists. **Save and apply** writes the initial settings.
+- **Not saved** or **Not applied** can be clicked to retry.
+- **File loaded with corrections** means the file had fixable errors. **View only** shows the reason, path and line. You can **Open folder**, **Reload file** or **Replace file**, which keeps a backup in the same folder. Replacing isn't available when a newer app version wrote the file.
+- If the file changes elsewhere while you edit, choose **Restore my changes** or **Keep new settings**.
+- In a text field, press `Enter` or leave the field to save. `Escape` restores the previous value.
+
+## Keyboard shortcuts
+
+On macOS use `Cmd`, elsewhere `Ctrl`.
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+=` / `Ctrl+-` | Zoom in or out (saved between launches) |
+| `Ctrl+0` | Actual size |
+| `Ctrl+Z` | Undo, including switches |
+| `Ctrl+Y` or `Ctrl+Shift+Z` | Redo |
+| `Escape` | Close a panel or step back |
+
+Polling pauses while the window is minimized. If you close the window during an agent update, you can choose **Close after update**.
+
+## Build and run from source
+
+From the repository root, install dependencies and build the interface into `app/dist/`.
+
+```sh
+npm --prefix app ci
+npm --prefix app run build
+npm --prefix app start
 ```
 
-- Разработка (Vite + Electron):
-  ```bash
-  npm run dev
-  ```
-- Сборка интерфейса в `dist/` (без установки приложения):
-  ```bash
-  npm run build
-  ```
-  `npm run build:ui` делает то же самое напрямую через Vite.
-- Установка на macOS (отдельный шаг после сборки):
-  ```bash
-  npm run install:mac
-  ```
-  Команда собирает AgentProfiles для архитектуры установленного Electron, подписывает его локально и устанавливает в `/Applications`, а без прав записи туда — в `~/Applications`. Каталог можно задать переменной `AGENTPROFILES_INSTALL_DIR`. Запущенное приложение штатно закрывается перед заменой и открывается снова; если оно не закрылось за 30 секунд, установка отменяется.
-- Запуск из исходников. Если исходники новее `dist/`, перед открытием пересобирается только интерфейс, установка не выполняется:
-  ```bash
-  npm start
-  ```
-- UI-тесты (Playwright по собранному бандлу с фикстурой):
-  ```bash
-  npm run test:ui
-  ```
+For live reload, run `npm --prefix app run dev`. The [contributing guide](../CONTRIBUTING.md) explains how to use temporary profiles and run the UI tests.
+
+`npm --prefix app run install:mac` builds AgentProfiles for the installed Electron architecture, signs it locally and installs it in `/Applications`, or in `~/Applications` without write access. Set `AGENTPROFILES_INSTALL_DIR` to choose another folder. A running copy closes before replacement and reopens after. If it doesn't close within 30 seconds, installation stops.
