@@ -41,6 +41,8 @@ From an account's settings, **Add subagent** skips straight to choosing the prog
 
 The queue sets priority. The header shows which subagent **Takes tasks**, which one is **Next** when a limit runs out, and which ones are skipped. Warnings appear here when the Claude Code integration is missing or off, the Codex bridge isn't connected, or a selected subagent **Won't start**.
 
+- **Find a subagent.** Press `Cmd+F` on macOS or `Ctrl+F` elsewhere and type a model, account, tag or ID. `Enter` and `Shift+Enter` move between matches without changing the order. `Escape` returns focus to the highlighted handle.
+- **Find a running task.** The side panel shows up to six tasks with their IDs and elapsed times. When more are running, expand the list or search by name, ID, project or model. Press `Enter` in the search field to inspect the first match in History.
 - **Reorder.** Drag the handle on the left, or focus the handle and press the up or down arrow. `Home` and `End` move to the start or end of the queue. Subagents of one model stay together. Inside a group you reorder accounts. Outside it the whole group moves.
 - **Change the model.** Click the model name in a row to open a searchable list. If another agent runs that model, the subagent switches to that agent and a matching account.
 - **Edit details.** Click the agent and account line to open the panel on the right. The **Settings** tab holds state, agent, account limits, **Reasoning (effort)** and **Tasks**. Rare options are under **Advanced**. The **Model tags** tab holds tags and notes. `Escape` closes the panel and returns focus to the row.
@@ -134,7 +136,9 @@ Open **Settings → Routing → Token savings**. Codex gets short reports and ca
 
 ## Review history
 
-**History** shows runs for 7 or 30 days by day, model and project. Above the chart you see the run count, completion rate, median duration, fallbacks and limit resets. Use the arrows to change the period and move across chart days. The selected day's runs appear below.
+**History** shows runs for 7 or 30 days by day, model and project. Above the chart you see the run count, completion rate, median duration, fallbacks and limit resets. Use the arrows to change the period and move across chart days. The legend shows the breakdown for the selected day.
+
+Press `Cmd+F` on macOS or `Ctrl+F` elsewhere to search the entire period, including runs on later pages. Combine words from the task name, ID, project, account and model. The search covers run details and excludes answer text. Choose **Running** to see live tasks or **Issues** to review failed, blocked or interrupted runs. These filters leave the period totals and chart unchanged. Click the run ID in the details panel to copy it.
 
 - For new Smart runs from Codex, History compares [two background classifiers](../launcher/README.md#smart-mode) with the primary choice before substitutions. Both rows use the same assignments. Each shows matches among predictions, abstentions, and matches across all choices outside the configured default. Hover for the default subset or open a run to see individual predictions and reasons. Neither classifier launches workers or changes the route.
 - **Show N more** loads the next part of the list.
@@ -160,6 +164,7 @@ On macOS use `Cmd`, elsewhere `Ctrl`.
 
 | Shortcut | Action |
 | --- | --- |
+| `Ctrl+F` | Find a subagent or search History |
 | `Ctrl+=` / `Ctrl+-` | Zoom in or out (saved between launches) |
 | `Ctrl+0` | Actual size |
 | `Ctrl+Z` | Undo, including switches |

@@ -1,26 +1,29 @@
 import { t, locale, subscribeLanguage } from './i18n/index.js';
-import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { AlertCircle, FolderOpen, Info, PowerOff, RefreshCw, TriangleAlert } from 'lucide-react';
 import './components/Profiles.css';
 import './components/Dialog.css';
 import { SubagentsView } from './components/SubagentsView.jsx';
-import { AccountsView } from './components/AccountsView.jsx';
-import { HistoryView } from './components/HistoryView.jsx';
 import { SettingsDrawer } from './components/SettingsDrawer.jsx';
-import { ModelDialog } from './components/ModelDialog.jsx';
-import { SourceDialog } from './components/SourceDialog.jsx';
 import { ErrorBoundary } from './components/ErrorBoundary.jsx';
 import { Announcer } from './components/Announcer.jsx';
 import { addBinding, mergeRuns, updateModelProfile, updateSelection } from './domain/selection.js';
 import { makeUniqueId, sameModel } from './domain/catalog.js';
+import { nextLimitChange } from './domain/limits.js';
 import { formatTimeHM } from './domain/format.js';
 import { applyQueueOrder, deleteCard, duplicateCard, queueExecutors, queueOrder } from './domain/queue.js';
+import { useFindShortcut } from './components/SearchField.jsx';
 import { TopBar } from './components/TopBar.jsx';
 import { Toast } from './components/Toast.jsx';
 import { normalizeCatalog, normalizeHistory, normalizeStatus, withAccountModels } from './domain/normalize.js';
 import { usePageVisible } from './hooks/usePageVisible.js';
 import { appOffToast, appOnToast, appEnabled, setAppEnabled } from './domain/appSwitch.js';
-import { joinHistory, useHistoryPages } from './hooks/useHistoryPages.js';
+import { useHistoryPages } from './hooks/useHistoryPages.js';
+
+const AccountsView = lazy(() => import('./components/AccountsView.jsx'));
+const HistoryView = lazy(() => import('./components/HistoryView.jsx'));
+const ModelDialog = lazy(() => import('./components/ModelDialog.jsx'));
+const SourceDialog = lazy(() => import('./components/SourceDialog.jsx'));
 
 const SAVE_DEBOUNCE_MS = 400;
 const STATUS_POLL_MS = 15000;
@@ -126,6 +129,10 @@ export default function App() {
   const visible = usePageVisible();
 
   const [view, setView] = useState('subagents');
+  // Keep the shortcut pressed immediately after a tab switch, while History is still loading.
+  const [findRuns, setFindRuns] = useState(0);
+  const findInHistory = useCallback(() => setFindRuns(n => n + 1), []);
+  useFindShortcut(view === 'history' ? findInHistory : null);
   const [selected, setSelected] = useState(null);
   const [settings, setSettings] = useState(null);
   const [runId, setRunId] = useState(null);
@@ -153,16 +160,18 @@ export default function App() {
 
   const [statsDays, setStatsDays] = useState(7);
   const historyPages = useHistoryPages(api, statsDays);
-  const { read: readHistory, setHistory } = historyPages;
+  const { read: readHistory } = historyPages;
   const [statsLoading, setStatsLoading] = useState(false);
   const [statsError, setStatsError] = useState(null);
-  const [recentEvents, setRecentEvents] = useState([]);
+  const [activity, setActivity] = useState({ events: [], recentRuns: [] });
 
   const undoRef = useRef([]);
   const redoRef = useRef([]);
   const [, setHistoryTick] = useState(0);
   const [saveState, setSaveState] = useState('idle');
   const [saveError, setSaveError] = useState(null);
+  // A failed edit while already off is different from a failed attempt to turn off.
+  const [appliedOff, setAppliedOff] = useState(false);
   const [toast, setToast] = useState(null);
   const [announcement, setAnnouncement] = useState(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -218,6 +227,7 @@ export default function App() {
     setUnwritten(loaded.source === 'seed' && !loaded.readOnlyReason);
     setScheme(next);
     setProblems(loaded.problems || []);
+    setAppliedOff(!appEnabled(next));
     setSaveState(loadedState(loaded));
     setSaveError(problemText(loaded.problems?.[0]) || null);
     setConflict(null);
@@ -277,13 +287,13 @@ export default function App() {
         setStatsLoading(true);
       }
       try {
-        const norm = updateEvents ? normalizeHistory(await api.history(daysToLoad), daysToLoad)
+        const norm = updateEvents
+          ? normalizeHistory(await (api.activity ? api.activity() : api.history(daysToLoad)), daysToLoad)
           : await readHistory(daysToLoad, background && !foregroundHistory.current);
         if (request !== counter.current) return false;
         if (updateEvents) {
-          setRecentEvents(norm.events || []);
+          setActivity({ events: norm.events, recentRuns: norm.recentRuns });
         } else {
-          setHistory((current) => joinHistory(current, norm));
           setStatsError(null);
         }
         return true;
@@ -297,7 +307,7 @@ export default function App() {
         }
       }
     },
-    [api, readHistory, setHistory]
+    [api, readHistory]
   );
 
   // Agents and models change when a CLI updates or a provider ships a model: re-read them.
@@ -305,11 +315,18 @@ export default function App() {
     async (force = false) => {
       if (!api?.catalog || (!force && (refreshingRef.current || !appEnabled(schemeRef.current)))) return false;
       const request = ++catalogRequest.current;
-      const [cat, upd] = await Promise.allSettled([api.catalog({ force }), api.updates?.({ force })]);
-      if (request !== catalogRequest.current) return false;
-      if (cat.status === 'fulfilled') setCatalog(normalizeCatalog(cat.value));
-      if (upd.status === 'fulfilled' && upd.value) setAgentUpdates(upd.value);
-      return cat.status === 'fulfilled' && upd.status === 'fulfilled'
+      // A slow update check must not delay the local model names or hide installed agents.
+      // Manual refresh still waits for both tasks and reports partial failures.
+      const [cat, upd] = await Promise.allSettled([
+        Promise.resolve(api.catalog({ force })).then(value => {
+          if (request === catalogRequest.current) setCatalog(normalizeCatalog(value));
+        }),
+        Promise.resolve(api.updates?.({ force })).then(value => {
+          if (request === catalogRequest.current && value) setAgentUpdates(value);
+          return value;
+        }),
+      ]);
+      return request === catalogRequest.current && cat.status === 'fulfilled' && upd.status === 'fulfilled'
         && !Object.values(upd.value || {}).some((item) => item?.error && !item.via);
     },
     [api]
@@ -383,10 +400,7 @@ export default function App() {
   // can start and finish between two status polls without changing the live list.
   const reloadHistory = useCallback((options) => {
     if (view === 'history') loadHistory(statsDays, options);
-    else {
-      loadHistory(1, { ...options, updateEvents: true });
-      loadHistory(7, options);
-    }
+    else loadHistory(1, { ...options, updateEvents: true });
   }, [view, statsDays, loadHistory]);
 
   useEffect(() => {
@@ -438,7 +452,7 @@ export default function App() {
     announce(t('app.refreshingData'));
     const [settingsOk, snapshot, catalogOk, historyOk, eventsOk] = await Promise.all([
       refreshScheme(), refreshStatus(true), refreshCatalog(true),
-      loadHistory(view === 'history' ? statsDays : 7),
+      view === 'history' ? loadHistory(statsDays) : Promise.resolve(true),
       loadHistory(1, { updateEvents: true }),
     ].map((read) => read.catch(() => false)));
     const failed = [];
@@ -491,13 +505,15 @@ export default function App() {
     return () => clearInterval(timer);
   }, [loading, bootError, visible, refreshStatus]);
 
-  // Re-evaluate expired limits and elapsed times even if a status update is delayed.
+  // A normal status update advances the clock. Only wake separately if a limit
+  // is about to reset or a poll is late. Live durations have local clocks.
+  const shownNow = Math.max(nowMs, statusUpdatedAt || 0);
   useEffect(() => {
-    if (!visible) return undefined;
-    setNowMs(Date.now());
-    const timer = setInterval(() => setNowMs(Date.now()), view === 'history' ? STATUS_POLL_MS : 1000);
-    return () => clearInterval(timer);
-  }, [view, visible]);
+    if (!visible) return;
+    const next = Math.min(nextLimitChange(status.sources, shownNow), shownNow + STATUS_POLL_MS + 1000);
+    const timer = setTimeout(() => setNowMs(Date.now()), Math.max(0, next - Date.now()));
+    return () => clearTimeout(timer);
+  }, [status.sources, shownNow, visible]);
 
   // Keep the entire sequence in one promise, including edits made while IPC
   // is writing. React may not render the first response before the next write.
@@ -539,6 +555,7 @@ export default function App() {
             setReadOnly(null);
             showToast(res.backup ? t('app.backup', { file: baseName(res.backup) }) : t('app.replaced'));
           }
+          if (!res.applyError) setAppliedOff(!appEnabled(sent));
           if (res.applyError) {
             applyError = applyReason(res.applyError);
             showToast(t('app.applyError', { error: applyError }), { tone: 'error' });
@@ -708,7 +725,8 @@ export default function App() {
     };
   }, [api, scheme, status, statusUpdatedAt]);
 
-  const runs = useMemo(() => mergeRuns(status, historyPages.history.recentRuns, scheme), [status, historyPages.history.recentRuns, scheme]);
+  const recent = view === 'history' ? historyPages.history.recentRuns : activity.recentRuns;
+  const runs = useMemo(() => mergeRuns(status, recent, scheme), [status, recent, scheme]);
   const executors = useMemo(() => queueExecutors(scheme), [scheme]);
 
   // A selected card, lead or account that no longer exists closes its panel.
@@ -749,6 +767,7 @@ export default function App() {
 
   const navigate = (target, id) => {
     const next = VIEW_OF[target] || 'subagents';
+    setFindRuns(0);
     if (next === 'accounts') {
       setView('subagents');
       setSelected({ type: 'accounts', id: id ?? null });
@@ -836,12 +855,12 @@ export default function App() {
   }, [dialog, handleUndo, handleRedo]);
 
   const platform = api?.platform || 'win32';
-  const shownNow = Math.max(nowMs, statusUpdatedAt || 0);
   const statusStale = statusUpdatedAt !== null && statusError && nowMs - statusUpdatedAt > STATUS_STALE_MS
     ? { at: statusUpdatedAt, error: statusError }
     : null;
   const shownProblem = readOnly && READ_ONLY[readOnly.reason]?.showProblem ? problemText(problems[0]) : '';
   const appOn = appEnabled(scheme);
+  const failedSave = saveState === 'error' || saveState === 'unapplied';
   const wasOn = useRef(appOn);
   useEffect(() => {
     if (appOn && !wasOn.current) {
@@ -933,13 +952,12 @@ export default function App() {
               <div className="app-banner" data-testid="app-off-banner">
                 <PowerOff size={17} aria-hidden="true" />
                 <div className="app-banner-text">
-                  {saveState === 'error' || saveState === 'unapplied' ? (
-                    <span role="alert">{t('app.offFailed')}</span>
+                  <span>{appliedOff ? t('app.native') : t('catalog.app.offRoute')}</span>
+                  {failedSave ? (
+                    <small role="alert">{!appliedOff ? t('app.offFailed')
+                      : saveState === 'error' ? t('app.unsaved', { error: saveError }) : t('app.applyError', { error: saveError })}</small>
                   ) : (
-                    <>
-                      <span>{t('app.native')}</span>
-                      <small>{t('app.offSaved')}</small>
-                    </>
+                    <small>{saveState === 'saving' ? t('app.saving') : t('app.offSaved')}</small>
                   )}
                 </div>
               </div>
@@ -991,29 +1009,31 @@ export default function App() {
                   previousPreview={previous?.preview}
                   nowMs={shownNow}
                   runs={runs}
-                  events={recentEvents}
+                  events={activity.events}
                   problems={problems}
                   accountsPanel={selected?.type === 'accounts' ? (
-                    <AccountsView
-                      scheme={scheme}
-                      catalog={catalog}
-                      status={status}
-                      nowMs={shownNow}
-                      statusUpdatedAt={statusUpdatedAt}
-                      statusLoading={statusLoading || refreshing}
-                      statusError={statusError}
-                      onRefreshStatus={() => refreshStatus(true)}
-                      sourceId={selected.id}
-                      onClose={closeAccounts}
-                      onAddAgent={readOnly ? null : (sourceId) => setDialog({ kind: 'model', sourceId })}
-                      onNavigate={navigate}
-                      onEdit={edit}
-                      onMutate={mutateScheme}
-                      onAddSource={readOnly ? null : (reconnect) => setDialog({ kind: 'source', reconnect })}
-                      agentUpdates={agentUpdates}
-                      updatingAgents={updatingAgents}
-                      onUpdateAgent={updateAgent}
-                    />
+                    <Suspense fallback={<aside className="ap-side" aria-busy="true" />}>
+                      <AccountsView
+                        scheme={scheme}
+                        catalog={catalog}
+                        status={status}
+                        nowMs={shownNow}
+                        statusUpdatedAt={statusUpdatedAt}
+                        statusLoading={statusLoading || refreshing}
+                        statusError={statusError}
+                        onRefreshStatus={() => refreshStatus(true)}
+                        sourceId={selected.id}
+                        onClose={closeAccounts}
+                        onAddAgent={readOnly ? null : (sourceId) => setDialog({ kind: 'model', sourceId })}
+                        onNavigate={navigate}
+                        onEdit={edit}
+                        onMutate={mutateScheme}
+                        onAddSource={readOnly ? null : (reconnect) => setDialog({ kind: 'source', reconnect })}
+                        agentUpdates={agentUpdates}
+                        updatingAgents={updatingAgents}
+                        onUpdateAgent={updateAgent}
+                      />
+                    </Suspense>
                   ) : null}
                   selected={panel}
                   onSelect={setSelected}
@@ -1026,23 +1046,26 @@ export default function App() {
                   onDeleteSource={deleteSource}
                 />
               ) : (
-                <HistoryView
-                  scheme={scheme}
-                  catalog={catalog}
-                  status={status}
-                  nowMs={shownNow}
-                  runs={runs}
-                  runId={runId}
-                  onPick={setRunId}
-                  onNavigate={navigate}
-                  days={statsDays}
-                  onChangeDays={setStatsDays}
-                  history={historyPages.history}
-                  loading={statsLoading}
-                  error={statsError}
-                  onRefresh={() => { refreshStatus(false, { background: true }); loadHistory(statsDays); }}
-                  onLoadMore={historyPages.loadMore}
-                />
+                <Suspense fallback={<div className="state-center" role="status">{t('history.loading')}</div>}>
+                  <HistoryView
+                    scheme={scheme}
+                    catalog={catalog}
+                    status={status}
+                    nowMs={shownNow}
+                    runs={runs}
+                    runId={runId}
+                    findRuns={findRuns}
+                    onPick={setRunId}
+                    onNavigate={navigate}
+                    days={statsDays}
+                    onChangeDays={setStatsDays}
+                    history={historyPages.history}
+                    loading={statsLoading}
+                    error={statsError}
+                    onRefresh={() => { refreshStatus(false, { background: true }); loadHistory(statsDays); }}
+                    onLoadMore={historyPages.loadMore}
+                  />
+                </Suspense>
               )}
             </ErrorBoundary>
           </div>
@@ -1064,27 +1087,29 @@ export default function App() {
         />
       )}
 
-      {dialog?.kind === 'source' ? (
-        <SourceDialog sources={scheme.sources} reconnect={dialog.reconnect}
-          onBack={dialog.fromAgent ? () => setDialog({ kind: 'model' }) : null}
-          onCancel={() => setDialog(null)} onAdd={addSource} onOpen={openSource} />
-      ) : dialog && (
-        <ModelDialog sourceId={dialog.sourceId} scheme={scheme} catalog={catalog} status={status}
-          loadModels={loadModels} onCancel={() => setDialog(null)}
-          onConnect={() => setDialog({ kind: 'source', fromAgent: true })}
-          onAdd={(model, program, source, tasks, tags) => {
-            const { agent } = program;
-            setCatalog((current) => withAccountModels(current, source, program));
-            let id;
-            mutateScheme(t('app.added'), (draft) => {
-              id = addBinding(draft, model, agent, source, tasks);
-              if (tags) updateModelProfile(draft, model, { tags });
-            });
-            setDialog(null);
-            setView('subagents');
-            if (id) setSelected({ type: 'executor', id });
-          }} />
-      )}
+      <Suspense fallback={null}>
+        {dialog?.kind === 'source' ? (
+          <SourceDialog sources={scheme.sources} reconnect={dialog.reconnect}
+            onBack={dialog.fromAgent ? () => setDialog({ kind: 'model' }) : null}
+            onCancel={() => setDialog(null)} onAdd={addSource} onOpen={openSource} />
+        ) : dialog && (
+          <ModelDialog sourceId={dialog.sourceId} scheme={scheme} catalog={catalog} status={status}
+            loadModels={loadModels} onCancel={() => setDialog(null)}
+            onConnect={() => setDialog({ kind: 'source', fromAgent: true })}
+            onAdd={(model, program, source, tasks, tags) => {
+              const { agent } = program;
+              setCatalog((current) => withAccountModels(current, source, program));
+              let id;
+              mutateScheme(t('app.added'), (draft) => {
+                id = addBinding(draft, model, agent, source, tasks);
+                if (tags) updateModelProfile(draft, model, { tags });
+              });
+              setDialog(null);
+              setView('subagents');
+              if (id) setSelected({ type: 'executor', id });
+            }} />
+        )}
+      </Suspense>
       <Toast
         toast={toast}
         onUndo={() => {

@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import { modelLabel } from '../domain/catalog.js';
 import { formatShortDateTime } from '../domain/format.js';
-import { denialsOf, formatTokens, isUnlinkedTeam, isWholeUsage, newTokens, phaseLabel } from './usageText.js';
-import { t, locale } from '../i18n/index.js';
+import { denialsOf, formatTokens, fullTokenCount, isUnlinkedTeam, isWholeUsage, newTokens, phaseLabel } from './usageText.js';
+import { t } from '../i18n/index.js';
 import './TeamUsage.css';
 
 const FIRST_TEAMS = 3;
@@ -75,7 +75,7 @@ function TeamFacts({ team }) {
 function UsageCells({ usage }) {
   return ['fresh', 'cached', 'output'].map((key) => {
     const value = usage?.[key] ?? null;
-    return <td className="num" key={key} title={value === null ? t('history.noDataTitle') : value.toLocaleString(locale())}>{formatTokens(value)}</td>;
+    return <td className="num" key={key} title={value === null ? t('history.noDataTitle') : fullTokenCount(value)}>{formatTokens(value)}</td>;
   });
 }
 

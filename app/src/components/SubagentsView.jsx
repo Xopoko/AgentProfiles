@@ -1,8 +1,9 @@
 import { localStartEnabled } from '../../../launcher/core/parallel.mjs';
-import React, { useMemo, useRef, useState } from 'react';
+import { runMatcher, termMatcher } from '../../../launcher/core/run-search.mjs';
+import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, ArrowRightLeft, Check, ChevronDown, ChevronRight, Cpu, GripVertical, ListOrdered,
-  Pencil, Plus, RotateCcw, ShieldAlert, Sparkles, Tags, UsersRound,
+  AlertTriangle, ArrowRightLeft, Check, ChevronDown, ChevronRight, ChevronUp, Cpu, GripVertical, ListOrdered,
+  Pencil, Plus, RotateCcw, Search, ShieldAlert, Sparkles, Tags, UsersRound, X,
 } from 'lucide-react';
 import { cardAccess } from '../domain/access.js';
 import { TASK_SCOPES, agentLabel, effortName, liveModelLabel, modelLabel, sameModel } from '../domain/catalog.js';
@@ -14,7 +15,8 @@ import {
 } from '../domain/queue.js';
 import { cardRoles, routeSummary } from '../domain/routeView.js';
 import { appEnabled } from '../domain/appSwitch.js';
-import { buildProfiles, choiceTags, isAgentChoice, replacedModel, retargetExecutor } from '../domain/selection.js';
+import { buildProfiles, choiceTags, createRetargetPlanner, isAgentChoice, replacedModel, retargetExecutor } from '../domain/selection.js';
+import { useElapsedClock } from '../hooks/usePageVisible.js';
 import { useQueueDrag } from '../hooks/useQueueDrag.js';
 import { isRTL, t, locale } from '../i18n/index.js';
 import { radioKey } from './ExecutorInspector.jsx';
@@ -24,6 +26,7 @@ import { ModelNotes } from './ModelNotes.jsx';
 import { ModelPicker } from './ModelPicker.jsx';
 import { ModelStats } from './ModelStats.jsx';
 import { AgentGlyph, ModelGlyph } from './nodes/AgentGlyph.jsx';
+import { SearchField, findShortcut, useFindShortcut } from './SearchField.jsx';
 import './SubagentsView.css';
 
 const MODES = [
@@ -175,8 +178,146 @@ function RouteHeadline({ summary, catalog, selectedId, onOpen }) {
   );
 }
 
-function QueueRow({
-  card, index, catalog, mode, selected, preview, running, picking, onSelect, onEditTags, onToggle, onStep, onMoveTo, onGrab, onPickModel,
+// Find in place so positions, groups, drag targets and routing stay identical.
+function QueueHeader({ cards, enabled, catalog, listRef, onMatch }) {
+  const [query, setQuery] = useState(null);
+  const [cursor, setCursor] = useState(0);
+  const inputRef = useRef(null);
+  const button = useRef(null);
+  const open = useCallback(() => {
+    if (inputRef.current) {
+      inputRef.current.focus();
+      inputRef.current.select();
+    } else setQuery('');
+  }, []);
+  useFindShortcut(open);
+
+  const hits = useMemo(() => {
+    if (!query?.trim()) return [];
+    const match = termMatcher(query);
+    const indices = [];
+    cards.forEach(({ executor, source, reading, profile, role, fullAccess }, index) => {
+      if (match([
+        executor.id, executor.model, executor.agent, executor.source, executor.effort,
+        liveModelLabel(executor.model, catalog, reading), agentLabel(executor.agent, catalog),
+        sourceName(source), role?.label, profile?.tags, fullAccess && t('queue.fullAccess'),
+      ])) indices.push(index);
+    });
+    return indices;
+  }, [cards, catalog, query]);
+  const position = Math.min(cursor, hits.length - 1);
+  const current = hits[position];
+  const shown = query !== null;
+  useLayoutEffect(() => {
+    if (shown) inputRef.current?.focus();
+  }, [shown]);
+  useLayoutEffect(() => {
+    onMatch(current);
+    const row = listRef.current?.children[current];
+    if (!row) return;
+    // A distant match can move as nearby cards take their actual heights.
+    // Leave room on both sides on a long jump and keep local steps small.
+    const bounds = row.getBoundingClientRect();
+    const distant = bounds.bottom < 0 || bounds.top > window.innerHeight;
+    row.scrollIntoView({ block: distant ? 'center' : 'nearest' });
+  }, [current, listRef, onMatch]);
+
+  function close() {
+    setQuery(null);
+    setCursor(0);
+    const row = listRef.current?.children[current];
+    requestAnimationFrame(() => (row?.querySelector('.sa-grip') || button.current)?.focus());
+  }
+  function step(delta) {
+    if (hits.length) setCursor((position + delta + hits.length) % hits.length);
+  }
+  function keyDown(event) {
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === 'Escape') close();
+    else if (event.target !== inputRef.current) return;
+    else if (event.key === 'Enter') step(event.shiftKey ? -1 : 1);
+    else if (event.key === 'ArrowUp') step(-1);
+    else if (event.key === 'ArrowDown') step(1);
+    else return;
+    event.preventDefault();
+  }
+  if (shown) return (
+    <div className="sa-find" onKeyDown={keyDown}>
+      <SearchField inputRef={inputRef} label={t('queue.find')} placeholder={t('queue.findHint')}
+        value={query} onChange={(value) => { setCursor(0); setQuery(value); }}>
+        <span role="status">{query.trim() && (hits.length ? String(position + 1) + ' / ' + hits.length : t('queue.noMatches'))}</span>
+      </SearchField>
+      <button type="button" className="icon-btn" disabled={hits.length < 2}
+        title={t('search.previous')} aria-label={t('search.previous')} onClick={() => step(-1)}><ChevronUp size={17} /></button>
+      <button type="button" className="icon-btn" disabled={hits.length < 2}
+        title={t('search.next')} aria-label={t('search.next')} onClick={() => step(1)}><ChevronDown size={17} /></button>
+      <button type="button" className="icon-btn" onClick={close}
+        title={t('app.close')} aria-label={t('app.close')}><X size={17} /></button>
+    </div>
+  );
+  return (
+    <div className="sa-columns">
+      <span aria-hidden="true">{t('queue.columnNumber')}</span>
+      <span className="sa-column-name">
+        {t('queue.subagents')}
+        {enabled && <span>{t('queue.enabledOf', {
+          enabled: cards.filter((card) => card.executor.off !== true).length, total: cards.length,
+        })}</span>}
+      </span>
+      <span className="sa-column-quota">{t('queue.columnLimit')} <span>{t('queue.columnReset')}</span></span>
+      <span className="sa-column-status">{t('queue.columnStatus')}</span>
+      <button type="button" className="icon-btn sa-find-button" ref={button} onClick={open}
+        title={t('queue.find') + ' (' + findShortcut() + ')'} aria-label={t('queue.find')}>
+        <Search size={16} aria-hidden="true" />
+      </button>
+    </div>
+  );
+}
+
+// Keep the drag preview local. Only rows with a new position, offset or
+// highlight need to render when the pointer crosses a boundary.
+function QueueList({ order, cards, catalog, enabled, mode, runningBy, selectedCard, picking, commit, ...actions }) {
+  const listRef = useRef(null);
+  const [found, setFound] = useState();
+  const { preview, grab, move } = useQueueDrag(listRef, order, commit);
+  const keyboardMove = useCallback((card, direction) => {
+    const next = direction === 'Home' || direction === 'End'
+      ? moveCardTo(order, card, direction === 'Home' ? 0 : order.length)
+      : stepCard(order, card, direction);
+    move(next, card);
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) {
+        listRef.current?.children[next.indexOf(card)]?.querySelector('.sa-grip')?.focus();
+      }
+    });
+  }, [order, move]);
+
+  return (
+    <div className="sa-list">
+      <QueueHeader {...{ cards, catalog, enabled, listRef }} onMatch={setFound} />
+      <ol ref={listRef} className={`sa-queue${cards.length > 24 ? ' is-long' : ''}${preview ? ' is-sorting' : ''}`}
+        aria-label={t('queue.queueLabel')} data-testid="queue">
+        {cards.map((card, index) => (
+          <QueueRow
+            key={card.key}
+            {...{ card, index, catalog, mode }}
+            {...preview?.get(card.executor)}
+            found={index === found}
+            selected={selectedCard === card.executor.id}
+            running={runningBy.get(card.executor.id) || 0}
+            picking={picking === card.executor.id}
+            onStep={keyboardMove}
+            onGrab={grab}
+            {...actions}
+          />
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+const QueueRow = memo(function QueueRow({
+  card, index, catalog, mode, selected, found, shift, dragging, grouped, running, picking, onSelect, onEditTags, onToggle, onStep, onGrab, onPickModel,
 }) {
   const { executor, source, quota, role, follower } = card;
   const name = liveModelLabel(executor.model, catalog, card.reading);
@@ -199,9 +340,10 @@ function QueueRow({
     <li
       className={[
         'sa-card', follower && 'is-follower', off && 'is-off', selected && 'is-selected',
-        preview?.dragging && 'is-dragging', preview?.grouped && 'is-moving-group',
+        dragging && 'is-dragging', grouped && 'is-moving-group',
       ].filter(Boolean).join(' ')}
-      style={preview?.shift && !preview.dragging ? { translate: `0 ${preview.shift}px` } : undefined}
+      style={shift && !dragging ? { translate: `0 ${shift}px` } : undefined}
+      data-found={found || undefined}
       data-card={executor.id}
       data-testid={`card-${executor.id}`}
       data-state={card.state.kind}
@@ -223,12 +365,12 @@ function QueueRow({
             onStep(executor, event.key === 'ArrowUp' ? -1 : 1);
           } else if (event.key === 'Home' || event.key === 'End') {
             event.preventDefault();
-            onMoveTo(executor, event.key === 'Home');
+            onStep(executor, event.key);
           }
         }}
       >
         <GripVertical size={16} aria-hidden="true" />
-        <span className="sa-rank" aria-hidden="true">{(preview?.index ?? index) + 1}</span>
+        <span className="sa-rank" aria-hidden="true">{index + 1}</span>
       </button>
       <div className="sa-identity">
         <span className="sa-mark">
@@ -314,7 +456,7 @@ function QueueRow({
       )}
     </li>
   );
-}
+});
 
 // Why the model was chosen: smart mode rests on the reason, the tag mode on its tags.
 function choiceBasis({ selection, comparison }) {
@@ -350,14 +492,38 @@ function RecentChoices({ runs, catalog, onOpenRun }) {
   );
 }
 
+const RUNNING_PREVIEW = 6;
+
 function RunningList({ runs, catalog, nowMs, sources, pending, error, onOpenRun }) {
+  const inputRef = useRef(null);
+  const [query, setQuery] = useState('');
+  const [expanded, setExpanded] = useState(false);
+  const matched = useMemo(() => query.trim() ? runs.filter(runMatcher({
+    query,
+    sources: Object.fromEntries([...sources].map(([id, source]) => [id, source.name])),
+    models: Object.fromEntries(catalog.models.map(model => [model.id, model.label])),
+  })) : runs, [query, runs, sources, catalog]);
+  const shown = expanded ? matched : matched.slice(0, RUNNING_PREVIEW);
+  function keyDown(event) {
+    if (event.nativeEvent.isComposing || event.target !== inputRef.current) return;
+    if (event.key === 'Enter' && matched.length) onOpenRun(matched[0].id);
+    else if (event.key === 'Escape' && query) setQuery('');
+    else return;
+    event.preventDefault();
+  }
+
+  const clock = useElapsedClock(nowMs, shown.length > 0);
   const empty = pending ? t('queue.checkingRunning') : error ? t('queue.runningFailed', { error }) : t('queue.noneRunning');
   return (
     <section className="ap-section sa-rail-section" aria-labelledby="sa-running">
       <h2 id="sa-running">{runs.length ? t('queue.runningTotal', { total: runs.length }) : t('queue.running')}</h2>
-      {runs.length ? (
-        <ul className="sa-running" data-testid="running-list">
-          {runs.map((run) => {
+      {(runs.length > RUNNING_PREVIEW || query) && (
+        <SearchField inputRef={inputRef} label={t('runs.search')} placeholder={t('runs.searchHint')}
+          value={query} onChange={(value) => { setExpanded(false); setQuery(value); }} onKeyDown={keyDown} />
+      )}
+      {matched.length ? (
+        <ul className="sa-running sa-live-list" data-testid="running-list">
+          {shown.map((run) => {
             const quiet = quietMark(run);
             return (
               <li key={run.id}>
@@ -368,13 +534,22 @@ function RunningList({ runs, catalog, nowMs, sources, pending, error, onOpenRun 
                     <small>{[modelLabel(run.model, catalog), sources.get(run.source)?.name || run.account || run.source].filter(Boolean).join(' · ')}</small>
                     {quiet && <small className="sa-quiet" data-tone={quiet.tone}>{quiet.text}</small>}
                   </span>
-                  <time dateTime={run.startedAt || undefined}>{formatElapsed(run.startedAt, nowMs)}</time>
+                  <span className="sa-live-meta">
+                    <time dateTime={run.startedAt || undefined}>{formatElapsed(run.startedAt, clock)}</time>
+                    <bdi title={run.id}>{run.id}</bdi>
+                  </span>
                 </button>
               </li>
             );
           })}
         </ul>
-      ) : <p className="sa-empty">{empty}</p>}
+      ) : <p role="status" className="sa-empty">{query.trim() ? t('runs.noMatches') : empty}</p>}
+      {matched.length > RUNNING_PREVIEW && (
+        <button type="button" className="ap-link" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          {expanded ? t('queue.showLess') : t('queue.showRunning', { count: matched.length })}
+          {expanded ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+        </button>
+      )}
     </section>
   );
 }
@@ -426,7 +601,6 @@ export function SubagentsView({
   accountsPanel, onSelect, onMutate, onAddCard, onOpenRun, onOpenAccount, onDuplicateExecutor, onDeleteExecutor, onDeleteSource,
 }) {
   const rootRef = useRef(null);
-  const listRef = useRef(null);
   const [picker, setPicker] = useState(null);
   const [announce, setAnnounce] = useState(null);
   const mode = routeMode(scheme);
@@ -438,54 +612,64 @@ export function SubagentsView({
   const order = useMemo(() => queueOrder(scheme), [scheme]);
   const executorsById = useMemo(() => new Map(order.map((executor) => [executor.id, executor])), [order]);
   const profiles = useMemo(() => buildProfiles(scheme), [scheme]);
-  const runningBy = new Map();
-  for (const run of status.running || []) if (run.executor) runningBy.set(run.executor, (runningBy.get(run.executor) || 0) + 1);
-  const resetOf = (value, estimated = false) => (estimated ? checkText : resetText)(value, nowMs);
+  const profilesByCard = useMemo(() => new Map(profiles.flatMap(profile =>
+    profile.executors.map(card => [card, profile]))), [profiles]);
+  const language = locale();
+  const runningBy = useMemo(() => {
+    const counts = new Map();
+    for (const run of status.running) if (run.executor) counts.set(run.executor, (counts.get(run.executor) || 0) + 1);
+    return counts;
+  }, [status.running]);
+  const resetOf = useCallback((value, estimated = false) => (estimated ? checkText : resetText)(value, nowMs), [nowMs]);
   // Rules by model reach the Primary Agent only in «По порядку»; the other modes replace them.
   const ruleCount = (scheme.rules?.models || []).filter((rule) => typeof rule?.model === 'string' && rule.model).length;
 
-  const { preview, grab, move } = useQueueDrag(listRef, order, commit);
-  // A repeated id must not break the list: the core refuses to save it, the row stays visible.
-  const seen = new Map();
-  const cards = order.map((executor, index) => {
-    const source = sources.get(executor.source) || null;
-    const state = executorStatus(executor, source, status.sources?.[executor.source], nowMs, {
-      subagentsEnabled: enabled,
-      autoStartLocal: status.services?.localStart && localStartEnabled(scheme),
-      appOff,
-      gateway: status.services?.gateway,
-      statuses: status.sources,
-      catalog,
-    });
-    const previous = order[index - 1];
-    const repeat = seen.get(executor.id) || 0;
-    seen.set(executor.id, repeat + 1);
-    return {
-      key: repeat ? `${executor.id}#${repeat}` : executor.id,
-      executor,
-      source,
-      state,
-      quota: statusPending && source && !source.off && source.kind !== 'local'
-        ? { kind: 'pending' }
-        : quotaView(executor, source, status.sources, nowMs),
-      profile: profiles.find((profile) => sameModel(profile.model, executor.model)),
-      fullAccess: cardAccess(executor, scheme.subagents?.sandbox).active,
-      reading: status.sources?.[executor.source],
-      follower: Boolean(previous && sameModel(previous.model, executor.model)),
-    };
-  });
-  const roles = cardRoles(cards, { preview: routePreview, enabled, resetOf, readOnlyAccess, mode });
-  for (const card of cards) {
-    if (mode !== 'priority' && enabled && card.state.kind === 'ready' && !roles.has(card.executor.id)) {
-      const profile = card.profile;
-      const notes = scheme.rules.selection.useNotes !== false && (profile?.strong || profile?.avoid);
-      if (profile?.tags.length || notes) roles.set(card.executor.id, {
-        kind: 'candidate', tone: 'muted', label: mode === 'smart' ? t('queue.candidateSmart') : profile.tags.length ? t('queue.modeLead') : t('queue.candidateNotes'),
-        title: t('queue.candidateHint'),
+  // The picker, inspector and save feedback can change independently of the queue.
+  const { cards, roles } = useMemo(() => {
+    // A repeated id must not break the list: the core refuses to save it, the row stays visible.
+    const seen = new Map();
+    const cards = order.map((executor, index) => {
+      const source = sources.get(executor.source) || null;
+      const state = executorStatus(executor, source, status.sources?.[executor.source], nowMs, {
+        subagentsEnabled: enabled,
+        autoStartLocal: status.services?.localStart && localStartEnabled(scheme),
+        appOff,
+        gateway: status.services?.gateway,
+        statuses: status.sources,
+        catalog,
       });
+      const previous = order[index - 1];
+      const repeat = seen.get(executor.id) || 0;
+      seen.set(executor.id, repeat + 1);
+      return {
+        key: repeat ? `${executor.id}#${repeat}` : executor.id,
+        executor,
+        source,
+        state,
+        quota: statusPending && source && !source.off && source.kind !== 'local'
+          ? { kind: 'pending' }
+          : quotaView(executor, source, status.sources, nowMs),
+        profile: profilesByCard.get(executor),
+        fullAccess: cardAccess(executor, scheme.subagents?.sandbox).active,
+        reading: status.sources?.[executor.source],
+        follower: Boolean(previous && sameModel(previous.model, executor.model)),
+      };
+    });
+    const roles = cardRoles(cards, { preview: routePreview, enabled, resetOf, readOnlyAccess, mode });
+    for (const card of cards) {
+      if (mode !== 'priority' && enabled && card.state.kind === 'ready' && !roles.has(card.executor.id)) {
+        const profile = card.profile;
+        const notes = scheme.rules.selection.useNotes !== false && (profile?.strong || profile?.avoid);
+        if (profile?.tags.length || notes) roles.set(card.executor.id, {
+          kind: 'candidate', tone: 'muted', label: mode === 'smart' ? t('queue.candidateSmart') : profile.tags.length ? t('queue.modeLead') : t('queue.candidateNotes'),
+          title: t('queue.candidateHint'),
+        });
+      }
+      card.role = roles.get(card.executor.id) || null;
     }
-    card.role = roles.get(card.executor.id) || null;
-  }
+    return { cards, roles };
+  }, [order, sources, status, nowMs, enabled, scheme, appOff, catalog, statusPending, profilesByCard,
+    routePreview, resetOf, readOnlyAccess, mode, language]);
 
   const leads = leadSummary(scheme, catalog);
   const summary = routeSummary(cards, roles, {
@@ -505,16 +689,24 @@ export function SubagentsView({
   }
 
   // If the route changed while editing, the queue entry is still a valid focus target.
-  function focusLater(selector) {
+  const focusLater = useCallback(selector => {
     requestAnimationFrame(() => rootRef.current?.querySelector(selector)?.focus());
-  }
+  }, []);
 
   const cardButton = (id) => `[data-card="${CSS.escape(id)}"] .sa-open`;
 
-  function editTags(id) {
+  const editTags = useCallback(id => {
     onSelect({ type: 'executor', id, tab: 'tags' });
     focusLater('.mn input');
-  }
+  }, [onSelect, focusLater]);
+
+  const selectCard = useCallback(id => {
+    onSelect(current => current?.type === 'executor' && current.id === id ? null : { type: 'executor', id });
+  }, [onSelect]);
+
+  const toggleCard = useCallback((id, off) => {
+    onMutate(off ? t('queue.subagentOff') : t('queue.subagentOn'), draft => setCardOff(draft, id, off));
+  }, [onMutate]);
 
   function closePanel() {
     const current = selected;
@@ -541,9 +733,9 @@ export function SubagentsView({
     onMutate(message, (draft) => setRouteMode(draft, id));
   }
 
-  function openPicker(id, anchor) {
+  const openPicker = useCallback((id, anchor) => {
     setPicker((current) => (current?.id === id ? null : { id, anchor, failedModel: '' }));
-  }
+  }, []);
 
   function closePicker(restoreFocus) {
     const anchor = picker?.anchor;
@@ -554,7 +746,7 @@ export function SubagentsView({
   function pickModel(model) {
     const executor = pickerCard;
     if (!executor) return;
-    const result = retargetExecutor(structuredClone(scheme), executor.id, model, catalog);
+    const result = createRetargetPlanner(scheme, executor.id, catalog)(model);
     if (!result.ok) {
       setPicker({ ...picker, failedModel: model });
       return;
@@ -572,37 +764,19 @@ export function SubagentsView({
     });
   }
 
-  function commit(next, card) {
+  const commit = useCallback((next, card) => {
     const move = {
       name: liveModelLabel(card.model, catalog, status.sources?.[card.source]),
       source: sources.get(card.source), position: next.indexOf(card) + 1,
     };
     const text = moveText(move);
     setAnnounce(move);
+    const positions = new Map(order.map((executor, index) => [executor, index]));
     onMutate(text ? t('queue.orderChangedTo', { text }) : t('queue.orderChanged'), (draft) => {
       const current = queueOrder(draft);
-      return next.map(executor => current[order.indexOf(executor)]);
+      return next.map(executor => current[positions.get(executor)]);
     });
-  }
-
-  function keyboardMove(next, card) {
-    move(next, card);
-    requestAnimationFrame(() => {
-      // Moving the focused DOM node can drop focus. Never take it back
-      // after the user has already moved on to a different control.
-      if (document.activeElement === document.body) {
-        listRef.current?.children[next.indexOf(card)]?.querySelector('.sa-grip')?.focus();
-      }
-    });
-  }
-
-  function step(card, direction) {
-    keyboardMove(stepCard(order, card, direction), card);
-  }
-
-  function moveTo(card, start) {
-    keyboardMove(moveCardTo(order, card, start ? 0 : order.length), card);
-  }
+  }, [catalog, status.sources, sources, order, onMutate]);
 
   return (
     <div className="ap-page subagents-view" data-testid="subagents-view" ref={rootRef}>
@@ -716,46 +890,14 @@ export function SubagentsView({
         </section>
 
         {cards.length ? (
-          <div className="sa-list">
-            <div className="sa-columns">
-              <span aria-hidden="true">{t('queue.columnNumber')}</span>
-              <span className="sa-column-name">
-                {t('queue.subagents')}
-                {enabled && <span>{t('queue.enabledOf', {
-                  enabled: cards.filter((card) => card.executor.off !== true).length, total: cards.length,
-                })}</span>}
-              </span>
-              <span className="sa-column-quota">{t('queue.columnLimit')} <span>{t('queue.columnReset')}</span></span>
-              <span className="sa-column-status">{t('queue.columnStatus')}</span>
-            </div>
-            <ol
-              ref={listRef}
-              className={`sa-queue${preview ? ' is-sorting' : ''}`}
-              aria-label={t('queue.queueLabel')}
-              data-testid="queue"
-            >
-              {cards.map((card, index) => (
-                <QueueRow
-                  key={card.key}
-                  card={card}
-                  index={index}
-                  catalog={catalog}
-                  mode={mode}
-                  selected={selectedCard === card.executor.id}
-                  preview={preview?.get(card.executor)}
-                  running={runningBy.get(card.executor.id) || 0}
-                  picking={picker?.id === card.executor.id}
-                  onPickModel={openPicker}
-                  onEditTags={editTags}
-                  onSelect={(id) => onSelect(selectedCard === id ? null : { type: 'executor', id })}
-                  onToggle={(id, off) => onMutate(off ? t('queue.subagentOff') : t('queue.subagentOn'), (draft) => setCardOff(draft, id, off))}
-                  onStep={step}
-                  onMoveTo={moveTo}
-                  onGrab={grab}
-                />
-              ))}
-            </ol>
-          </div>
+          <QueueList
+            {...{ order, cards, catalog, enabled, mode, runningBy, selectedCard, commit }}
+            picking={picker?.id}
+            onPickModel={openPicker}
+            onEditTags={editTags}
+            onSelect={selectCard}
+            onToggle={toggleCard}
+          />
         ) : (
           <div className="sa-empty-queue">
             <p>{t('queue.emptyQueue')}</p>

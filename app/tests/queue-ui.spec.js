@@ -116,6 +116,95 @@ test('the card panel opens on its heading, Escape and delete leave focus in the 
   await expect(card(page, 'copilot').locator('.sa-open')).toBeFocused();
 });
 
+test('find cycles through matching cards without hiding siblings, changing order or saving', async ({ page }) => {
+  const data = structuredClone(fixture);
+  data.scheme.rules.selection = { mode: 'smart', models: [{ model: 'gpt-6.2-sol', tags: ['интерфейсы'] }] };
+  await installFakeApi(page, data);
+  await open(page);
+  await page.keyboard.press('Control+f');
+  const field = page.getByRole('searchbox', { name: 'Найти субагента' });
+  await expect(field).toBeFocused();
+  await field.fill('ИНТЕРФЕЙСЫ sol');
+  const hit = page.locator('.sa-card[data-found]');
+  await expect(hit).toHaveAttribute('data-card', 'codex-second');
+  await field.press('Enter');
+  await expect(hit).toHaveAttribute('data-card', 'codex-main');
+  await field.press('Shift+Enter');
+  await expect(hit).toHaveAttribute('data-card', 'codex-second');
+  await field.fill('missing');
+  await expect(hit).toHaveCount(0);
+  await field.fill('google');
+  await expect(hit).toHaveAttribute('data-card', 'agy');
+  await field.press('Escape');
+  await expect(card(page, 'agy').locator('.sa-grip')).toBeFocused();
+  expect(await shownOrder(page)).toEqual(STORED);
+  expect(await lastSaved(page)).toBeNull();
+});
+
+test('a jump across a long queue reveals the entire match below the sticky search field', async ({ page }) => {
+  const data = structuredClone(fixture);
+  const base = savedCard(data.scheme, 'codex-main');
+  for (let i = 0; i < 80; i++) {
+    const executor = { ...base, id: 'item-' + i, model: 'gpt-test-' + i, off: i % 4 === 0 };
+    data.scheme.subagents.levels.push({ id: 'extra-' + i, executors: [executor] });
+  }
+  await page.setViewportSize({ width: 880, height: 660 });
+  await installFakeApi(page, data);
+  await open(page);
+  await page.keyboard.press('Control+f');
+  for (const id of ['item-74', 'item-21']) {
+    await page.locator('.sa-find input').fill(id);
+    await expect(card(page, id)).toHaveAttribute('data-found', 'true');
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    const row = await card(page, id).boundingBox();
+    const search = await page.locator('.sa-find').boundingBox();
+    expect(row.y).toBeGreaterThanOrEqual(search.y + search.height - 1);
+    expect(row.y + row.height).toBeLessThanOrEqual(661);
+  }
+  await page.keyboard.press('Escape');
+  await expect(card(page, 'item-21').locator('.sa-grip')).toBeFocused();
+});
+
+test('busy sidebar shows six tasks, expands and opens a hidden run by ID', async ({ page }) => {
+  const running = Array.from({ length: 24 }, (_, i) => ({
+    ...fixture.status.running[0], id: 'check-' + i, task: 'Проверка ' + i,
+  }));
+  await installFakeApi(page, withStatus({ running }));
+  await open(page);
+  const items = page.getByTestId('running-list').getByRole('button');
+  await expect(items).toHaveCount(6);
+  await expect(items.first()).toBeInViewport();
+  await page.getByRole('button', { name: 'Показать все · 24' }).click();
+  await expect(items).toHaveCount(24);
+  const search = page.getByRole('searchbox', { name: 'Найти запуск' });
+  await search.fill('CHECK-19');
+  await expect(items).toHaveCount(1);
+  await items.first().click();
+  await expect(page.getByTestId('run-inspector').locator('h3').first()).toHaveText('Проверка 19');
+});
+
+test('losing pointer capture or window focus discards the preview and allows a fresh drag', async ({ page }) => {
+  await installFakeApi(page);
+  await open(page);
+  const grip = card(page, 'agy').locator('.sa-grip');
+  for (const type of ['pointercancel', 'lostpointercapture', 'blur']) {
+    await grip.scrollIntoViewIfNeeded();
+    const box = await grip.boundingBox();
+    await page.mouse.move(box.x + 8, box.y + 8);
+    await page.mouse.down();
+    await page.keyboard.press('Meta+f');
+    await expect(page.locator('.sa-find')).toHaveCount(0);
+    await page.mouse.move(box.x + 8, box.y - 85);
+    await expect(page.locator('.sa-queue.is-sorting')).toBeVisible();
+    if (type === 'blur') await page.evaluate(() => window.dispatchEvent(new Event('blur')));
+    else await grip.dispatchEvent(type, { pointerId: 1 });
+    await expect(page.locator('.sa-queue.is-sorting')).toHaveCount(0);
+    await page.mouse.up();
+    expect(await shownOrder(page)).toEqual(STORED);
+  }
+  expect(await lastSaved(page)).toBeNull();
+});
+
 test('dragging a scrolled queue tracks the pointer through reversals and commits just the final position', async ({ page }) => {
   await page.setViewportSize({ width: 1150, height: 620 });
   await installFakeApi(page);

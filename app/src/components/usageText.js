@@ -1,12 +1,15 @@
 // Words for tokens, denials and phases shared by the chats list and the run details.
 import { t, locale } from '../i18n/index.js';
 
-// One formatter per language: the language can change while the app is open.
+// Share number formatters across usage cells and renders.
 const tokenFormats = new Map();
 function tokenFormat() {
   const language = locale();
   if (!tokenFormats.has(language)) {
-    tokenFormats.set(language, new Intl.NumberFormat(language, { notation: 'compact', maximumFractionDigits: 1 }));
+    tokenFormats.set(language, {
+      compact: new Intl.NumberFormat(language, { notation: 'compact', maximumFractionDigits: 1 }),
+      full: new Intl.NumberFormat(language),
+    });
   }
   return tokenFormats.get(language);
 }
@@ -20,7 +23,8 @@ const PHASES = {
   get verify() { return t('history.phaseVerify'); },
 };
 
-export const formatTokens = (value) => (value == null ? '—' : tokenFormat().format(value));
+export const formatTokens = (value) => (value == null ? '—' : tokenFormat().compact.format(value));
+export const fullTokenCount = value => tokenFormat().full.format(value);
 export const phaseLabel = (phase) => (phase ? PHASES[phase] || String(phase) : null);
 
 // Subagents of one MCP session whose chat is not recorded: there is no chat to point at.

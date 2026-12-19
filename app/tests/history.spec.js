@@ -1,4 +1,8 @@
 import { test, expect } from '@playwright/test';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { joinHistory, readHistoryRange } from '../src/hooks/useHistoryPages.js';
+import { createHistoryReader } from '../../launcher/core/history.mjs';
 import { formatShortDate, formatShortDateTime, formatTimeHM } from '../src/domain/format.js';
 import { normalizeHistory } from '../src/domain/normalize.js';
 import { fallbackText } from '../src/domain/reasons.js';
@@ -36,6 +40,111 @@ async function openHistory(page, history, data = structuredClone(fixture)) {
   await page.getByRole('tab', { name: 'История' }).click();
 }
 
+test('find, navigate and copy a run ID while the chart keeps the period totals', async ({ page }) => {
+  const recentRuns = [run(1, { status: 'failed' }), run(2), run(3, { status: 'blocked' })];
+  await openHistory(page, { ...fixture.history, total: 3, recentRuns });
+  await page.evaluate(() => { navigator.clipboard.writeText = async value => { window.copied = value; }; });
+  await page.keyboard.press('Meta+f');
+  const field = page.getByRole('searchbox', { name: 'Найти запуск' });
+  await expect(field).toBeFocused();
+  await field.fill('AgentProfiles ПОРУЧЕНИЕ');
+  await page.getByRole('button', { name: /^Проблемы/ }).click();
+  await expect(page.getByTestId('history-total')).toHaveText('3');
+  await expect(page.locator('.ap-run-table tbody tr')).toHaveCount(2);
+  await field.press('Enter');
+  await expect(page.getByTestId('run-row-r1').getByRole('button')).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await page.getByRole('button', { name: 'Скопировать ID запуска r3' }).click();
+  await expect(page.getByText('ID скопирован')).toBeVisible();
+  expect(await page.evaluate(() => window.copied)).toBe('r3');
+  await field.fill('missing');
+  await expect(page.getByText('Запуски не найдены')).toBeVisible();
+  await field.press('Escape');
+  await expect(field).toHaveValue('');
+  await expect(page.locator('.ap-run-table tbody tr')).toHaveCount(2);
+});
+
+test('finds runs past page one, ignores late search results and pages through only matching issues', async ({ page }, info) => {
+  const home = info.outputPath('home');
+  const dir = join(home, '.orchestration', 'reports');
+  await mkdir(dir, { recursive: true });
+  const reader = createHistoryReader({ home, env: { USERPROFILE: home } });
+  await Promise.all(Array.from({ length: 130 }, (_, i) => writeFile(join(dir, 'job' + i + '.md'), [
+    '- Status: ' + (i % 9 === 0 ? 'completed' : 'failed'), '- Started: ' + new Date(Date.now() - i * 1000).toISOString(),
+    '- Source: openai-main', '- Task: Проверка ' + i,
+  ].join('\n'))));
+  await page.exposeFunction('readHistory', q => reader(typeof q === 'number' ? { days: q } : q));
+  await installFakeApi(page);
+  await page.addInitScript(() => {
+    let fail = true;
+    window.api.history = async q => {
+      if (q.filter && q.offset && fail) {
+        fail = false;
+        throw new Error('test outage');
+      }
+      const result = await window.readHistory(q);
+      if (q.filter?.query === 'job105') await new Promise(resolve => { window.release = resolve; });
+      return result;
+    };
+  });
+  await open(page);
+  await page.getByRole('tab', { name: 'История' }).click();
+  await expect(page.getByTestId('history-total')).toHaveText('130');
+  const input = page.getByRole('searchbox');
+  await input.fill('job105');
+  await page.waitForFunction(() => window.release != null);
+  await input.fill('JOB119 main');
+  await expect(page.getByTestId('run-row-job119')).toBeVisible();
+  await page.evaluate(() => window.release());
+  await expect(page.getByTestId('run-inspector')).toContainText('Проверка 119');
+  // Evict the displayed snapshot. Retry must refresh the period before searching again.
+  await reader();
+  await reader();
+  await input.fill('job114');
+  await page.getByTestId('runs-view').getByRole('alert').getByRole('button', { name: 'Повторить' }).click();
+  await expect(page.getByTestId('run-row-job114')).toBeVisible();
+  await input.fill('проверка');
+  await page.getByRole('button', { name: /^Проблемы/ }).click();
+  await expect(page.getByTestId('runs-count')).toHaveText('Показаны 15 из 115');
+  await expandRuns(page);
+  await expect(page.getByTestId('runs-view').getByRole('alert')).toContainText('test outage');
+  await page.getByRole('button', { name: 'Показать ещё 15' }).click();
+  await expect(page.getByTestId('runs-count')).toHaveText('Показаны 105 из 115');
+  await expect(page.getByTestId('run-row-job117')).toHaveCount(0);
+  await page.getByTestId('run-row-job118').click();
+  await expect(page.getByTestId('run-inspector')).toContainText('Проверка 118');
+  await writeFile(join(dir, 'new.md'), '- Status: failed\n- Task: Проверка 130');
+  await page.getByRole('button', { name: 'Обновить историю' }).click();
+  await expect(page.getByTestId('runs-count')).toHaveText('Показаны 106 из 116');
+  await expect(page.getByTestId('run-inspector')).toContainText('Проверка 118');
+});
+
+test('polling updates changed reports on later pages and stops at a moved or deleted boundary', async ({}, info) => {
+  const home = info.outputPath('home');
+  const dir = join(home, '.orchestration', 'reports');
+  await mkdir(dir, { recursive: true });
+  const reader = createHistoryReader({ home, env: { USERPROFILE: home }, now: () => AT });
+  const write = (i, task) => writeFile(join(dir, 'r' + i + '.md'),
+    '- Status: completed\n- Started: ' + iso(AT - i * 1000) + '\n- Task: ' + task);
+  await Promise.all(Array.from({ length: 170 }, (_, i) => write(i, 'Task ' + i)));
+  let history = await reader({ days: 7, limit: 130 });
+  async function poll() {
+    const fresh = await readHistoryRange({ history: reader }, 7, history.recentRuns, true, history.snapshot);
+    history = joinHistory(history, fresh);
+    return fresh.recentRuns.length;
+  }
+  expect(await poll()).toBe(100);
+  await rm(join(dir, 'r112.md'));
+  await write(121, 'Edited');
+  expect(await poll()).toBe(129);
+  expect(history.recentRuns[120].task).toBe('Edited');
+  expect(history.recentRuns.at(-1).id).toBe('r129');
+  await rm(join(dir, 'r129.md'));
+  expect(await poll()).toBe(129);
+  expect(history.recentRuns.at(-1).id).toBe('r130');
+  expect(await poll()).toBe(100);
+});
+
 test('the runs list counts the whole period, not just the loaded page', async ({ page }) => {
   const recentRuns = Array.from({ length: 130 }, (_, i) => run(i));
   await openHistory(page, { ...fixture.history, total: 130, recentRuns });
@@ -50,6 +159,32 @@ async function expandRuns(page) {
   const more = page.getByRole('button', { name: 'Показать ещё 15' });
   for (let i = 0; i < 6; i++) await more.click();
 }
+
+test('a page that arrives during a poll cannot restore a deleted run or skip its successor', async ({ page }) => {
+  const rows = Array.from({ length: 130 }, (_, i) => run(i));
+  await openHistory(page, { ...fixture.history, total: 130, recentRuns: rows, snapshot: 1 });
+  await expect(page.getByTestId('run-row-r0')).toBeVisible();
+  await page.evaluate(rows => {
+    window.api.history = async ({ offset = 0, snapshot }) => {
+      if (snapshot === 1) {
+        await new Promise(resolve => { window.releasePage = resolve; });
+        return { total: 130, snapshot, recentRuns: rows.slice(offset) };
+      }
+      if (!offset) await new Promise(resolve => { window.releasePoll = resolve; });
+      const current = rows.filter(r => r.id !== 'r100');
+      return { total: current.length, snapshot: 2, recentRuns: current.slice(offset, offset + 100) };
+    };
+  }, rows);
+  await expandRuns(page);
+  await page.waitForFunction(() => window.releasePage);
+  await page.evaluate(() => window.pushStatus({ running: [] }));
+  await page.waitForFunction(() => window.releasePoll);
+  await page.evaluate(() => window.releasePage());
+  await page.evaluate(() => window.releasePoll());
+  await expect(page.getByTestId('runs-count')).toHaveText('Показаны 105 из 129');
+  await expect(page.getByTestId('run-row-r100')).toHaveCount(0);
+  await expect(page.getByTestId('run-row-r105')).toHaveCount(1);
+});
 
 test('a live run on the next page counts once and does not advance the offset', async ({ page }) => {
   const data = structuredClone(fixture);

@@ -76,6 +76,33 @@ test('the model name opens a picker, and a model another agent runs moves the ca
     .toMatchObject({ agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-5' });
 });
 
+test('a large picker can scroll, jump beyond visible choices by keyboard and find a late model', async ({ page }) => {
+  const data = structuredClone(fixture);
+  data.catalog.models = Array.from({ length: 600 }, (_, i) => ({
+    id: 'gpt-test-' + i, label: 'Option ' + i, agents: ['codex'], vendor: 'openai',
+  }));
+  await installFakeApi(page, data);
+  await open(page);
+  await card(page, 'codex-main').locator('.sa-model').click();
+  const picker = page.getByTestId('model-picker');
+  const input = picker.getByRole('textbox');
+  expect(await picker.locator('[data-model]').count()).toBeLessThan(60);
+  await input.press('ArrowUp');
+  const end = picker.locator('[data-model="gpt-test-599"]');
+  await expect(end).toBeFocused();
+  await expect(end).toBeInViewport();
+  await end.press('ArrowUp');
+  await expect(picker.locator('[data-model="gpt-test-598"]')).toBeFocused();
+  await end.focus();
+  await picker.locator('.mp-list').evaluate(el => { el.scrollTop = el.scrollHeight / 2; });
+  await expect(picker.locator('[data-model="gpt-test-302"]')).toBeInViewport();
+  await expect(end).toBeFocused();
+  await input.fill('gpt-test-567');
+  await expect(picker.locator('[data-model="gpt-test-567"]')).toBeInViewport();
+  await input.press('Enter');
+  await expect(card(page, 'codex-main').locator('.sa-model')).toHaveText('Option 567');
+});
+
 test('Enter on the current model ID never picks a longer match', async ({ page }) => {
   const data = structuredClone(fixture);
   data.catalog.models.unshift({ id: 'gpt-6.2-sol-preview', label: 'Sol preview', vendor: 'openai' });

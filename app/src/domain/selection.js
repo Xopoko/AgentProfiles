@@ -300,46 +300,106 @@ export function fitExecutor(ex, source, catalog) {
 
 const VENDOR_AGENT = { openai: 'codex', anthropic: 'claude-code', google: 'antigravity', local: 'copilot', other: 'copilot' };
 
-function runs(agent, source, modelId, catalog) {
-  return isRoutablePair(agent, source, catalog) && checkModelCompatibility(agent, modelId, source, catalog).ok;
+function buildRetargetPlan(scheme, executorId, catalog) {
+  const executors = allExecutors(scheme);
+  const ex = executors.find((e) => e.id === executorId) || null;
+  const sources = schemeSources(scheme);
+  const byId = new Map(sources.map((s) => [s.id, s]));
+  const currentSource = ex ? byId.get(ex.source) || null : null;
+  const currentRoutable = Boolean(ex && isRoutablePair(ex.agent, currentSource, catalog));
+
+  let peersByModel = null;
+  let baseOrder = null;
+  let routableSourcesByAgent = null;
+
+  const ensureFallbackIndexes = () => {
+    if (peersByModel) return;
+    peersByModel = new Map();
+    for (const peer of executors) {
+      if (peer === ex) continue;
+      const key = resolveModelAlias(peer.model).toLowerCase();
+      if (!key) continue;
+      const peerSource = byId.get(peer.source) || null;
+      if (!isRoutablePair(peer.agent, peerSource, catalog)) continue;
+      let bucket = peersByModel.get(key);
+      if (!bucket) {
+        bucket = { active: [], inactive: [] };
+        peersByModel.set(key, bucket);
+      }
+      const entry = { agent: peer.agent, source: peerSource };
+      if (!peer.off && !peerSource.off) bucket.active.push(entry);
+      else bucket.inactive.push(entry);
+    }
+
+    const installed = new Set((catalog?.agents || []).filter((a) => a?.installed).map((a) => a.id));
+    baseOrder = [...RUNNERS].sort((a, b) => Number(installed.has(b)) - Number(installed.has(a)));
+    routableSourcesByAgent = new Map();
+    for (const candidate of RUNNERS) {
+      const routable = sources.filter((s) => isRoutablePair(candidate, s, catalog));
+      routableSourcesByAgent.set(candidate, [...routable.filter((s) => !s.off), ...routable.filter((s) => s.off)]);
+    }
+  };
+
+  const decide = (modelId) => {
+    const model = typeof modelId === 'string' ? modelId.trim() : '';
+    if (!ex || !model) {
+      return { agent: ex?.agent, source: ex?.source, model: ex?.model, switched: false, ok: false };
+    }
+    let agent = ex.agent;
+    let source = currentSource;
+    if (!(currentRoutable && checkModelCompatibility(agent, model, source, catalog).ok)) {
+      ensureFallbackIndexes();
+      const bucket = peersByModel.get(resolveModelAlias(model).toLowerCase());
+      const peer = bucket && (
+        bucket.active.find((p) => checkModelCompatibility(p.agent, model, p.source, catalog).ok)
+        || bucket.inactive.find((p) => checkModelCompatibility(p.agent, model, p.source, catalog).ok)
+      );
+      if (peer) {
+        ({ agent, source } = peer);
+      } else {
+        const preferred = VENDOR_AGENT[inferModelVendor(model, catalog)];
+        const order = preferred ? [preferred, ...baseOrder.filter((a) => a !== preferred)] : baseOrder;
+        let found = null;
+        for (const candidate of order) {
+          const chosen = (routableSourcesByAgent.get(candidate) || [])
+            .find((s) => checkModelCompatibility(candidate, model, s, catalog).ok);
+          if (chosen) {
+            found = { agent: candidate, source: chosen };
+            break;
+          }
+        }
+        if (!found) {
+          return { agent: ex.agent, source: ex.source, model: ex.model, switched: false, ok: false };
+        }
+        ({ agent, source } = found);
+      }
+    }
+    const switched = agent !== ex.agent || source.id !== ex.source;
+    return { agent, source, model, switched, ok: true };
+  };
+
+  const plan = (modelId) => {
+    const result = decide(modelId);
+    return result.ok
+      ? { agent: result.agent, source: result.source.id, model: result.model, switched: result.switched, ok: true }
+      : result;
+  };
+
+  return { ex, decide, plan };
+}
+
+// Pure, reusable retarget planner for one fixed executor card.
+export function createRetargetPlanner(scheme, executorId, catalog) {
+  return buildRetargetPlan(scheme, executorId, catalog).plan;
 }
 
 // Pick a model for an executor. A model its agent and source cannot run moves the
 // executor to a pairing that can: one another executor already uses, else the defaults.
 export function retargetExecutor(draftScheme, executorId, modelId, catalog) {
-  const ex = allExecutors(draftScheme).find((e) => e.id === executorId);
-  const model = typeof modelId === 'string' ? modelId.trim() : '';
-  if (!ex || !model) return { agent: ex?.agent, source: ex?.source, model: ex?.model, switched: false, ok: false };
-  const sources = schemeSources(draftScheme);
-  const byId = new Map(sources.map((s) => [s.id, s]));
-  let agent = ex.agent;
-  let source = byId.get(ex.source) || null;
-  if (!runs(agent, source, model, catalog)) {
-    const pick = (list) => list.find((e) => runs(e.agent, byId.get(e.source), model, catalog));
-    const peers = allExecutors(draftScheme).filter((e) => e !== ex && sameModel(e.model, model));
-    const peer = pick(peers.filter((e) => !e.off && !byId.get(e.source)?.off)) || pick(peers);
-    if (peer) {
-      agent = peer.agent;
-      source = byId.get(peer.source);
-    } else {
-      const preferred = VENDOR_AGENT[inferModelVendor(model, catalog)];
-      const installed = new Set((catalog?.agents || []).filter((a) => a?.installed).map((a) => a.id));
-      const order = [...new Set([preferred, ...RUNNERS].filter(Boolean))]
-        .sort((a, b) => (a === preferred ? -1 : b === preferred ? 1 : Number(installed.has(b)) - Number(installed.has(a))));
-      let found = null;
-      for (const candidate of order) {
-        const fits = sources.filter((s) => runs(candidate, s, model, catalog));
-        const chosen = fits.find((s) => !s.off) || fits[0];
-        if (chosen) {
-          found = { agent: candidate, source: chosen };
-          break;
-        }
-      }
-      if (!found) return { agent: ex.agent, source: ex.source, model: ex.model, switched: false, ok: false };
-      ({ agent, source } = found);
-    }
-  }
-  const switched = agent !== ex.agent || source.id !== ex.source;
+  const { ex, decide } = buildRetargetPlan(draftScheme, executorId, catalog);
+  const decision = decide(modelId);
+  if (!decision.ok) return decision;
+  const { agent, source, model, switched } = decision;
   const before = { agent: ex.agent, source: ex.source, model: ex.model };
   if (agent === 'codex' && ex.agent !== 'codex') ex.clean = true;
   // FreeHand starts from its own low effort, and that choice does not follow the card elsewhere.

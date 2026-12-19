@@ -16,6 +16,31 @@ function ms(value) {
   return Number.isFinite(time) ? time : NaN;
 }
 
+// Wake up at an actual deadline between status polls, including per-model marks.
+export function nextLimitChange(sources, nowMs) {
+  let next = Infinity;
+  function consider(value) {
+    const at = ms(value);
+    if (at > nowMs && at < next) next = at;
+  }
+  function check(reading) {
+    consider(reading?.exhaustedUntil);
+    consider(reading?.reserve?.resetsAt);
+    if (Array.isArray(reading?.windows)) {
+      for (const window of reading.windows) consider(window?.resetsAt);
+    }
+  }
+  for (const source of Object.values(sources)) {
+    check(source);
+    for (const group of Object.values(source?.quotaGroups || {})) check(group);
+    // Local servers list installed models as strings, without quota information.
+    if (source?.models && !Array.isArray(source.models)) {
+      for (const model of Object.values(source.models)) consider(model?.exhaustedUntil);
+    }
+  }
+  return next;
+}
+
 // Google keeps one quota for Gemini and a grouped one for Claude and GPT models;
 // without a model every window of the account counts.
 export function modelWindows(model, source, reading, nowMs) {

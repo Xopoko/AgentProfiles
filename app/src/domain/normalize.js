@@ -1,3 +1,4 @@
+import { ISSUE_STATUSES } from '../../../launcher/core/run-search.mjs';
 import { AGENT_META, KNOWN_MODELS, inferModelVendor } from './catalog.js';
 import { shortFolderName } from './format.js';
 import { locale, t } from '../i18n/index.js';
@@ -140,7 +141,9 @@ export function normalizeCatalog(raw) {
     sources = Object.entries(sourcesRaw).map(([id, s]) => ({ id, ...s }));
   }
 
-  return { agents, probed, models, modelsByAgentSource, sources };
+  // Keep the index already built by registerModel for lookups in large pickers.
+  const modelsById = modelMap.size ? modelMap : new Map(models.map(model => [model.id, model]));
+  return { agents, probed, models, modelsById, modelsByAgentSource, sources };
 }
 
 // Keep the inspector in sync with a freshly queried login, including models
@@ -157,7 +160,7 @@ export function withAccountModels(catalog, sourceId, { agent, models }) {
   }
   const byAgent = catalog.modelsByAgentSource;
   return {
-    ...catalog, models: [...merged.values()],
+    ...catalog, models: [...merged.values()], modelsById: merged,
     modelsByAgentSource: { ...byAgent, [agent]: { ...byAgent[agent], ...fresh.modelsByAgentSource[agent] } },
   };
 }
@@ -636,6 +639,9 @@ export function normalizeHistory(raw, days = 7) {
 
   return {
     loaded: true,
+    snapshot: raw.snapshot,
+    issueCount: raw.byStatus ? ISSUE_STATUSES.reduce((sum, key) =>
+      sum + (Number(raw.byStatus[key]) || 0), 0) : null,
     days,
     total,
     completed,

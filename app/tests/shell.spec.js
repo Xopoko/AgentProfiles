@@ -38,6 +38,43 @@ test('Ctrl+Z undoes a change while the checkbox that made it keeps focus', async
   await expect(page.getByTestId('toast')).toHaveText(/Отменено/);
 });
 
+test('the queue loads local models and activity while the remote update check is pending', async ({ page }) => {
+  const data = structuredClone(fixture);
+  data.catalog.models.find(m => m.id === 'gpt-6.2-sol').label = 'Sol Studio';
+  await installFakeApi(page, data);
+  await page.addInitScript(() => {
+    window.api.updates = () => new Promise(resolve => { window.finishUpdates = resolve; });
+    window.api.activity = async () => ({ recentRuns: [], resets: { events: [{ detail: 'Main (reset)', at: new Date().toISOString() }] } });
+    window.api.history = async () => { window.fullHistoryRead = true; return {}; };
+  });
+  await open(page);
+  await expect(card(page, 'codex-main').locator('.sa-model')).toContainText('Sol Studio');
+  await expect(page.getByTestId('events-list')).toContainText('Main');
+  expect(await page.evaluate(() => window.fullHistoryRead)).toBeUndefined();
+  await page.evaluate(() => window.finishUpdates({}));
+});
+
+test('a native hide pauses renderer polling even when the document stays visible', async ({ page }) => {
+  const now = Date.parse(fixture.status.at);
+  await page.clock.install({ time: now });
+  await installFakeApi(page);
+  await page.addInitScript(() => {
+    const listeners = new Set();
+    window.api.onVisibilityChanged = fn => { listeners.add(fn); return () => listeners.delete(fn); };
+    window.setShown = shown => listeners.forEach(fn => fn(shown));
+    window.polls = 0;
+    window.api.activity = async () => { window.polls++; return {}; };
+  });
+  await open(page);
+  const polls = () => page.evaluate(() => window.polls);
+  await expect.poll(polls).toBe(1);
+  await page.evaluate(() => window.setShown(false));
+  await page.clock.fastForward(65_000);
+  expect(await polls()).toBe(1);
+  await page.evaluate(() => window.setShown(true));
+  await expect.poll(polls).toBe(2);
+});
+
 test('a background status read leaves the focused refresh button enabled', async ({ page }) => {
   await installFakeApi(page);
   await open(page);
@@ -260,6 +297,11 @@ test('the main process clamps history requests and steps the zoom through fixed 
   expect(historyQuery({ days: 900, offset: -5, limit: 0 })).toEqual({ days: 365, offset: 0, limit: 1 });
   expect(historyQuery({ days: 'x', offset: 200.4, limit: 9999 })).toEqual({ days: 7, offset: 200, limit: 500 });
   expect(historyQuery(null)).toEqual({ days: 7, offset: 0, limit: 100 });
+  expect(historyQuery({ snapshot: 5, filter: {
+    query: 'A'.repeat(500), liveIds: ['a', null], issues: 'yes', sources: { me: 'Primary', ignored: 1 },
+  } })).toEqual({ days: 7, offset: 0, limit: 100, snapshot: 5, filter: {
+    query: 'A'.repeat(256), liveIds: ['a'], issues: false, models: {}, sources: { me: 'Primary' },
+  } });
   expect([zoomStep(1, 1), zoomStep(1, -1), zoomStep(1.3, -1), zoomStep(2, 1)]).toEqual([1.1, 0.9, 1.25, null]);
   expect([savedZoom(1.25), savedZoom(3), savedZoom('junk')]).toEqual([1.25, 1, 1]);
 });

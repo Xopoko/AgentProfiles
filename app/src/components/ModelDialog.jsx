@@ -127,7 +127,7 @@ function ConfigureAgent({ source, scheme, catalog, loadModels, onCancel, onAdd }
   );
 }
 
-export function ModelDialog({ sourceId, scheme, catalog, status, loadModels, onCancel, onAdd, onConnect }) {
+export default function ModelDialog({ sourceId, scheme, catalog, status, loadModels, onCancel, onAdd, onConnect }) {
   const ref = useRef(null);
   const [selected, setSelected] = useState(sourceId);
   const source = scheme.sources.find((s) => s.id === selected);

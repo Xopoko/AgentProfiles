@@ -135,7 +135,7 @@ function ManualConnection({ kind, sources, onAdd }) {
   );
 }
 
-export function SourceDialog({ sources, reconnect, onBack, onCancel, onAdd, onOpen }) {
+export default function SourceDialog({ sources, reconnect, onBack, onCancel, onAdd, onOpen }) {
   const ref = useRef(null);
   const pending = useRef(false);
   const [page, setPage] = useState(reconnect?.vendor || '');

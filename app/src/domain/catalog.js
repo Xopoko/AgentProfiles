@@ -255,8 +255,19 @@ export function executorDisplayTitle(executor, source, catalog) {
   return `${aName} · ${sName}`;
 }
 
+function catalogModel(id, catalog, bare = id) {
+  const index = catalog?.modelsById;
+  if (index) {
+    const exact = index.get(id);
+    if (bare === id || !index.has(bare)) return exact;
+    if (!exact) return index.get(bare);
+  }
+  // With both spellings present, preserve the original catalog precedence.
+  return catalog?.models?.find(m => m.id === id || m.id === bare);
+}
+
 export function inferModelVendor(modelId, catalog) {
-  const fromCat = catalog?.models?.find((m) => m.id === modelId);
+  const fromCat = catalogModel(modelId, catalog);
   if (fromCat?.vendor) {
     if (fromCat.vendor === 'strata' || fromCat.vendor === 'ollama') return 'local';
     return fromCat.vendor;
@@ -285,7 +296,7 @@ export function modelLabel(modelId, catalog) {
   if (modelId === 'local') return t('catalog.model.local');
   const bare = modelId.includes('/') ? modelId.slice(modelId.lastIndexOf('/') + 1) : modelId;
 
-  const fromCat = catalog?.models?.find((m) => m.id === modelId || m.id === bare);
+  const fromCat = catalogModel(modelId, catalog, bare);
   if (fromCat?.label || fromCat?.name) return fromCat.label || fromCat.name;
   const known = KNOWN_MODELS.find((m) => m.id === modelId || m.id === bare);
   if (known) return known.label;
@@ -336,7 +347,7 @@ export function modelEfforts(modelId, agentId, catalog) {
   if (hasEffortSuffix(modelId)) return [];
   // The effort belongs to the FreeHand CLI: the same Qwen 4 under other agents has none.
   if (agentId === 'freehand') return /^qwen4/i.test(modelId || '') ? FREEHAND_EFFORTS : [];
-  const fromCat = catalog?.models?.find((m) => m.id === modelId);
+  const fromCat = catalogModel(modelId, catalog);
   if (Array.isArray(fromCat?.efforts)) return fromCat.efforts;
   const known = KNOWN_MODELS.find((m) => m.id === modelId);
   if (known) return known.efforts;
@@ -398,7 +409,7 @@ export function checkSourceCompatibility(agentId, source, catalog) {
 export function checkModelCompatibility(agentId, modelId, source, catalog) {
   const aLabel = agentLabel(agentId, catalog);
   const mVendor = inferModelVendor(modelId, catalog);
-  const mCat = catalog?.models?.find((m) => m.id === modelId);
+  const mCat = catalogModel(modelId, catalog);
 
   if (Array.isArray(mCat?.agents) && mCat.agents.length && !mCat.agents.includes(agentId)) {
     return { ok: false, reason: t('catalog.compat.agentModel', { agent: aLabel, model: vendorHumanName(mVendor) }) };
@@ -407,8 +418,7 @@ export function checkModelCompatibility(agentId, modelId, source, catalog) {
   // A local source runs only the models it offers; Claude Code reaches them as `local`.
   const byAgent = catalog?.modelsByAgentSource?.[agentId];
   if (source?.kind === 'local' && byAgent && !(agentId === 'claude-code' && modelId === 'local')) {
-    const offered = offeredModels(agentId, source, catalog);
-    if (!offered.some((m) => m.id === modelId && !m.hidden)) {
+    if (!offersModel(agentId, source, catalog, modelId)) {
       return { ok: false, reason: t('catalog.compat.agentSourceModel', { agent: aLabel, source: source.name, model: modelLabel(modelId, catalog) }) };
     }
   }
@@ -417,7 +427,7 @@ export function checkModelCompatibility(agentId, modelId, source, catalog) {
     // A known catalog entry from another Codex home cannot be assigned here.
     // Keep manual, uncatalogued IDs available in the quick picker.
     if (byAgent && source && mCat && modelId !== 'config'
-      && !offeredModels(agentId, source, catalog).some((m) => m.id === modelId && !m.hidden)) {
+      && !offersModel(agentId, source, catalog, modelId)) {
       return { ok: false, reason: t('catalog.compat.codexModel') };
     }
     if (mVendor !== 'openai' && modelId !== 'config') {
@@ -459,11 +469,26 @@ export function checkModelCompatibility(agentId, modelId, source, catalog) {
 
 // Models the catalog lists for this account, or null when it has no lists for the agent.
 // Codex accounts differ in what they offer, so a Codex list is found only by the account's own id.
-export function offeredModels(agentId, source, catalog) {
+function offeredList(agentId, source, catalog) {
   const byAgent = catalog?.modelsByAgentSource?.[agentId];
   if (!byAgent || !source) return null;
   const list = byAgent[source.id] ?? (agentId === 'codex' ? null : byAgent[source.vendor]);
-  return Array.isArray(list) ? list.filter((m) => m?.id) : [];
+  return Array.isArray(list) ? list : [];
+}
+
+export function offeredModels(agentId, source, catalog) {
+  return offeredList(agentId, source, catalog)?.filter(m => m?.id) ?? null;
+}
+
+// A fresh account read replaces the array. Share membership checks between
+// choices in this catalog, without retaining previous account lists.
+const offeredIds = new WeakMap();
+function offersModel(agentId, source, catalog, modelId) {
+  const list = offeredList(agentId, source, catalog);
+  if (!list?.length) return false;
+  if (!catalog.modelsById) return list.some(m => m?.id === modelId && !m.hidden);
+  if (!offeredIds.has(list)) offeredIds.set(list, new Set(list.filter(m => m?.id && !m.hidden).map(m => m.id)));
+  return offeredIds.get(list).has(modelId);
 }
 
 export function compatibleModelsFor(agentId, source, catalog) {
@@ -519,7 +544,7 @@ export function makeUniqueId(base, existingIds) {
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, '-')
     .replace(/^-+|-+$/g, '') || 'item';
-  const taken = new Set(existingIds);
+  const taken = existingIds instanceof Set ? existingIds : new Set(existingIds);
   if (!taken.has(clean)) return clean;
   let n = 2;
   while (taken.has(`${clean}-${n}`)) n++;

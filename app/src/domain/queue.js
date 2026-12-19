@@ -60,12 +60,7 @@ export function queueOrder(scheme) {
 
 // Карточки одной модели стоят подряд: группа занимает место первой карточки.
 export function groupByModel(list) {
-  const groups = new Map();
-  for (const executor of list) {
-    const key = modelKey(executor.model);
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(executor);
-  }
+  const groups = Map.groupBy(list, executor => modelKey(executor.model));
   return [...groups.values()].flat();
 }
 
@@ -113,9 +108,9 @@ export function moveCardTo(list, card, slot) {
       boundary = edge;
     }
   }
-  const before = list.slice(0, boundary).filter((executor) => !group.includes(executor));
-  const after = list.slice(boundary).filter((executor) => !group.includes(executor));
-  return [...before, ...group, ...after];
+  const rest = list.toSpliced(own.start, group.length);
+  const position = boundary > own.end ? boundary - group.length : boundary;
+  return rest.toSpliced(position, 0, ...group);
 }
 
 // Шаг для клавиатуры и кнопок: внутри группы карточка меняется местами с
@@ -177,8 +172,12 @@ export function applyQueueOrder(scheme, requested) {
   const all = levels.flatMap((level) => (Array.isArray(level?.executors) ? level.executors.filter(isObject) : []));
   const remaining = new Set(all);
   const picked = [];
+  // Edits pass IDs, drag and drop passes the cards themselves. Preserve the
+  // order of repeated IDs in a file being repaired.
+  let byId;
   for (const card of requested) {
-    const executor = isObject(card) ? card : all.find(item => item.id === card && remaining.has(item));
+    if (!isObject(card)) byId ??= Map.groupBy(all, item => item.id);
+    const executor = isObject(card) ? card : byId.get(card)?.find(item => remaining.has(item));
     if (remaining.delete(executor)) picked.push(executor);
   }
   picked.push(...remaining);
@@ -192,15 +191,19 @@ export function applyQueueOrder(scheme, requested) {
     const rest = { ...level };
     delete rest.id;
     delete rest.executors;
-    const first = (Array.isArray(level.executors) ? level.executors : []).find((executor) => ordered.includes(executor));
+    const first = (Array.isArray(level.executors) ? level.executors : []).find(isObject);
     if (first && Object.keys(rest).length) kept.set(first, rest);
   }
   const previous = levels.map((level) => (typeof level?.id === 'string' ? level.id : null));
-  const used = [];
+  const used = new Set();
+  const reserved = new Set(previous);
   scheme.subagents.levels = ordered.map((executor, index) => {
     let id = previous[index];
-    if (!id || used.includes(id)) id = makeUniqueId('l' + (index + 1), [...used, ...previous.filter(Boolean)]);
-    used.push(id);
+    if (!id || used.has(id)) {
+      id = makeUniqueId('l' + (index + 1), reserved);
+      reserved.add(id);
+    }
+    used.add(id);
     return { ...kept.get(executor), id, executors: [executor] };
   });
   syncSelection(scheme, ordered);

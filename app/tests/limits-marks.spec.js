@@ -64,6 +64,19 @@ test('Claude cards use the account mark on ties and only a later model mark over
   await expect(card(page, 'later-guess').locator('.lb-text')).toHaveText('Лимит исчерпан · проверю в ' + time(31));
 });
 
+test('the queue clears a local limit between status polls', async ({ page }) => {
+  const data = structuredClone(fixture);
+  data.status.sources.strata.exhaustedUntil = new Date(now + 4000).toISOString();
+  await page.clock.install({ time: now });
+  await installFakeApi(page, data);
+  await open(page);
+  const label = card(page, 'qwen').locator('.lb-text');
+  await expect(label).toContainText('Лимит исчерпан');
+  await page.clock.setFixedTime(new Date(now + 4100));
+  await page.clock.fastForward(4100);
+  await expect(label).toContainText('Без лимита');
+});
+
 test('a guessed check past midnight still reads as a time, a known reset as a date', () => {
   const source = fixture.scheme.sources.find((item) => item.id === 'strata');
   const night = new Date(2026, 11, 11, 23, 50).getTime();

@@ -62,6 +62,21 @@ test('switching off writes at once, keeps the queue and warns about open session
   await expect.poll(() => lastSaved(page)).toEqual(fixture.scheme);
 });
 
+test('the off banner distinguishes a failed switch from an invalid edit while already off', async ({ page }) => {
+  await installFakeApi(page, fixture, { saveReplies: [{ status: 400, error: 'Ошибка записи' }] });
+  await open(page);
+  await appSwitch(page).click();
+  const banner = page.getByTestId('app-off-banner');
+  await expect(banner.getByRole('alert')).toContainText('выключить AgentProfiles');
+  await page.getByTestId('save-state').click();
+  await expect(banner).toContainText('Очередь и настройки сохранены');
+  await page.evaluate(() => window.__saveReplies.push({ status: 400, error: 'Неверный аккаунт' }));
+  await page.getByTestId('card-agy').locator('.sa-grip').press('ArrowDown');
+  await expect(banner.getByRole('alert')).toContainText('Неверный аккаунт');
+  await expect(banner).toContainText('встроенные средства');
+  await expect(banner).not.toContainText('выключить AgentProfiles');
+});
+
 test('a file switched off opens off; a read-only file keeps the switch from writing', async ({ page }) => {
   await installFakeApi(page, offFixture, { load: { source: 'seed', readOnlyReason: 'newer-version' } });
   await open(page);

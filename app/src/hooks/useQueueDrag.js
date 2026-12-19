@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { groupSpans, moveCardTo } from '../domain/queue.js';
 
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -15,13 +15,16 @@ function positions(list) {
 function previewOrder(next, bounds, dragged, group) {
   let top = 0;
   const preview = new Map();
+  const members = group && new Set(group);
   next.forEach((card, index) => {
     const box = bounds.get(card);
-    preview.set(card, {
-      index, shift: top - box.top,
-      dragging: !group && card === dragged,
-      grouped: group?.includes(card),
-    });
+    if (card === dragged || index !== box.index || top !== box.top || members?.has(card)) {
+      preview.set(card, {
+        index, shift: top - box.top,
+        dragging: !group && card === dragged,
+        grouped: members?.has(card),
+      });
+    }
     top += box.height;
   });
   return preview;
@@ -40,11 +43,11 @@ export function useQueueDrag(listRef, order, commit) {
 
   // Measure only immediately around a committed move, relative to the list.
   // This includes any unfinished slide on a quick second keyboard move.
-  function move(next, card) {
+  const move = useCallback((next, card) => {
     if (next.every((card, index) => card === order[index])) return;
     if (!reducedMotion.matches) before.current = positions(listRef.current);
     commit(next, card);
-  }
+  }, [order, listRef, commit]);
 
   useLayoutEffect(() => {
     if (before.current && listRef.current) {
@@ -64,7 +67,7 @@ export function useQueueDrag(listRef, order, commit) {
     };
   }, [order]);
 
-  function grab(event) {
+  const grab = useCallback((event) => {
     if (event.button !== 0 || !event.isPrimary || cancelDrag.current) return;
     event.preventDefault();
     const { currentTarget: grip, pointerId, clientY: startY } = event;
@@ -98,7 +101,7 @@ export function useQueueDrag(listRef, order, commit) {
       rows.forEach((element, index) => {
         const { height } = element.getBoundingClientRect();
         tops[index] = top;
-        bounds.set(order[index], { top, height });
+        bounds.set(order[index], { index, top, height });
         top += height;
       });
       const own = bounds.get(dragged);
@@ -183,13 +186,15 @@ export function useQueueDrag(listRef, order, commit) {
     scroller.addEventListener('scroll', () => { if (target !== null) update(); }, { signal });
     window.addEventListener('blur', cancel, { signal });
     window.addEventListener('keydown', e => {
+      // A shortcut must not move focus or change the list geometry during capture.
+      if ((e.ctrlKey || e.metaKey) && e.code === 'KeyF') e.preventDefault();
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
         cancel();
       }
     }, { capture: true, signal });
-  }
+  }, [order, listRef, move]);
 
   return { preview, grab, move };
 }

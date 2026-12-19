@@ -1,6 +1,7 @@
 .subagents-view .sa-main {
   container: subagents / inline-size;
-  padding-top: 24px;
+  --queue-top: 24px;
+  padding-top: var(--queue-top);
   display: flex;
   flex-direction: column;
 }
@@ -280,10 +281,49 @@
   color: var(--text-3);
   font-weight: 430;
 }
+.sa-find-button { grid-column: -2 / -1; justify-self: center; }
+.sa-find {
+  position: sticky;
+  top: calc(-1 * var(--queue-top));
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px var(--pad);
+  border-radius: 12px 12px 0 0;
+  background: var(--ap-card);
+  box-shadow: 0 1px var(--line);
+}
+.sa-find .ap-search { flex: 1; }
+.sa-find [role="status"] { padding-inline-end: 4px; font-size: 13px; overflow-wrap: anywhere; }
+.sa-find + .sa-queue .sa-card { scroll-margin-block-start: 54px; }
+.sa-queue:not(.is-sorting) .sa-card[data-found] {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 2px var(--accent);
+}
 .sa-column-quota { display: flex; justify-content: space-between; }
 .sa-column-quota span { width: var(--reset); overflow-wrap: anywhere; }
 
 .sa-queue { margin: 0; padding: 0; list-style: none; overflow-anchor: none; }
+.sa-queue.is-long {
+  --row-size: 43px;
+  --tag-height: 29px;
+}
+/* Keep real rows and focus targets in the DOM. Offscreen rows reuse their
+   last measured height, with a starting estimate for each stacked layout. */
+.sa-queue.is-long .sa-card {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto var(--row-size);
+}
+.sa-queue.is-long .sa-card:has(.sa-tags) {
+  contain-intrinsic-block-size: auto calc(var(--row-size) + var(--tag-height));
+}
+@container subagents (max-width: 670px) {
+  .sa-queue.is-long { --row-size: 86px; }
+}
+@container subagents (max-width: 510px) {
+  .sa-queue.is-long { --row-size: 93px; --tag-height: 47px; }
+}
 .sa-queue.is-sorting { cursor: grabbing; -webkit-user-select: none; user-select: none; }
 .sa-queue.is-sorting .sa-card:not(.is-dragging) {
   transition: translate 150ms cubic-bezier(.2, .8, .2, 1);
@@ -549,7 +589,7 @@
 }
 @container subagents (max-width: 510px) {
   .sa-list { --columns: var(--grip) minmax(0, 1fr) 32px 24px; }
-  .sa-column-name { grid-column: 2 / -1; }
+  .sa-column-name { grid-column: 2 / -2; }
   .sa-column-status { display: none; }
   .sa-card {
     grid-template-areas: "grip agent toggle open"
@@ -612,6 +652,32 @@
 }
 
 .sa-running strong { font-size: 14px; font-weight: 560; }
+.sa-live-list strong {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.35;
+}
+.sa-live-list small { margin-top: 3px; }
+.sa-live-meta {
+  display: grid;
+  justify-items: end;
+  gap: 4px;
+  max-width: 74px;
+  font-variant-numeric: tabular-nums;
+}
+.sa-live-meta bdi {
+  max-width: 100%;
+  color: var(--text-3);
+  font: 11.5px/1.25 ui-monospace, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sa-rail-section .ap-search { margin-block-end: 6px; }
+.sa-rail-section .ap-link { margin-inline-start: -8px; }
 .sa-running .sa-quiet { color: var(--warn); }
 .sa-running .sa-quiet[data-tone="danger"] { color: var(--danger); }
 .sa-running small,

@@ -1,7 +1,7 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity, ArrowLeft, ArrowRight, ArrowUpRight, Ban, Check, CircleAlert, CircleHelp,
-  Eye, ListOrdered, Pause, PencilLine, ShieldAlert, Unplug, X,
+  Copy, Eye, ListOrdered, Pause, PencilLine, ShieldAlert, Unplug, X,
 } from 'lucide-react';
 import { agentLabel, effortLabel, modelLabel, sameModel } from '../domain/catalog.js';
 import { formatClock, formatShortDate, formatShortDateTime, formatTimeHM, shortFolderName } from '../domain/format.js';
@@ -12,6 +12,10 @@ import { normalizePermissions, normalizeUsage } from '../domain/normalize.js';
 import { AgentGlyph, ModelGlyph } from './nodes/AgentGlyph.jsx';
 import { denialsOf, formatTokens, isUnlinkedTeam, phaseLabel } from './usageText.js';
 import { locale, t } from '../i18n/index.js';
+import { isIssue } from '../../../launcher/core/run-search.mjs';
+import { useElapsedClock } from '../hooks/usePageVisible.js';
+import { useRunSearch } from '../hooks/useRunSearch.js';
+import { findShortcut, SearchField } from './SearchField.jsx';
 import './RunsView.css';
 
 const EMPTY_RUNS = [];
@@ -51,8 +55,6 @@ const SELECTION_LABELS = {
   get priority() { return t('runs.chosePriority'); },
   get explicit() { return t('runs.choseExplicit'); },
 };
-
-const ENDED_BADLY = new Set(['failed', 'blocked', 'cutOff', 'abandoned']);
 
 function parseTime(value) {
   return value == null ? NaN : new Date(value).getTime();
@@ -306,7 +308,7 @@ function timelineSteps(run, names, catalog, nowMs) {
     steps.push({
       at: run.finishedAt,
       title: STATUS_LABELS[run.status] || STATUS_LABELS.other,
-      tone: run.status === 'failed' ? 'danger' : ENDED_BADLY.has(run.status) ? 'warn' : undefined,
+      tone: run.status === 'failed' ? 'danger' : isIssue(run) ? 'warn' : undefined,
     });
   }
   return steps;
@@ -457,6 +459,33 @@ function RunComparison({ run, catalog }) {
   );
 }
 
+function RunId({ id }) {
+  const [feedback, setFeedback] = useState('');
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = setTimeout(() => setFeedback(''), 1800);
+    return () => clearTimeout(timer);
+  }, [feedback]);
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(id);
+      setFeedback('runs.idCopied');
+    } catch {
+      setFeedback('runs.copyFailed');
+    }
+  }
+
+  return (
+    <button type="button" className="ap-run-id" onClick={copy} title={t('runs.copyId')}
+      aria-label={t('runs.copyId') + ' ' + id}>
+      <bdi>{id}</bdi>
+      {feedback === 'runs.idCopied' ? <Check size={14} /> : <Copy size={13} />}
+      <span role="status">{feedback && t(feedback)}</span>
+    </button>
+  );
+}
+
 function RunDetails({ runs, run, teams, onPick, onNavigate, onClose, names, catalog, nowMs, cardIds }) {
   const active = run.status === 'running';
   const blocked = run.status === 'blocked';
@@ -508,6 +537,7 @@ function RunDetails({ runs, run, teams, onPick, onNavigate, onClose, names, cata
             <span className="ap-run-elapsed">{formatClock(elapsedMs(run, nowMs))}</span>
           </div>
           <h3>{run.task || t('runs.untitled')}</h3>
+          <RunId key={run.id} id={run.id} />
           {typeof run.readOnly === 'boolean' && (
             <div className="ap-row ap-run-access">
               <ScopeIcon size={16} />
@@ -521,7 +551,7 @@ function RunDetails({ runs, run, teams, onPick, onNavigate, onClose, names, cata
         </section>
         {error && (
           <section className="ap-section ap-run-result">
-            <h3>{blocked ? t('runs.whyBlocked') : ENDED_BADLY.has(run.status) ? t('runs.whyFailed') : t('runs.error')}</h3>
+            <h3>{blocked ? t('runs.whyBlocked') : isIssue(run) ? t('runs.whyFailed') : t('runs.error')}</h3>
             <p className={blocked ? undefined : 'ap-run-error'}>{error}</p>
           </section>
         )}
@@ -577,11 +607,89 @@ function RunDetails({ runs, run, teams, onPick, onNavigate, onClose, names, cata
 
 // `total` counts every run of the period, loaded or not; `onLoadMore` brings the next page.
 // `placeholder` replaces the list and the details when there is nothing to show.
+// A clock tick changes elapsed time only for live rows. Language is an
+// explicit prop so a locale change also refreshes otherwise unchanged rows.
+const RunRow = memo(function RunRow({ run, names, catalog, pick, selected, nowMs, today }) {
+  const task = run.task || t('runs.untitled');
+  const subtitle = [run.orchestrator && agentLabel(run.orchestrator, catalog),
+    run.cwd && shortFolderName(run.cwd)].filter(Boolean).join(' · ');
+  const name = modelLabel(run.model, catalog);
+  const effort = chosenEffort(run);
+  const account = accountOf(run, names) || '—';
+  const lead = leadChoice(run, catalog);
+  const left = movedFrom(run, names, catalog);
+  // The model cell already names the replaced model.
+  const from = lead?.replaced && left === lead.replaced ? null : left;
+  const quiet = quietOf(run);
+  const facts = sessionFacts(run);
+  const denials = denialsOf(normalizePermissions(run.permissions));
+  const started = parseTime(run.startedAt);
+  const earlier = Number.isFinite(started)
+    && new Date(started).toDateString() !== today;
+  return (
+    <tr className={selected ? 'is-selected' : ''} data-testid={`run-row-${run.id}`}
+      data-run-id={run.id} onClick={() => pick(run.id)}>
+      <td>
+        <button type="button" className="ap-run-pick" aria-current={selected ? 'true' : undefined}
+          onClick={(event) => { event.stopPropagation(); pick(run.id); }}>
+          <StatusMark run={run} />
+          <span className="ap-run-summary">
+            <strong title={task}>{task}</strong>
+            {subtitle && <small title={subtitle}>{subtitle}</small>}
+            {lead?.basis && <small className="ap-run-basis" title={lead.title}>{lead.basis}</small>}
+            {facts && <small className="ap-run-facts" title={facts}>{facts}</small>}
+            {denials && !denials.none && (
+              <small className="ap-run-denials" data-tone={denials.tone} title={denials.text}>{upperFirst(denials.text)}</small>
+            )}
+          </span>
+        </button>
+      </td>
+      <td><span className="ap-row ap-run-model-cell" title={name}>
+        {run.model && <ModelGlyph modelId={run.model} agentId={run.agent} size={21} catalog={catalog} />}
+        <span>{name}</span>
+      </span>
+        {lead?.replaced && (
+          <small className="ap-run-replaced" data-tone="warn" title={lead.cause || undefined}>
+            {t('runs.insteadOf', { model: lead.replaced })}
+          </small>
+        )}
+        {effort && (
+          <small className="ap-run-effort-cell" title={run.effortTurns?.length
+            ? t('runs.effortHistory', { total: run.effortTurns.length, effort: effortText(effort) })
+            : t('runs.effortReported', { effort: effortText(effort) })}>
+            {t('runs.effortCell', { effort: isDefaultEffort(effort) ? effortText(effort) : effort })}
+          </small>
+        )}
+      </td>
+      <td className="ap-run-source" title={from ? t('runs.accountMoved', { account, from }) : account}>
+        {account}
+        {/* Several agents share one local server, so the row names the one that ran. */}
+        {run.agent && names.local.has(sourceOf(run, names)) && (
+          <small className="ap-run-agent"><AgentGlyph agentId={run.agent} size={12} /> {agentLabel(run.agent, catalog)}</small>
+        )}
+        {from && <small>{t('runs.movedFrom', { from })}</small>}
+      </td>
+      <td>
+        <time dateTime={run.startedAt || undefined} title={formatShortDateTime(run.startedAt) || undefined}>
+          {timeLabel(run.startedAt)}
+        </time>
+        {earlier && <small>{formatShortDate(started)}</small>}
+      </td>
+      <td title={quiet?.label}>
+        {formatClock(elapsedMs(run, nowMs))}
+        {quiet && <small data-tone={quiet.tone}>{quiet.label}</small>}
+      </td>
+    </tr>
+  );
+});
+
 export function RunsView({
-  runs = EMPTY_RUNS, total, period, pagingDisabled = false, onLoadMore, runId, onPick, onNavigate, onClose, scheme, catalog, nowMs = Date.now(),
+  runs = EMPTY_RUNS, total, history, period, pagingDisabled = false, onLoadMore, onRefresh, runId, findRuns, onPick, onNavigate, onClose, scheme, catalog, nowMs = Date.now(),
   teams = EMPTY_RUNS, title = t('runs.title'), actions, before, after, placeholder,
 }) {
-  const [activeOnly, setActiveOnly] = useState(false);
+  const [scope, setScope] = useState('all');
+  const [query, setQuery] = useState('');
+  const inputRef = useRef(null);
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [selection, setSelection] = useState({ period, reveal: true });
   const [limit, setLimit] = useState(PAGE_SIZE);
@@ -592,18 +700,20 @@ export function RunsView({
   const mounted = useRef(false);
   const names = useMemo(() => routeNames(scheme), [scheme]);
   const cardIds = useMemo(() => new Set(queueExecutors(scheme).map((executor) => executor.id)), [scheme]);
-  const activeRuns = runs.filter((run) => run.status === 'running');
-  const allCount = Math.max(runs.length, Number.isFinite(total) ? total : 0);
-  const visible = activeOnly ? activeRuns : runs;
-  const visibleCount = activeOnly ? activeRuns.length : allCount;
+  const { visible, count: visibleCount, counts, pending, error, retry, remoteMore, loadMore } = useRunSearch({
+    query, scope, limit, runs, history, scheme, catalog, total, onLoadMore, onRefresh,
+  });
+  const activeOnly = scope === 'running';
+  const today = new Date(nowMs).toDateString();
   const picked = visible.find((run) => run.id === runId) || visible[0];
   if (selection.period !== period) setSelection({ period, reveal: false });
   const pickedEnd = selection.reveal ? visible.indexOf(picked) + 1 : 0;
   const shown = visible.slice(0, Math.max(limit, pickedEnd));
-  const moreDisabled = loadingMore || pagingDisabled;
+  const clock = useElapsedClock(nowMs, shown.some(run => run.status === 'running'));
+  const moreDisabled = pending || loadingMore || pagingDisabled;
   const hidden = visible.length - shown.length;
   const unloaded = visibleCount - visible.length;
-  const canLoad = Boolean(onLoadMore) && unloaded > 0;
+  const canLoad = Boolean(loadMore || remoteMore) && unloaded > 0;
   const next = Math.min(PAGE_SIZE, hidden + (canLoad ? unloaded : 0));
   const withDetails = inspectorOpen && Boolean(picked) && !placeholder;
 
@@ -612,36 +722,79 @@ export function RunsView({
     setLoadingMore(false);
     setMoreError(null);
     return () => pageRequest.current?.abort();
-  }, [period]);
+  }, [period, query, scope]);
 
   // A run picked from the details pager or opened from another section may sit
   // below the fold; the first default pick must not scroll the overview away.
   useEffect(() => {
     const first = !mounted.current;
     mounted.current = true;
-    if (!picked || (first && !runId)) return;
+    if (!picked || (first && !runId) || document.activeElement === inputRef.current) return;
     listRef.current?.querySelector(`[data-run-id="${CSS.escape(picked.id)}"]`)
       ?.scrollIntoView({ block: 'nearest' });
   }, [picked?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  function pick(id) {
+  const pick = useCallback((id) => {
     setSelection({ period, reveal: true });
     setInspectorOpen(true);
     onPick(id);
+  }, [onPick, period]);
+
+  const find = useCallback(() => {
+    const field = inputRef.current;
+    field?.focus({ preventScroll: true });
+    field?.select();
+    field?.scrollIntoView({ block: 'center' });
+  }, []);
+  // A later poll filling an empty period must not replay a past shortcut.
+  useEffect(() => {
+    if (history?.loaded && findRuns) find();
+  }, [findRuns, history?.loaded, find]);
+
+  function focusRow(id) {
+    listRef.current?.querySelector(`[data-run-id="${CSS.escape(id)}"] .ap-run-pick`)?.focus();
+  }
+
+  function closeDetails() {
+    setInspectorOpen(false);
+    onClose?.();
+    if (picked) focusRow(picked.id);
+  }
+
+  function keyDown(event) {
+    if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+    const inSearch = event.target === inputRef.current;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      if (inSearch && query) setQuery('');
+      else if (withDetails) closeDetails();
+      else if (inSearch) inputRef.current.blur();
+    } else if (inSearch && (event.key === 'Enter' || event.key === 'ArrowDown')) {
+      event.preventDefault();
+      if (shown[0]) { pick(shown[0].id); focusRow(shown[0].id); }
+    } else if (event.target.closest('.ap-run-pick') && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
+      event.preventDefault();
+      const id = event.target.closest('tr').dataset.runId;
+      const index = shown.findIndex(run => run.id === id);
+      const next = shown[index + (event.key === 'ArrowDown' ? 1 : -1)];
+      if (next) { pick(next.id); focusRow(next.id); }
+      else if (index === 0 && event.key === 'ArrowUp') find();
+    }
   }
 
   // The button stays focusable while the next page loads, so the keyboard keeps its place.
   async function showMore() {
     if (moreDisabled) return;
+    if (error && remoteMore) { retry(); return; }
     const target = shown.length + PAGE_SIZE;
     setLimit(target);
     setMoreError(null);
-    if (!canLoad || target <= visible.length) return;
+    if (!loadMore || !canLoad || target <= visible.length) return;
     const request = new AbortController();
     pageRequest.current = request;
     setLoadingMore(true);
     try {
-      await onLoadMore(request.signal);
+      await loadMore(request.signal);
     } catch (err) {
       if (!request.signal.aborted) setMoreError({ message: err?.message });
     } finally {
@@ -650,7 +803,7 @@ export function RunsView({
   }
 
   return (
-    <div className={`ap-page ap-runs ${withDetails ? '' : 'is-wide'}`} data-testid="runs-view">
+    <div className={`ap-page ap-runs ${withDetails ? '' : 'is-wide'}`} data-testid="runs-view" onKeyDown={keyDown}>
       <div className="ap-main ap-run-list">
         <header className="ap-run-page-head">
           <h1>{title}</h1>
@@ -658,22 +811,31 @@ export function RunsView({
         </header>
         {before}
         {placeholder || (
-          <section className="ap-run-section" aria-label={t('runs.listLabel')} ref={listRef}>
+          <section className="ap-run-section" aria-label={t('runs.listLabel')} aria-busy={pending} ref={listRef}>
             <header className="ap-run-list-head">
               <h2>{t('runs.title')}</h2>
+              <SearchField inputRef={inputRef} label={t('runs.search')} placeholder={t('runs.searchHint')}
+                value={query} onChange={setQuery} hint={findShortcut()} />
               <div className="ap-run-filters" role="group" aria-label={t('runs.filterLabel')}>
-                <button type="button" aria-pressed={!activeOnly} onClick={() => setActiveOnly(false)}>
-                  {t('runs.all')} <span>· {allCount}</span>
-                </button>
-                <button type="button" aria-pressed={activeOnly} onClick={() => setActiveOnly(true)}>
-                  {t('runs.running')} <span>· {activeRuns.length}</span>
-                </button>
+                {['all', 'running', 'issues'].map(key => (
+                  <button type="button" key={key} aria-pressed={scope === key} onClick={() => setScope(key)}
+                    title={key === 'issues' ? t('runs.issuesHint') : undefined}>
+                    {t('runs.' + key)} <span>· {counts[key]}</span>
+                  </button>
+                ))}
               </div>
             </header>
-            {!visible.length ? (
+            {error && (
+              <p className="ap-run-more-error" role="alert">
+                {t('runs.loadFailed', { error: error.message || t('runs.readError') })}
+                <button type="button" className="ap-link" onClick={retry}>{t('app.retry')}</button>
+              </p>
+            )}
+            {!visible.length ? !error && (
               <div className="ap-run-list-empty">
                 <Activity size={23} />
-                <p>{activeOnly ? t('runs.noneActive') : t('runs.empty')}</p>
+                <p role="status">{pending ? t('runs.loading') : query.trim() ? t('runs.noMatches')
+                  : activeOnly ? t('runs.noneActive') : scope === 'issues' ? t('runs.noIssues') : t('runs.empty')}</p>
               </div>
             ) : (
               <table className="ap-run-table">
@@ -683,80 +845,11 @@ export function RunsView({
                     <th scope="col">{t('runs.started')}</th><th scope="col">{t('runs.duration')}</th></tr>
                 </thead>
                 <tbody>
-                  {shown.map((run) => {
-                    const task = run.task || t('runs.untitled');
-                    const subtitle = [run.orchestrator && agentLabel(run.orchestrator, catalog),
-                      run.cwd && shortFolderName(run.cwd)].filter(Boolean).join(' · ');
-                    const name = modelLabel(run.model, catalog);
-                    const effort = chosenEffort(run);
-                    const account = accountOf(run, names) || '—';
-                    const lead = leadChoice(run, catalog);
-                    const left = movedFrom(run, names, catalog);
-                    // The model cell already names the replaced model.
-                    const from = lead?.replaced && left === lead.replaced ? null : left;
-                    const quiet = quietOf(run);
-                    const facts = sessionFacts(run);
-                    const denials = denialsOf(normalizePermissions(run.permissions));
-                    const started = parseTime(run.startedAt);
-                    const earlier = Number.isFinite(started)
-                      && new Date(started).toDateString() !== new Date(nowMs).toDateString();
-                    const selected = withDetails && picked?.id === run.id;
-                    return (
-                      <tr key={run.id} className={selected ? 'is-selected' : ''} data-testid={`run-row-${run.id}`}
-                        data-run-id={run.id} onClick={() => pick(run.id)}>
-                        <td>
-                          <button type="button" className="ap-run-pick" aria-current={selected ? 'true' : undefined}
-                            onClick={(event) => { event.stopPropagation(); pick(run.id); }}>
-                            <StatusMark run={run} />
-                            <span className="ap-run-summary">
-                              <strong title={task}>{task}</strong>
-                              {subtitle && <small title={subtitle}>{subtitle}</small>}
-                              {lead?.basis && <small className="ap-run-basis" title={lead.title}>{lead.basis}</small>}
-                              {facts && <small className="ap-run-facts" title={facts}>{facts}</small>}
-                              {denials && !denials.none && (
-                                <small className="ap-run-denials" data-tone={denials.tone} title={denials.text}>{upperFirst(denials.text)}</small>
-                              )}
-                            </span>
-                          </button>
-                        </td>
-                        <td><span className="ap-row ap-run-model-cell" title={name}>
-                          {run.model && <ModelGlyph modelId={run.model} agentId={run.agent} size={21} catalog={catalog} />}
-                          <span>{name}</span>
-                        </span>
-                          {lead?.replaced && (
-                            <small className="ap-run-replaced" data-tone="warn" title={lead.cause || undefined}>
-                              {t('runs.insteadOf', { model: lead.replaced })}
-                            </small>
-                          )}
-                          {effort && (
-                            <small className="ap-run-effort-cell" title={run.effortTurns?.length
-                              ? t('runs.effortHistory', { total: run.effortTurns.length, effort: effortText(effort) })
-                              : t('runs.effortReported', { effort: effortText(effort) })}>
-                              {t('runs.effortCell', { effort: isDefaultEffort(effort) ? effortText(effort) : effort })}
-                            </small>
-                          )}
-                        </td>
-                        <td className="ap-run-source" title={from ? t('runs.accountMoved', { account, from }) : account}>
-                          {account}
-                          {/* Several agents share one local server, so the row names the one that ran. */}
-                          {run.agent && names.local.has(sourceOf(run, names)) && (
-                            <small className="ap-run-agent"><AgentGlyph agentId={run.agent} size={12} /> {agentLabel(run.agent, catalog)}</small>
-                          )}
-                          {from && <small>{t('runs.movedFrom', { from })}</small>}
-                        </td>
-                        <td>
-                          <time dateTime={run.startedAt || undefined} title={formatShortDateTime(run.startedAt) || undefined}>
-                            {timeLabel(run.startedAt)}
-                          </time>
-                          {earlier && <small>{formatShortDate(started)}</small>}
-                        </td>
-                        <td title={quiet?.label}>
-                          {formatClock(elapsedMs(run, nowMs))}
-                          {quiet && <small data-tone={quiet.tone}>{quiet.label}</small>}
-                        </td>
-                      </tr>
-                    );
-                  })}
+                  {shown.map(run => (
+                    <RunRow key={run.id} {...{ run, names, catalog, pick }} language={locale()}
+                      selected={withDetails && picked?.id === run.id}
+                      today={today} nowMs={run.status === 'running' ? clock : undefined} />
+                  ))}
                 </tbody>
               </table>
             )}
@@ -766,7 +859,7 @@ export function RunsView({
                 {moreError && <span className="ap-run-more-error" role="alert">{t('runs.loadFailed', { error: moreError.message || t('runs.readError') })}</span>}
                 {next > 0 && (
                   <button type="button" className="ap-button" aria-disabled={moreDisabled || undefined} onClick={showMore}>
-                    {loadingMore ? t('runs.loading') : t('runs.showMore', { next })}
+                    {loadingMore || (pending && remoteMore) ? t('runs.loading') : t('runs.showMore', { next })}
                   </button>
                 )}
               </div>
@@ -781,8 +874,9 @@ export function RunsView({
           run={picked}
           teams={teams}
           onPick={pick}
-          onClose={() => { setInspectorOpen(false); onClose?.(); }}
-          {...{ onNavigate, names, catalog, nowMs, cardIds }}
+          onClose={closeDetails}
+          nowMs={clock}
+          {...{ onNavigate, names, catalog, cardIds }}
         />
       )}
     </div>

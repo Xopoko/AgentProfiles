@@ -7,7 +7,7 @@ import { t, locale } from '../i18n/index.js';
 import './AccountsViews.css';
 
 /** The right-side account panel: the list without a sourceId, one account's settings with it. */
-export function AccountsView({
+export default function AccountsView({
   scheme, catalog, status, nowMs = Date.now(), statusUpdatedAt, statusLoading, statusError, onRefreshStatus,
   sourceId, onNavigate, onEdit, onMutate, onAddSource, onAddAgent, onClose, agentUpdates, updatingAgents, onUpdateAgent,
 }) {

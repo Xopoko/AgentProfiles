@@ -5,7 +5,8 @@ import {
 } from '../src/domain/catalog.js';
 import { normalizeCatalog, normalizeHistory, withAccountModels } from '../src/domain/normalize.js';
 import {
-  addBinding, availableBindings, buildProfiles, fitExecutor, retargetExecutor, updateModelProfile, updateSelection,
+  addBinding, availableBindings, buildProfiles, createRetargetPlanner, fitExecutor, retargetExecutor, updateModelProfile,
+  updateSelection,
 } from '../src/domain/selection.js';
 
 const sources = [
@@ -158,6 +159,64 @@ test('picking a model the card cannot run moves it to a pairing that can', () =>
   expect(ex.models).toEqual(['gpt-7-mini']);
   expect(retargetExecutor(draft, 'codex-second', 'llama9', catalog).ok).toBe(false);
   expect(ex.model).toBe('gpt-7-mini');
+});
+
+test('retarget planner previews every route without mutating the scheme and agrees with retargetExecutor', () => {
+  const cat = normalizeCatalog({
+    agents: Object.fromEntries(['codex', 'claude-code', 'antigravity', 'copilot', 'freehand'].map((id) => [id, { id, installed: true }])),
+    models: {
+      codex: {
+        'openai-second': [{ id: 'gpt-6.3-astra', efforts: ['high', 'xhigh'] }, { id: 'gpt-6.2-sol', hidden: true }],
+        'openai-off': [{ id: 'gpt-6.2-sol', efforts: ['high'] }],
+      },
+      'claude-code': {
+        anthropic: [{ id: 'claude-opus-5-5', efforts: ['high', 'max'] }, { id: 'claude-sonnet-5-5', efforts: ['high'] }],
+        strata: [{ id: 'local' }],
+      },
+      antigravity: { google: [{ id: 'gemini-4-neon-high' }, { id: 'claude-opus-5-5' }] },
+      copilot: { strata: [{ id: 'qwen4' }, { id: 'hidden-local', hidden: true }] },
+      freehand: { strata: [{ id: 'qwen4-35b-a3b' }] },
+    },
+  });
+  const draft = scheme([
+    {
+      id: 'codex-second', agent: 'codex', source: 'openai-second', model: 'gpt-6.3-astra',
+      effort: 'xhigh', clean: true, bypassPermissions: true, models: ['gpt-6.3-astra'],
+    },
+    { id: 'opus-off', agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-5', off: true },
+    { id: 'opus-active', agent: 'antigravity', source: 'google', model: 'claude-opus-5-5' },
+    { id: 'sonnet-alias', agent: 'claude-code', source: 'anthropic', model: 'sonnet', off: true },
+  ]);
+  draft.sources.push({ id: 'openai-off', kind: 'subscription', vendor: 'openai', name: 'Off', off: true });
+  const before = structuredClone(draft);
+
+  const plan = createRetargetPlanner(draft, 'codex-second', cat);
+  for (const [model, agent, source] of [
+    ['gpt-6.3-astra', 'codex', 'openai-second'],
+    ['gpt-7-mini', 'codex', 'openai-second'],
+    ['claude-opus-5-5', 'antigravity', 'google'],
+    ['claude-sonnet-5-5', 'claude-code', 'anthropic'],
+    ['gpt-6.2-sol', 'codex', 'openai-off'],
+    ['gemini-4-neon-high', 'antigravity', 'google'],
+    ['qwen4', 'copilot', 'strata'],
+    ['local', 'claude-code', 'strata'],
+    ['qwen4-35b-a3b', 'freehand', 'strata'],
+  ]) {
+    const preview = plan(model);
+    expect(preview).toEqual({ model, agent, source, switched: source !== 'openai-second', ok: true });
+    expect(preview).toEqual(retargetExecutor(structuredClone(draft), 'codex-second', model, cat));
+  }
+  for (const invalid of ['hidden-local', 'llama9', '   ']) {
+    expect(plan(invalid)).toMatchObject({ ok: false, switched: false, model: 'gpt-6.3-astra' });
+  }
+  expect(createRetargetPlanner(draft, 'missing', cat)('gpt-6.3-astra').ok).toBe(false);
+  expect(draft).toEqual(before);
+
+  const moved = structuredClone(draft);
+  retargetExecutor(moved, 'codex-second', 'qwen4-35b-a3b', cat);
+  expect(moved.subagents.levels[0].executors[0]).toEqual({
+    id: 'codex-second', agent: 'freehand', source: 'strata', model: 'qwen4-35b-a3b', effort: 'low', models: ['qwen4-35b-a3b'],
+  });
 });
 
 test('a new card offers the model on its own vendor agent first', () => {

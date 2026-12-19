@@ -4,6 +4,7 @@ import { agentLabel } from '../domain/catalog.js';
 import { formatTimeHM, shortVersion } from '../domain/format.js';
 import { RUNNERS } from '../domain/selection.js';
 import { AgentGlyph } from './nodes/AgentGlyph.jsx';
+import { useElapsedClock } from '../hooks/usePageVisible.js';
 import { t } from '../i18n/index.js';
 
 const SERVICE_NAMES = { get gateway() { return t('accounts.limitGateway'); }, strata: 'Strata', ollama: 'Ollama' };
@@ -20,10 +21,11 @@ function updatedLabel(updatedAt, nowMs) {
 }
 
 export function StatusLine({ statusUpdatedAt, statusLoading, statusError, nowMs, onRefreshStatus }) {
+  const clock = useElapsedClock(nowMs, Boolean(statusUpdatedAt && nowMs - statusUpdatedAt < 60_000));
   return (
     <div className="accounts-status">
       <p className="ap-row">
-        <span>{statusUpdatedAt ? updatedLabel(statusUpdatedAt, nowMs) : t('accounts.loading')}</span>
+        <span>{statusUpdatedAt ? updatedLabel(statusUpdatedAt, clock) : t('accounts.loading')}</span>
         <button
           type="button"
           className="ap-link accounts-refresh"

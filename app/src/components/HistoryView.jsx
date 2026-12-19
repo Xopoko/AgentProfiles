@@ -34,8 +34,8 @@ function HistoryEmpty({ days, pending, error }) {
   );
 }
 
-export function HistoryView({
-  scheme, catalog, nowMs, runs = [], runId, onPick, onNavigate,
+export default function HistoryView({
+  scheme, catalog, nowMs, runs = [], runId, findRuns, onPick, onNavigate,
   days, onChangeDays, history, loading, error, onRefresh, onLoadMore,
 }) {
   const periodRefs = useRef([]);
@@ -85,12 +85,12 @@ export function HistoryView({
 
   return (
     <RunsView
-      {...{ scheme, catalog, nowMs, runs, runId, onPick, onNavigate }}
+      {...{ scheme, catalog, nowMs, runs, runId, findRuns, onPick, onNavigate, history }}
       teams={history?.teams}
       total={(history?.total || 0) + fresh}
       period={days}
       pagingDisabled={shownDays !== days}
-      onLoadMore={onLoadMore && shownDays === days ? (signal) => onLoadMore(recent.length, signal) : undefined}
+      onLoadMore={shownDays === days ? onLoadMore : undefined} onRefresh={onRefresh}
       title={t('history.title')}
       actions={actions}
       before={!nothing && (
