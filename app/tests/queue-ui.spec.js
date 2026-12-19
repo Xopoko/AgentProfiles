@@ -116,6 +116,74 @@ test('the card panel opens on its heading, Escape and delete leave focus in the 
   await expect(card(page, 'copilot').locator('.sa-open')).toBeFocused();
 });
 
+test('dragging a scrolled queue tracks the pointer through reversals and commits just the final position', async ({ page }) => {
+  await page.setViewportSize({ width: 1150, height: 620 });
+  await installFakeApi(page);
+  // The shared fixture disables motion, which used to hide jumping rows.
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await open(page);
+  await page.evaluate(() => document.fonts.ready);
+  await page.locator('.sa-main').evaluate(el => { el.scrollTop = 230; });
+  const grip = card(page, 'agy').locator('.sa-grip');
+  const start = await grip.boundingBox();
+  const x = start.x + 8;
+  const edge = (await card(page, 'copilot').boundingBox()).y;
+  const stationary = await card(page, 'codex-second').boundingBox();
+  await page.mouse.move(x, start.y + 12);
+  await page.mouse.down();
+  for (const [dy, rank] of [[6, 4], [1, 4], [-1, 4], [-8, 3], [8, 4]]) {
+    await page.mouse.move(x, edge + dy);
+    await expect(grip.locator('.sa-rank')).toHaveText(String(rank));
+    expect(Math.abs((await grip.boundingBox()).y + 12 - (edge + dy))).toBeLessThan(1);
+    expect((await card(page, 'codex-second').boundingBox()).y).toBe(stationary.y);
+  }
+  expect(await lastSaved(page)).toBeNull();
+  await page.mouse.up();
+  const expected = ['codex-second', 'codex-main', 'copilot', 'agy', ...STORED.slice(4)];
+  await expect.poll(() => shownOrder(page)).toEqual(expected);
+  await expect.poll(() => page.evaluate(() => window.__savedCalls.length)).toBe(1);
+});
+
+test('dragging across a sibling and then outside the group previews both accounts in their original order', async ({ page }) => {
+  await installFakeApi(page);
+  await open(page);
+  const first = card(page, 'codex-second');
+  const second = card(page, 'codex-main');
+  const grip = await first.locator('.sa-grip').boundingBox();
+  const x = grip.x + 8;
+  await page.mouse.move(x, grip.y + 16);
+  await page.mouse.down();
+  await page.mouse.move(x, (await second.boundingBox()).y + 22);
+  await expect(first.locator('.sa-rank')).toHaveText('2');
+  await page.mouse.move(x, (await card(page, 'copilot').boundingBox()).y + 32);
+  await expect(first.locator('.sa-rank')).toHaveText('3');
+  await expect(second.locator('.sa-rank')).toHaveText('4');
+  const box = await first.boundingBox();
+  expect((await second.boundingBox()).y).toBeCloseTo(box.y + box.height, 0);
+  await page.mouse.up();
+  await expect.poll(() => shownOrder(page)).toEqual(['agy', 'copilot', 'codex-second', 'codex-main', ...STORED.slice(4)]);
+});
+
+test('dragging at the edge scrolls through the queue and Escape cancels the entire move', async ({ page }) => {
+  await page.setViewportSize({ width: 1150, height: 620 });
+  await installFakeApi(page);
+  await open(page);
+  const grip = card(page, 'agy').locator('.sa-grip');
+  const start = await grip.boundingBox();
+  const scroller = page.locator('.sa-main');
+  const area = await scroller.boundingBox();
+  await page.mouse.move(start.x + 8, start.y + 16);
+  await page.mouse.down();
+  await page.mouse.move(start.x + 8, area.y + area.height - 6);
+  await expect(grip.locator('.sa-rank')).toHaveText(String(STORED.length));
+  expect(await scroller.evaluate(el => el.scrollTop)).toBeGreaterThan(0);
+  await page.keyboard.press('Escape');
+  await page.mouse.up();
+  await expect(page.locator('.sa-card.is-dragging')).toHaveCount(0);
+  expect(await shownOrder(page)).toEqual(STORED);
+  expect(await lastSaved(page)).toBeNull();
+});
+
 test('Home and End move a card to the ends; arrows, Home and End pick a mode', async ({ page }) => {
   await installFakeApi(page);
   await open(page);

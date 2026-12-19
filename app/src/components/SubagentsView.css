@@ -283,8 +283,11 @@
 .sa-column-quota { display: flex; justify-content: space-between; }
 .sa-column-quota span { width: var(--reset); overflow-wrap: anywhere; }
 
-.sa-queue { margin: 0; padding: 0; list-style: none; }
+.sa-queue { margin: 0; padding: 0; list-style: none; overflow-anchor: none; }
 .sa-queue.is-sorting { cursor: grabbing; -webkit-user-select: none; user-select: none; }
+.sa-queue.is-sorting .sa-card:not(.is-dragging) {
+  transition: translate 150ms cubic-bezier(.2, .8, .2, 1);
+}
 .sa-card {
   position: relative;
   grid-template-areas: "grip agent limits role toggle open";
@@ -322,12 +325,18 @@
 }
 .sa-card.is-dragging {
   z-index: 2;
+  translate: 0 var(--drag-y, 0px);
   border-radius: 10px;
   background: var(--surface);
   box-shadow: var(--shadow-pop);
 }
 .sa-card.is-dragging::before,
 .sa-card.is-dragging + .sa-card::before { border-color: transparent; }
+.sa-card.is-moving-group {
+  z-index: 1;
+  background: color-mix(in srgb, var(--accent) 10%, var(--ap-card));
+  box-shadow: inset 3px 0 var(--accent);
+}
 
 .sa-grip, .sa-open, .sa-model {
   display: inline-flex;

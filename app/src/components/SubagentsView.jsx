@@ -1,5 +1,5 @@
 import { localStartEnabled } from '../../../launcher/core/parallel.mjs';
-import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle, ArrowRightLeft, Check, ChevronDown, ChevronRight, Cpu, GripVertical, ListOrdered,
   Pencil, Plus, RotateCcw, ShieldAlert, Sparkles, Tags, UsersRound,
@@ -15,6 +15,7 @@ import {
 import { cardRoles, routeSummary } from '../domain/routeView.js';
 import { appEnabled } from '../domain/appSwitch.js';
 import { buildProfiles, choiceTags, isAgentChoice, replacedModel, retargetExecutor } from '../domain/selection.js';
+import { useQueueDrag } from '../hooks/useQueueDrag.js';
 import { isRTL, t, locale } from '../i18n/index.js';
 import { radioKey } from './ExecutorInspector.jsx';
 import { InspectorPanel } from './InspectorPanel.jsx';
@@ -67,7 +68,6 @@ const EVENT_LABELS = {
   get fallback() { return t('queue.eventFallback'); },
 };
 const MINUTE = 60_000;
-const motion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
 const lower = (text) => text.toLocaleLowerCase(locale());
 
@@ -175,30 +175,8 @@ function RouteHeadline({ summary, catalog, selectedId, onOpen }) {
   );
 }
 
-function useFlip(listRef, key) {
-  const positions = useRef(new Map());
-  useLayoutEffect(() => {
-    const list = listRef.current;
-    if (!list) return;
-    const rows = [...list.querySelectorAll('[data-card]')];
-    const next = new Map(rows.map((row) => [row.dataset.card, row.getBoundingClientRect().top]));
-    if (!motion.matches) {
-      for (const row of rows) {
-        const before = positions.current.get(row.dataset.card);
-        const after = next.get(row.dataset.card);
-        if (before === undefined || before === after) continue;
-        row.animate([{ transform: `translateY(${before - after}px)` }, { transform: 'none' }], {
-          duration: 180,
-          easing: 'cubic-bezier(.2, .8, .2, 1)',
-        });
-      }
-    }
-    positions.current = next;
-  }, [listRef, key]);
-}
-
 function QueueRow({
-  card, index, catalog, mode, selected, dragging, running, picking, onSelect, onEditTags, onToggle, onStep, onMoveTo, onGrab, onPickModel,
+  card, index, catalog, mode, selected, preview, running, picking, onSelect, onEditTags, onToggle, onStep, onMoveTo, onGrab, onPickModel,
 }) {
   const { executor, source, quota, role, follower } = card;
   const name = liveModelLabel(executor.model, catalog, card.reading);
@@ -220,8 +198,10 @@ function QueueRow({
   return (
     <li
       className={[
-        'sa-card', follower && 'is-follower', off && 'is-off', selected && 'is-selected', dragging && 'is-dragging',
+        'sa-card', follower && 'is-follower', off && 'is-off', selected && 'is-selected',
+        preview?.dragging && 'is-dragging', preview?.grouped && 'is-moving-group',
       ].filter(Boolean).join(' ')}
+      style={preview?.shift && !preview.dragging ? { translate: `0 ${preview.shift}px` } : undefined}
       data-card={executor.id}
       data-testid={`card-${executor.id}`}
       data-state={card.state.kind}
@@ -248,7 +228,7 @@ function QueueRow({
         }}
       >
         <GripVertical size={16} aria-hidden="true" />
-        <span className="sa-rank" aria-hidden="true">{index + 1}</span>
+        <span className="sa-rank" aria-hidden="true">{(preview?.index ?? index) + 1}</span>
       </button>
       <div className="sa-identity">
         <span className="sa-mark">
@@ -447,7 +427,6 @@ export function SubagentsView({
 }) {
   const rootRef = useRef(null);
   const listRef = useRef(null);
-  const [drag, setDrag] = useState(null);
   const [picker, setPicker] = useState(null);
   const [announce, setAnnounce] = useState(null);
   const mode = routeMode(scheme);
@@ -465,10 +444,10 @@ export function SubagentsView({
   // Rules by model reach the Primary Agent only in «По порядку»; the other modes replace them.
   const ruleCount = (scheme.rules?.models || []).filter((rule) => typeof rule?.model === 'string' && rule.model).length;
 
-  const shown = drag ? drag.order : order;
+  const { preview, grab, move } = useQueueDrag(listRef, order, commit);
   // A repeated id must not break the list: the core refuses to save it, the row stays visible.
   const seen = new Map();
-  const cards = shown.map((executor, index) => {
+  const cards = order.map((executor, index) => {
     const source = sources.get(executor.source) || null;
     const state = executorStatus(executor, source, status.sources?.[executor.source], nowMs, {
       subagentsEnabled: enabled,
@@ -478,7 +457,7 @@ export function SubagentsView({
       statuses: status.sources,
       catalog,
     });
-    const previous = shown[index - 1];
+    const previous = order[index - 1];
     const repeat = seen.get(executor.id) || 0;
     seen.set(executor.id, repeat + 1);
     return {
@@ -507,7 +486,6 @@ export function SubagentsView({
     }
     card.role = roles.get(card.executor.id) || null;
   }
-  useFlip(listRef, shown.map((executor) => executor.id).join('|'));
 
   const leads = leadSummary(scheme, catalog);
   const summary = routeSummary(cards, roles, {
@@ -618,45 +596,13 @@ export function SubagentsView({
   }
 
   function step(id, direction) {
-    commit(stepCard(order, id, direction), id);
+    move(stepCard(order, id, direction), id);
     restoreGrip(id);
   }
 
   function moveTo(id, start) {
-    commit(moveCardTo(order, id, start ? 0 : order.length), id);
+    move(moveCardTo(order, id, start ? 0 : order.length), id);
     restoreGrip(id);
-  }
-
-  function grab(event, id) {
-    if (event.button !== 0) return;
-    event.preventDefault();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    event.currentTarget.focus();
-    setDrag({ id, pointerId: event.pointerId, order });
-  }
-
-  function pointerMove(event) {
-    if (!drag || event.pointerId !== drag.pointerId) return;
-    const rows = [...listRef.current.querySelectorAll('[data-card]')];
-    let slot = rows.length;
-    for (let index = 0; index < rows.length; index += 1) {
-      const box = rows[index].getBoundingClientRect();
-      if (event.clientY < box.top + box.height / 2) {
-        slot = index;
-        break;
-      }
-    }
-    const next = moveCardTo(drag.order, drag.id, slot);
-    if (next.map((executor) => executor.id).join('|') !== drag.order.map((executor) => executor.id).join('|')) {
-      setDrag({ ...drag, order: next });
-    }
-  }
-
-  function pointerUp(event) {
-    if (!drag || event.pointerId !== drag.pointerId) return;
-    const { order: next, id } = drag;
-    setDrag(null);
-    commit(next, id);
   }
 
   return (
@@ -785,15 +731,9 @@ export function SubagentsView({
             </div>
             <ol
               ref={listRef}
-              className={`sa-queue${drag ? ' is-sorting' : ''}`}
+              className={`sa-queue${preview ? ' is-sorting' : ''}`}
               aria-label={t('queue.queueLabel')}
               data-testid="queue"
-              onPointerMove={pointerMove}
-              onPointerUp={pointerUp}
-              onPointerCancel={() => setDrag(null)}
-              onKeyDown={(event) => {
-                if (event.key === 'Escape' && drag) setDrag(null);
-              }}
             >
               {cards.map((card, index) => (
                 <QueueRow
@@ -803,7 +743,7 @@ export function SubagentsView({
                   catalog={catalog}
                   mode={mode}
                   selected={selectedCard === card.executor.id}
-                  dragging={drag?.id === card.executor.id}
+                  preview={preview?.get(card.executor)}
                   running={runningBy.get(card.executor.id) || 0}
                   picking={picker?.id === card.executor.id}
                   onPickModel={openPicker}

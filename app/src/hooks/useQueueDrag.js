@@ -1,0 +1,179 @@
+import { useLayoutEffect, useRef, useState } from 'react';
+import { groupSpans, moveCardTo } from '../domain/queue.js';
+
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+const slop = 3;
+const scrollMargin = 44;
+
+function positions(list) {
+  const top = list.getBoundingClientRect().top;
+  return new Map([...list.children].map(row => [row, row.getBoundingClientRect().top - top]));
+}
+
+// Keep the real rows in place until release. Only the neighbours' translations
+// and displayed ranks change when the pointer crosses a drop boundary.
+function previewOrder(next, bounds, dragged, group) {
+  let top = 0;
+  const preview = new Map();
+  next.forEach((card, index) => {
+    const box = bounds.get(card);
+    preview.set(card, {
+      index, shift: top - box.top,
+      dragging: !group && card === dragged,
+      grouped: group?.includes(card),
+    });
+    top += box.height;
+  });
+  return preview;
+}
+
+export function useQueueDrag(listRef, order, commit) {
+  const [preview, setPreview] = useState(null);
+  const cancelDrag = useRef(null);
+  const before = useRef(null);
+  const animations = useRef([]);
+
+  function stopAnimations() {
+    for (const animation of animations.current) animation.cancel();
+    animations.current = [];
+  }
+
+  // Measure only immediately around a committed move, relative to the list.
+  // This includes any unfinished slide on a quick second keyboard move.
+  function move(next, id) {
+    if (next.every((card, index) => card === order[index])) return;
+    if (!reducedMotion.matches) before.current = positions(listRef.current);
+    commit(next, id);
+  }
+
+  useLayoutEffect(() => {
+    if (before.current && listRef.current) {
+      for (const [row, top] of positions(listRef.current)) {
+        const delta = before.current.get(row) - top;
+        if (!delta) continue;
+        animations.current.push(row.animate(
+          [{ transform: `translateY(${delta}px)` }, { transform: 'none' }],
+          { duration: 150, easing: 'cubic-bezier(.2, .8, .2, 1)' },
+        ));
+      }
+    }
+    before.current = null;
+    return () => {
+      cancelDrag.current?.();
+      stopAnimations();
+    };
+  }, [order]);
+
+  function grab(event, id) {
+    if (event.button !== 0 || !event.isPrimary || cancelDrag.current) return;
+    event.preventDefault();
+    const { currentTarget: grip, pointerId, clientY: startY } = event;
+    grip.focus({ preventScroll: true });
+    grip.setPointerCapture(pointerId);
+    stopAnimations();
+
+    const list = listRef.current;
+    const scroller = list.closest('.sa-main');
+    const listBox = list.getBoundingClientRect();
+    const start = startY - listBox.top;
+    const row = grip.closest('[data-card]');
+    const rows = [...list.children];
+    const from = rows.indexOf(row);
+    const dragged = order[from];
+    const span = groupSpans(order).find(group => group.start <= from && from <= group.end);
+    const accounts = order.slice(span.start, span.end + 1);
+    const bounds = new Map(order.map((card, index) => {
+      const box = rows[index].getBoundingClientRect();
+      return [card, { top: box.top - listBox.top, height: box.height }];
+    }));
+    const own = bounds.get(dragged);
+    const tops = [...bounds.values()].map(box => box.top);
+    const controller = new AbortController();
+    const { signal } = controller;
+    let clientY = startY;
+    let target = null;
+    let next = order;
+    let frame;
+
+    function update() {
+      const y = clientY - list.getBoundingClientRect().top;
+
+      // Cross the original row edge before swapping. Leave a small dead band
+      // on reversal so a hand resting on the boundary cannot flip the order.
+      let index = target ?? from;
+      while (index > 0 && y < tops[index] - slop) index--;
+      while (index + 1 < tops.length && y > tops[index + 1] + slop) index++;
+
+      // Outside its own group the whole block moves. Show its exact landing
+      // positions together so the grabbed row never hides another account.
+      const block = accounts.length > 1 && (index < span.start || index > span.end);
+      if (!block) {
+        const shift = Math.max(-own.top, Math.min(y - start, listBox.height - own.height - own.top));
+        row.style.setProperty('--drag-y', `${shift}px`);
+      }
+      if (index === target) return;
+      target = index;
+      next = moveCardTo(order, id, target > from ? target + 1 : target);
+      setPreview(previewOrder(next, bounds, dragged, block ? accounts : null));
+    }
+
+    function scrollAtEdge() {
+      frame = null;
+      const area = scroller.getBoundingClientRect();
+      // Grabbing a partially visible row and moving away from the edge
+      // should not scroll the list in the opposite direction.
+      const bottom = Math.max(startY, area.bottom - scrollMargin);
+      const top = Math.min(startY, area.top + scrollMargin);
+      const distance = Math.max(0, clientY - bottom) - Math.max(0, top - clientY);
+      if (!distance) return;
+      const box = list.getBoundingClientRect();
+      const room = distance < 0 ? area.top - box.top : box.bottom - area.bottom;
+      if (room < 1) return;
+      const previous = scroller.scrollTop;
+      scroller.scrollTop += Math.sign(distance) * Math.min(room, 12, Math.ceil(Math.abs(distance) / 4));
+      if (scroller.scrollTop === previous) return;
+      update();
+      frame = requestAnimationFrame(scrollAtEdge);
+    }
+
+    function track(e) {
+      if (e.pointerId !== pointerId) return;
+      clientY = e.clientY;
+      if (target === null && Math.abs(clientY - startY) < slop) return;
+      update();
+      if (!frame) frame = requestAnimationFrame(scrollAtEdge);
+    }
+
+    function cancel() {
+      controller.abort();
+      cancelAnimationFrame(frame);
+      cancelDrag.current = null;
+      if (grip.hasPointerCapture(pointerId)) grip.releasePointerCapture(pointerId);
+      row.style.removeProperty('--drag-y');
+      setPreview(null);
+    }
+
+    cancelDrag.current = cancel;
+    grip.addEventListener('pointermove', track, { signal });
+    grip.addEventListener('pointerup', e => {
+      if (e.pointerId !== pointerId) return;
+      track(e);
+      move(next, id);
+      cancel();
+    }, { signal });
+    for (const type of ['pointercancel', 'lostpointercapture']) {
+      grip.addEventListener(type, e => { if (e.pointerId === pointerId) cancel(); }, { signal });
+    }
+    scroller.addEventListener('scroll', () => { if (target !== null) update(); }, { signal });
+    window.addEventListener('blur', cancel, { signal });
+    window.addEventListener('keydown', e => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        cancel();
+      }
+    }, { capture: true, signal });
+  }
+
+  return { preview, grab, move };
+}

@@ -67,7 +67,7 @@ export function groupByModel(list) {
   return [...groups.values()].flat();
 }
 
-function groupSpans(list) {
+export function groupSpans(list) {
   const spans = [];
   list.forEach((executor, index) => {
     const key = modelKey(executor.model);
@@ -84,9 +84,10 @@ function groupSpans(list) {
 export function moveCardTo(list, id, slot) {
   const from = list.findIndex((executor) => executor.id === id);
   if (from < 0) return list;
+  const target = Math.max(0, Math.min(slot, list.length));
+  if (target === from || target === from + 1) return list;
   const spans = groupSpans(list);
   const own = spans.find((span) => span.start <= from && from <= span.end);
-  const target = Math.max(0, Math.min(slot, list.length));
   if (own.end > own.start && target >= own.start && target <= own.end + 1) {
     const next = list.filter((executor) => executor.id !== id);
     next.splice(target > from ? target - 1 : target, 0, list[from]);

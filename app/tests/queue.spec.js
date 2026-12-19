@@ -63,6 +63,8 @@ test('accounts of one model move inside their group, the whole group moves outsi
   expect(ids(moveCardTo(list, 'second', 0))).toEqual(['second', 'main', 'opus', 'agy']);
   expect(ids(moveCardTo(list, 'agy', 2))).toEqual(['opus', 'agy', 'second', 'main']);
   expect(ids(moveCardTo(list, 'opus', 4))).toEqual(['second', 'main', 'agy', 'opus']);
+  const singles = [list[0], list[1], list[3]];
+  expect(moveCardTo(singles, 'second', 1)).toBe(singles);
 
   expect(ids(stepCard(list, 'second', 1))).toEqual(['opus', 'main', 'second', 'agy']);
   expect(ids(stepCard(list, 'main', 1))).toEqual(['opus', 'agy', 'second', 'main']);
