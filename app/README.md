@@ -113,13 +113,15 @@ Open **Settings → File access**.
 
 - **Read-only.** All tasks run as readers.
 - **Sandbox.** Writers can edit the project within their CLI's sandbox.
-- **Full access.** Writers can run outside the sandbox when the primary agent allows it. [Review the risks](../SECURITY.md#permissions-and-sandbox).
+- **Full access.** New tasks run outside the sandbox by default, including searches and reviews, when the primary agent allows it. [Review the risks](../SECURITY.md#permissions-and-sandbox).
 
 **Write without Codex approval** (off by default, under **Sandbox**) lets Codex start and resume writing subagents in its `workspace-write` mode. It doesn't change Codex's own mode, shell command approvals or other servers. Reconnect MCP or restart Codex if an old session keeps the previous permissions.
 
 ### Full access for one subagent
 
-With **Sandbox** selected, open a subagent, turn on **Full access** and confirm. All models of that subagent can then write outside the project and run commands without confirmation, within your user account's rights. Read-only tasks still can't write.
+With **Sandbox** selected, open a subagent, turn on **Full access** and confirm. All models of that subagent can then write outside the project and run commands without confirmation, within your user account's rights.
+
+With full access enabled globally or on an active card, Codex uses `agent_start` for all new tasks. Each card keeps its own permissions, including on fallback. Explicit read-only restrictions still apply. Reconnect MCP if Codex still shows separate launch tools.
 
 - Changing the main model, program or account clears the permission. A duplicate doesn't inherit it.
 - Codex needs full access for the Primary Agent itself.

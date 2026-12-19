@@ -45,7 +45,7 @@ Use these source commands on macOS, Windows and Linux. macOS also has an optiona
 2. Turn on **Run subagents from Codex** and wait for **Saved**. This adds the `orchestration` MCP server to your Codex configuration.
 3. Start a new Codex session in a repository you're comfortable sharing with the configured provider. Try this prompt.
 
-> Use the AgentProfiles `agent_read` tool with low effort to find the test command for this project. Return the command and the file that defines it. Do not run tests or edit files.
+> Ask an AgentProfiles subagent with low effort to find the test command for this project. Return the command and the file that defines it. Do not run tests or edit files.
 
 Open **History** to inspect the result. For Claude Code, follow the [plugin setup](docs/getting-started.md#use-claude-code). For a terminal-only workflow, start with [the launcher](launcher/README.md).
 

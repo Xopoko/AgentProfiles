@@ -8,6 +8,7 @@ import {
 import { loopbackStrata, localStartCommand, startsLocal } from './local-agents.mjs';
 import { DEFAULT_PARALLEL, isLocalSource, parallelKey, parallelLimit } from './parallel.mjs';
 import { selectLocally } from './local-selector.mjs';
+import { effectiveSandbox } from './task-access.mjs';
 
 export const SUPPORTED_AGENTS = new Set([
   'codex',
@@ -1607,15 +1608,24 @@ export function isModelOfferedByEnabledExecutors(scheme, modelSlug, modelData = 
   return false;
 }
 
+// Discovery usually has no turn metadata. Use configured routes, independent of
+// quotas and CLI availability. Each launch still checks the caller's access.
+export function hasFullAccessRoute(scheme, callerSandbox) {
+  if (orchestrationDisabled(scheme) || scheme.subagents?.enabled === false || scheme.subagents?.sandbox === 'read-only') return false;
+  return collectRouteCandidates(scheme, {}, { gatewayUp: true }).eligible
+    .some(({ executor }) => effectiveSandbox(scheme, executor, false, callerSandbox) === 'full-access');
+}
+
 /**
  * Build the orchestrator instructions and concise `agent_start` tool description
  * from the active v2 scheme: MCP tool syntax, `rules.guide`, and filtered `rules.models`.
  *
  * @param {object} scheme
  * @param {{ codexModelsByHome?: any, copilotProviders?: any, agyModels?: any, gatewayUp?: boolean }} [modelData]
- * @returns {{ instructions: string, startToolDescription: string, offeredModelRules: Array<{ model: string, effort?: string, when?: string }> }}
+ * @param {string} [callerSandbox]
+ * @returns {{ instructions: string, startToolDescription: string, unifiedLaunch?: boolean, offeredModelRules: Array<{ model: string, effort?: string, when?: string }> }}
  */
-export function buildOrchestratorGuidance(scheme, modelData = {}) {
+export function buildOrchestratorGuidance(scheme, modelData = {}, callerSandbox) {
   if (orchestrationDisabled(scheme)) {
     return {
       instructions: ORCHESTRATION_DISABLED_MESSAGE,
@@ -1631,9 +1641,14 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
   const routing = selection?.mode === 'lead'
     ? 'Choose by task fit from ordered profiles. Pass model, matched_tags and a short selection_reason. Set allow_model_fallback=true for suggestions. Ties favor earlier profiles. Omit model if none fit. Availability checked at launch.'
     : 'Launch directly. Omit model unless explicitly requested.';
-  const accessAdvice = 'For external reads pass exact read_dirs to agent_read. Mac readers can request Git HEAD diff/show, ./dev check and ./dev test changed --plan. Set apple_build on each trusted Xcode test/build turn. Request test results, let the worker choose commands. On blocked, address the reported cause before resuming the same id. Never count partial work as verified.';
+  const unifiedLaunch = hasFullAccessRoute(scheme, callerSandbox);
+  const launchAdvice = unifiedLaunch
+    ? 'Use agent_start for every task. Each subagent gets its configured permissions automatically.'
+    : 'Use agent_read for inspection, agent_start for edits or mixed jobs (read_only=true for readers).';
+  const accessAdvice = (unifiedLaunch ? '' : 'For external reads pass exact read_dirs to agent_read. Mac readers can request Git HEAD diff/show, ./dev check and ./dev test changed --plan. ') +
+    'Set apple_build on each trusted Xcode test/build turn. Request test results, let the worker choose commands. On blocked, address the reported cause before resuming the same id. Never count partial work as verified.';
   const effortAdvice = 'Choose effort afresh for each task and follow-up. Honor explicit requests. Use the lowest reliable level for the reasoning and risk involved. Raise it for unresolved uncertainty or failed attempts.';
-  const batchAdvice = 'Batch independent tasks in jobs with shared cwd. Use agent_read for readers, agent_start for edits or mixed jobs (read_only=true for readers). Use wait_sec=300 instead of polling. Jobs allow fallback by default. Pin explicit requests with allow_model_fallback=false.';
+  const batchAdvice = `Batch independent tasks in jobs with shared cwd. ${launchAdvice} Use wait_sec=300 instead of polling. Jobs allow fallback by default. Pin explicit requests with allow_model_fallback=false.`;
   const continuity = 'Keep delegating throughout complex work. At integration, review, testing, fixes and final verification, send remaining independent work back to its owners before doing it yourself. Prefer existing IDs: jobs:[{id,task,effort,phase}] or agent_message; send only the delta. Name owners consistently. Use a different reviewer for independent review. Record decisions and next checks in checkpoint. After compaction, Codex resume or MCP reconnect, call agent_list(context=true) first. Reuse available IDs. Check interrupted work before retrying. Stop when verified.';
   const rawModelRules = Array.isArray(rules.models) ? rules.models : [];
 
@@ -1652,14 +1667,16 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
     return {
       instructions: [
         'You are the Primary Agent. Own key decisions, complex work and integration. Delegate verifiable parts when worthwhile. Check results by risk.',
-        'Batch jobs with shared cwd. Use agent_read for inspection, agent_start for edits or mixed jobs (read_only=true for readers). wait_sec=300 or 0 for parallel work. Wait only for pending IDs.',
+        `Batch jobs with shared cwd. ${launchAdvice} wait_sec=300 or 0 for parallel work. Wait only for pending IDs.`,
         concurrency,
         'Reuse id with delta and fresh effort. Checkpoint decisions. After restart/compaction call agent_list(context=true).',
         `Smart: omit model for the default${defaultModel ? ' ' + JSON.stringify(defaultModel) : ''}. Suggest a better fit from profiles with allow_model_fallback=true (default in jobs). Pin user requests with false. agent_models has notes, history and benchmarks if needed.`,
-        'Honor explicit effort, otherwise choose the lowest reliable level each turn. Pass exact read_dirs for external reads and apple_build on trusted Xcode/Swift writer turns.',
+        'Honor explicit effort, otherwise choose the lowest reliable level each turn. ' +
+          (unifiedLaunch ? 'Use apple_build for trusted Xcode/Swift builds.' : 'Pass exact read_dirs for external reads and apple_build on trusted Xcode/Swift writer turns.'),
         guide,
       ].filter(Boolean).join('\n'),
-      startToolDescription: 'Delegate bounded edits. Retain key work and integration.',
+      startToolDescription: 'Delegate bounded tasks. Retain key work and integration.',
+      unifiedLaunch,
       offeredModelRules,
     };
   }
@@ -1667,13 +1684,14 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
   if (scheme.subagents?.economy === true) {
     return {
       instructions: [
-        'Delegate heavy reading to agent_read, edits to agent_start. Send paths, goal & checks once. Use parts only for one shared task at the same effort. Reuse id for related tasks.',
+        'Send paths, goal & checks once. Use parts only for one shared task at the same effort. Reuse id for related tasks.',
         continuity,
         batchAdvice, concurrency,
         'Handle trivial work directly. Verify key changes and blockers with targeted checks. Skip repeated reads and log dumps.',
         accessAdvice, effortAdvice, !selection && modelLines.length ? modelLines.join('\n') : routing, guide,
       ].filter(Boolean).join('\n'),
-      startToolDescription: 'Delegate edits.',
+      startToolDescription: 'Delegate tasks.',
+      unifiedLaunch,
       offeredModelRules,
     };
   }
@@ -1681,8 +1699,9 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
   // First line stays <= 245 chars because Codex truncates deferred MCP namespace
   // summaries under <tools> at ~250 characters.
   const modelNames = selection ? '' : offeredModelRules.map((r) => r.model).join(', ');
+  const launchTools = unifiedLaunch ? 'agent_start' : 'agent_read (read-only), agent_start (editing)';
   const baseFirst =
-    'Subagent orchestration: agent_models (current choices), agent_read (read-only), agent_start (editing), agent_wait (all/any), agent_message (follow-up), agent_list, agent_stop.';
+    `Subagent orchestration: agent_models (current choices), ${launchTools}, agent_wait (all/any), agent_message (follow-up), agent_list, agent_stop.`;
   const withModels = modelNames ? `${baseFirst} Models: ${modelNames}.` : baseFirst;
   const firstLine = withModels.length <= 245 ? withModels : baseFirst;
 
@@ -1696,16 +1715,14 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
     '',
     '## Tools',
     continuity, batchAdvice, concurrency, accessAdvice, effortAdvice,
-    '- `agent_read`: use for all read-only tasks. Pass cwd, task and wait_sec. This is the only launch tool to use in a read-only sandbox.',
-    '- `agent_start`: launch a write-capable subagent. For a single task without wait_sec it returns `{ id, executor, agent, source, model, effort, level }` immediately.',
+    ...(unifiedLaunch ? [] : ['- `agent_read`: the only launch tool to use in a read-only sandbox.']),
+    '- `agent_start`: for a single task without wait_sec it returns `{ id, executor, agent, source, model, effort, level }` immediately.',
     '- `agent_models`: optional manual refresh after settings change or when the launch tool requests it. Skip for normal delegation.',
     '- `agent_wait`: wait for finished subagents (`mode: "all"` or `"any"`, optional `ids`, `timeout_sec`). Returns final answers for completed agents and progress notes for still-running ones.',
     '- `agent_message`: send a follow-up message on an agent\'s existing thread/session (queued automatically if the agent is still running).',
     '- `agent_list`: list tracked agents and their current status/progress.',
     '- `agent_stop`: cancel a running subagent.',
-    selection
-      ? 'For exploration or review use `agent_read`. Reports are written to `~/.orchestration/reports/<id>.md`.'
-      : 'For exploration or review use `agent_read`. Omit `model` for the default level-1 executor. Reports are written to `~/.orchestration/reports/<id>.md`.',
+    (selection ? '' : 'Omit `model` for the default level-1 executor. ') + 'Reports are written to `~/.orchestration/reports/<id>.md`.',
   ].join('\n');
 
   const sections = [toolUsage];
@@ -1721,7 +1738,7 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
   const instructions = sections.join('\n\n');
 
   const startParts = [
-    'Start a delegated subagent along the orchestration scheme levels. Returns `{ id, executor, agent, source, model, effort, level }` immediately, or the result with wait_sec. For read-only tasks use `agent_read` instead.',
+    'Start a delegated subagent along the orchestration scheme levels. Returns `{ id, executor, agent, source, model, effort, level }` immediately, or the result with wait_sec.',
     batchAdvice,
   ];
   if (selectionAdvice) {
@@ -1736,6 +1753,7 @@ export function buildOrchestratorGuidance(scheme, modelData = {}) {
   return {
     instructions,
     startToolDescription: startParts.join('\n\n'),
+    unifiedLaunch,
     offeredModelRules,
   };
 }

@@ -12,7 +12,7 @@ export function economyTools(tools, mode) {
     agent_stop: 'Cancel and discard queued messages.',
   };
   if (mode === 'smart') {
-    descriptions.agent_start = 'Delegate bounded edits. Reuse the owner by id for follow-ups.';
+    descriptions.agent_start = 'Delegate bounded tasks. Reuse the owner by id for follow-ups.';
     descriptions.agent_models = 'Live refresh or detailed evidence by tag and effort. Skip normal lookups.';
   }
   for (const tool of tools) {

@@ -28,7 +28,9 @@ AgentProfiles never adds the gateway URL to Claude settings on its own. In those
 
 ## Permissions and sandbox
 
-The effective sandbox is computed in [task-access.mjs](launcher/core/task-access.mjs). Read-only wins over any other setting. Full access requires the global policy or a card's `bypassPermissions`, and an MCP caller in workspace-write, read-only or an unknown mode caps it. Full access maps to each CLI's bypass flag, for example `--dangerously-bypass-approvals-and-sandbox` for Codex ([codex.mjs](launcher/runners/codex.mjs)), `--dangerously-skip-permissions` for Claude Code and Antigravity and `--allow-all` for Copilot. Keep it off unless the workspace is disposable.
+With Full access enabled globally or on an active card, the Codex bridge defaults to `agent_start` for every task. A search or review can therefore run commands and modify files with the selected card's permissions. Use the global Read-only setting to enforce a session without edits.
+
+The effective sandbox is computed in [task-access.mjs](launcher/core/task-access.mjs). Explicit read-only restrictions take precedence. Full access requires the global policy or a card's `bypassPermissions`, and an MCP caller in workspace-write, read-only or an unknown mode caps it. Full access maps to each CLI's bypass flag, for example `--dangerously-bypass-approvals-and-sandbox` for Codex ([codex.mjs](launcher/runners/codex.mjs)), `--dangerously-skip-permissions` for Claude Code and Antigravity and `--allow-all` for Copilot. Keep it off unless the workspace is disposable.
 
 The macOS-only FreeHand runner uses `sandbox-exec` with [freehand.sb](launcher/runners/freehand.sb). It denies network access except `localhost:8081`, allows writes to the project root only for writers, and blocks writes to `.git`, `.codex` and `.claude`. Full access skips this sandbox for writers.
 

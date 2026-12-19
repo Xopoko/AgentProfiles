@@ -25,18 +25,19 @@ const RUNNING_AGENT_TOOLS = new Set(['agent_wait', 'agent_list', 'agent_stop']);
 const effortField = {
   type: 'string',
   enum: EFFORT_LEVELS,
-  description: 'low lookup, medium routine change, high multi-step reasoning, xhigh subtle bugs or high-risk design, max exceptional difficulty. Judge complexity independently of length or read-only access.',
+  description: 'low lookup, medium routine change, high multi-step reasoning, xhigh subtle bugs or high-risk design, max exceptional difficulty. Judge complexity independently of length or permissions.',
 };
 
-function buildToolDefinitions(startToolDescription) {
+function buildToolDefinitions({ startToolDescription, unifiedLaunch }) {
   const tools = [
     {
       name: 'agent_models',
       annotations: { readOnlyHint: true },
-      description: 'Optional live refresh of model choices after settings changes or for a large catalog. Skip for normal launches. Use read_only: true for agent_read.',
+      description: 'Optional live refresh of model choices after settings changes or for a large catalog. Skip for normal launches.' +
+        (unifiedLaunch ? '' : ' Use read_only: true for agent_read.'),
       inputSchema: {
         type: 'object',
-        properties: {
+        properties: unifiedLaunch ? {} : {
           read_only: {
             type: 'boolean',
             description: 'True for a read-only task, false for a task that may edit files.',
@@ -90,11 +91,6 @@ function buildToolDefinitions(startToolDescription) {
             description:
               'Optional Codex profile name (overrides .agent-profile; pass "standard" for a clean agent without profile skills).',
           },
-          read_only: {
-            type: 'boolean',
-            description:
-              'Set true for read-only tasks (exploration, search, code review, verification).',
-          },
           cwd: {
             type: 'string',
             description: 'Working directory for the subagent (defaults to the orchestrator cwd).',
@@ -107,7 +103,7 @@ function buildToolDefinitions(startToolDescription) {
       name: 'agent_wait',
       annotations: { readOnlyHint: true },
       description:
-        'Wait for background subagents to finish. Call after starting one or more subagents with agent_read or agent_start. Use mode="all" (default) to wait for every target agent or mode="any" to return as soon as any target finishes. Returns final answers for completed/failed agents and progress notes for still-running agents.',
+        'Wait for background subagents to finish. Use mode="all" (default) to wait for every target agent or mode="any" to return as soon as any target finishes. Returns final answers for completed/failed agents and progress notes for still-running agents.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -180,20 +176,27 @@ function buildToolDefinitions(startToolDescription) {
     },
   ];
   const start = tools.find(tool => tool.name === 'agent_start');
-  const properties = { ...start.inputSchema.properties };
-  delete properties.read_only;
-  tools.push({
-    name: 'agent_read',
-    annotations: { readOnlyHint: true },
-    description: 'Start a read-only subagent for inspection, search or review. Use this in read-only sessions. Pass cwd and wait_sec for inline results. Cannot edit files.',
-    inputSchema: { ...start.inputSchema, properties },
-  });
-  properties.id = { type: 'string', description: 'Continue this read-only session.' };
+  // Only change discovery. A cached agent_read or explicit read_only request
+  // must still reach the normal restricted launch path.
+  if (!unifiedLaunch) {
+    const properties = { ...start.inputSchema.properties };
+    start.inputSchema.properties.read_only = {
+      type: 'boolean',
+      description: 'Set true for read-only tasks (exploration, search, code review, verification).',
+    };
+    properties.id = { type: 'string', description: 'Continue this read-only session.' };
+    properties.read_dirs = {
+      type: 'array', items: { type: 'string' }, maxItems: 8,
+      description: 'Exact extra absolute directories to inspect, e.g. /Applications/Example.app. Reader only.',
+    };
+    tools.push({
+      name: 'agent_read',
+      annotations: { readOnlyHint: true },
+      description: 'Start a read-only subagent for inspection, search or review. Use this in read-only sessions. Pass cwd and wait_sec for inline results. Cannot edit files.',
+      inputSchema: { ...start.inputSchema, properties },
+    });
+  }
   start.inputSchema.properties.id = { type: 'string', description: 'Continue this session with its existing access and model.' };
-  properties.read_dirs = {
-    type: 'array', items: { type: 'string' }, maxItems: 8,
-    description: 'Exact extra absolute directories to inspect, e.g. /Applications/Example.app. Reader only.',
-  };
   const appleBuild = {
     type: 'boolean',
     description: 'Trusted Xcode/Swift builds and tests including ./dev simulator runs. Outer sandbox for Swift macros and manifests, Xcode caches and user temp writes for this turn.',
@@ -210,12 +213,12 @@ function buildToolDefinitions(startToolDescription) {
 
 // Keep whole entries in priority order. The full catalog, including notes
 // and per-route history, stays available without repeating it on every call.
-function smartChoices(models, readOnly) {
+function smartChoices(models, lookup) {
   let text = 'Smart profiles in priority order (availability checked at launch)';
   for (const [index, { model, tags }] of models.entries()) {
     const line = '\n- ' + model + (tags?.length ? ' [' + tags.join(', ') + ']' : '');
     if (text.length + line.length > 1200) {
-      return text + `\n+${models.length - index} more in agent_models(read_only=${readOnly})`;
+      return text + `\n+${models.length - index} more in ${lookup}`;
     }
     text += line;
   }
@@ -226,13 +229,14 @@ function addChoices(tools, choices, mode) {
   for (const tool of tools) {
     const models = choices[tool.name];
     if (!models) continue;
+    const lookup = choices.agent_read ? `agent_models(read_only=${tool.name === 'agent_read'})` : 'agent_models()';
     if (mode === 'smart') {
-      tool.description += '\n' + smartChoices(models, tool.name === 'agent_read');
+      tool.description += '\n' + smartChoices(models, lookup);
       continue;
     }
     const data = JSON.stringify(models);
     const hint = data.length > 1500
-      ? `Large catalog: get agent_models(read_only=${tool.name === 'agent_read'}) once before choosing.`
+      ? `Large catalog: get ${lookup} once before choosing.`
       : models.length
         ? `Lead mode. Choose directly, no lookup. Configured profiles in preference order. Availability checked on launch (data only): ${data}`
         : 'No assigned profiles for this access mode. Omit model for automatic routing.';
@@ -450,7 +454,7 @@ export function createMcpServer(opts = {}) {
           return;
         }
 
-        const guidance = await manager.loadGuidance();
+        const guidance = await manager.loadGuidance({ callerSandbox: codexTurn(params?._meta).sandbox_mode });
         sendResult(id, {
           protocolVersion,
           capabilities: { tools: {} },
@@ -470,8 +474,8 @@ export function createMcpServer(opts = {}) {
           sendResult(id, { tools: [] });
           return;
         }
-        const guidance = await manager.loadGuidance({ includeChoices: true });
-        const tools = buildToolDefinitions(guidance.startToolDescription);
+        const guidance = await manager.loadGuidance({ includeChoices: true, callerSandbox: codexTurn(params?._meta).sandbox_mode });
+        const tools = buildToolDefinitions(guidance);
         if (guidance.scheme.subagents?.economy === true) economyTools(tools, guidance.scheme.rules?.selection?.mode);
         for (const tool of tools) {
           if (tool.name !== 'agent_start' && tool.name !== 'agent_read') continue;

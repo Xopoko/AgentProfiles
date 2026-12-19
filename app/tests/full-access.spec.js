@@ -47,9 +47,11 @@ test('full access needs a confirmation, marks the card, and goes away at once or
   const dialog = page.getByRole('alertdialog', { name: 'Включить полный доступ?' });
   const saved = async () => savedCard(await lastSaved(page), 'codex-main');
 
+  await expect(toggle).not.toHaveAccessibleDescription(/По умолчанию/);
   await toggle.click();
   await expect(dialog).toContainText('в том числе вне проекта');
   await expect(dialog).toContainText('Удалять файлы');
+  await expect(dialog).toContainText('«Только чтение» сохраняется');
   await expect(dialog.getByRole('button', { name: 'Отмена' })).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
@@ -61,6 +63,7 @@ test('full access needs a confirmation, marks the card, and goes away at once or
     await toggle.click();
     await dialog.getByRole('button', { name: 'Включить' }).click();
     await expect(mark).toHaveText('Полный доступ');
+    await expect(toggle).toHaveAccessibleDescription(/По умолчанию.*вне проекта/);
     await expect.poll(async () => (await saved())?.bypassPermissions).toBe(true);
   };
   await allow();

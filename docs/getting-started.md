@@ -22,10 +22,10 @@ Existing settings, including `CODEX_SUBAGENTS_*` variables, can change that star
 
 1. Install the Codex CLI and sign in with `codex login` if needed.
 2. In AgentProfiles, open **Subagents → Accounts → Programs**. Turn on **Run subagents from Codex** and wait for **Saved**.
-3. Start a new Codex session in the AgentProfiles repository. Ask it to call `agent_models` with `read_only: true` and list the available readers. This checks the MCP connection without launching a subagent.
+3. Start a new Codex session in the AgentProfiles repository. Ask it to call `agent_models` and list the available models. This checks the MCP connection without launching a subagent.
 4. Try the following prompt.
 
-> Use agent_read with low effort to find the test script in launcher/package.json. Tell me the npm command to run it from the repository root. Do not run tests or edit files.
+> Ask an AgentProfiles subagent with low effort to find the test script in launcher/package.json. Tell me the npm command to run it from the repository root. Do not run tests or edit files.
 
 If the call returns a running task ID, ask Codex to wait for it with `agent_wait`. The answer should include `npm --prefix launcher test`. Open **History**, select the run and check its model, access and result.
 

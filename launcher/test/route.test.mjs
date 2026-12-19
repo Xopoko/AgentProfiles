@@ -412,6 +412,7 @@ describe('model preferences and source order', () => {
   it('lists assigned profiles in tool descriptions without limits, network, catalogs or CLIs', async () => {
     const now = 1_000_000;
     const scheme = taggedScheme();
+    scheme.subagents.sandbox = 'workspace-write';
     const { selection } = scheme.rules;
     scheme.subagents.levels[2].executors[0].model = 'strata/qwen4';
     scheme.sources[0].reservePercent = 20;

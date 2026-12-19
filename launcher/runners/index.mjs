@@ -9,6 +9,7 @@ import {
   ORCHESTRATION_DISABLED_MESSAGE,
   agentPool,
   assignedSelectionModels,
+  hasFullAccessRoute,
   parallelLimits,
   primaryChooses,
   buildOrchestratorGuidance,
@@ -357,7 +358,7 @@ export class AgentManager {
   /**
    * Load the latest scheme + model data and build orchestrator guidance.
    */
-  async loadGuidance({ includeChoices = false } = {}) {
+  async loadGuidance({ includeChoices = false, callerSandbox } = {}) {
     const scheme = await this._currentScheme();
     if (orchestrationDisabled(scheme)) {
       return { scheme, modelData: {}, ...buildOrchestratorGuidance(scheme) };
@@ -366,10 +367,14 @@ export class AgentManager {
     if (includeChoices && primaryChooses(scheme.rules?.selection?.mode) && scheme.subagents?.enabled !== false) {
       const choices = readOnly => assignedSelectionModels(scheme, { readOnly })
         .map(({ routes, ...profile }) => profile);
+      const guidance = buildOrchestratorGuidance(scheme, {}, callerSandbox);
       return {
         scheme,
-        ...buildOrchestratorGuidance(scheme),
-        choices: { agent_read: choices(true), agent_start: choices(false) },
+        ...guidance,
+        choices: {
+          ...(!guidance.unifiedLaunch && { agent_read: choices(true) }),
+          agent_start: choices(false),
+        },
       };
     }
     const modelData = await loadRoutingModelData(scheme, this.ctx, {
@@ -379,7 +384,7 @@ export class AgentManager {
     return {
       scheme,
       modelData,
-      ...buildOrchestratorGuidance(scheme, modelData),
+      ...buildOrchestratorGuidance(scheme, modelData, callerSandbox),
     };
   }
 
@@ -438,7 +443,10 @@ export class AgentManager {
     // while already-running agents keep their snapshot.
     const scheme = await this._currentScheme();
     if (orchestrationDisabled(scheme)) throw new Error(ORCHESTRATION_DISABLED_MESSAGE);
-    const readOnly = wantsReadOnly || scheme.subagents?.sandbox === 'read-only';
+    // Codex can reveal a read-only turn only after caching a single launch
+    // tool. Restrict new tasks before routing so writer-only cards stay out.
+    const readOnly = wantsReadOnly || scheme.subagents?.sandbox === 'read-only' ||
+      (callerSandbox === 'read-only' && hasFullAccessRoute(scheme));
     if (!readOnly && callerSandbox !== undefined) {
       await checkWriterScope(callerSandbox, scheme, this.defaultCwd, cwd, this.opts.automaticWriters);
     }
@@ -1298,7 +1306,8 @@ export class AgentManager {
     const budget = Math.max(48, Math.min(180, Math.floor(2400 / Math.max(1, agents.length))));
     return { checkpoint: this.checkpoint, agents: agents.map(a => ({
       id: a.id, name: short(a.name, 64), model: a.route.model, status: a.status,
-      access: a.readOnly ? 'read' : 'write', phase: a.effortTurns.at(-1)?.phase,
+      access: a.readOnly ? 'read' : a.sandbox === 'full-access' ? 'full-access' : 'write',
+      phase: a.effortTurns.at(-1)?.phase,
       turns: a.effortTurns.length, reusable: Boolean(a.threadId) && !a.resumeError,
       ...(a.resumeError && { notice: a.resumeError }),
       ...(!a.files.length && a.owner && { task: short(a.task, Math.min(100, budget)) }),

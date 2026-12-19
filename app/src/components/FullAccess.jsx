@@ -83,7 +83,7 @@ export function FullAccess({ executor, sandbox, codexLead, title, onChange }) {
   }
 
   const hint = over ? overHint(over, personal) : [
-    t('editor.accessHint'),
+    t(personal ? 'editor.accessHint' : 'editor.accessConfirmText'),
     codexLead ? t('editor.accessHintCodex') : executor.agent === 'claude-code' ? t('editor.accessHintClaude') : '',
   ].filter(Boolean).join(' ');
   return (

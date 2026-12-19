@@ -142,7 +142,7 @@ Other `subagents` flags are `economy` (compact tool set and reports, see the [Co
 
 ## Access modes
 
-`subagents.sandbox` sets writer access to `workspace-write` (default), `full-access` or `read-only`.
+`subagents.sandbox` sets default subagent access to `workspace-write` (default), `full-access` or `read-only`.
 
 `bypassPermissions: true` on an executor grants `full-access` to every writing model of that card while the global mode is `workspace-write`. It is off by default. `agent_read`, tasks with `read_only: true` and global `read-only` keep their restrictions. The MCP server grants full access only when Codex metadata reports `danger-full-access`. Task text and tool arguments never grant it. Tool auto-approval is configured separately. The rule is implemented in `effectiveSandbox` (`launcher/core/task-access.mjs`).
 
@@ -357,6 +357,8 @@ Exports of `launcher/core/index.mjs` used by the window.
 ## Codex MCP server
 
 `launcher/mcp.mjs` serves the Codex orchestrator. Its managed block in `config.toml` is set and removed by the "Run subagents from Codex" toggle, under **Subagents → Accounts → Programs**. Child agents get `ORCHESTRATION_DEPTH=1`, and the server exposes no tools to them. The server description includes `rules.guide` and the model selection rules.
+
+With global full access or an eligible full-access card, MCP advertises one launch tool, `agent_start`, for all tasks including reviews. It omits `agent_read` and `read_only` from the descriptions and schemas below. A restricted Codex mode reported during discovery keeps the separate tools. Each launch checks the actual caller and selected card again.
 
 | Tool | Parameters | Purpose |
 | --- | --- | --- |
