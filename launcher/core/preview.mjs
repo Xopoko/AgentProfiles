@@ -3,7 +3,7 @@
 import { antigravityQuotaGroup, antigravityQuotaWindows, assembleReserveSnapshot, resolveReserveAccounts } from './reserve.mjs';
 import { createContext } from './paths.mjs';
 import { smartSnapshot, routeEvidence } from './smart.mjs';
-import { executorNeedsGateway, orchestrationDisabled, planRoute, planningState } from './route.mjs';
+import { executorNeedsGateway, launchAccess, orchestrationDisabled, planRoute, planningState } from './route.mjs';
 import { startsLocal } from './local-agents.mjs';
 import { readUsage } from './scheme.mjs';
 
@@ -152,9 +152,10 @@ export async function previewRoutes(scheme, opts = {}) {
     state.reserveSnapshot ??= assembleReserveSnapshot(await resolveReserveAccounts(ctx, scheme.sources ?? []), null);
     return state;
   });
-  const entries = await Promise.all(Object.entries(KINDS).map(async ([kind, task]) => {
+  const entries = await Promise.all(Object.entries(KINDS).map(async ([kind, scope]) => {
     try {
       const state = await prepared;
+      const task = scope.readOnly && launchAccess(scheme).mixedAccess ? { ...scope, excludeFullAccess: true } : scope;
       const plan = planRoute(scheme, task, state);
       const result = compactPlan(plan);
       if (plan.ok) result.next = nextPlan(scheme, task, state, plan, status);

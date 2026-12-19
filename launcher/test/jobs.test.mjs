@@ -327,10 +327,10 @@ describe('economy jobs batches', { timeout: 30_000 }, () => {
     assert.ok(asyncBatch.agents[0].id && !asyncBatch.agents[0].answer);
   });
 
-  it('advertises one launch tool for global or active card full access across routing modes', async t => {
+  it('advertises one launch tool only when every active card has full access', async t => {
     const { scheme, request } = await harness(t);
     const { subagents, rules } = scheme;
-    const [card] = subagents.levels[0].executors;
+    const [card, other] = subagents.levels[0].executors;
     const { selection } = rules;
     rules.guide = 'Check the final result.';
     selection.models[1].tags = ['x'.repeat(1600)];
@@ -346,7 +346,7 @@ describe('economy jobs batches', { timeout: 30_000 }, () => {
       rules.selection = mode ? { ...selection, mode } : undefined;
       subagents.economy = economy;
       subagents.sandbox = global ? 'full-access' : 'workspace-write';
-      card.bypassPermissions = !global;
+      card.bypassPermissions = other.bypassPermissions = !global;
       const { instructions, tools } = await discover();
       assert.match(instructions, /agent_start for every task/);
       assert.match(instructions, /Check the final result/);
@@ -361,7 +361,7 @@ describe('economy jobs batches', { timeout: 30_000 }, () => {
     assert.ok(await hasReader('read-only'));
     assert.ok(await hasReader('workspace-write'));
     for (const [object, key, value] of [
-      [card, 'off', true], [card, 'tasks', 'read-only'], [scheme.sources[0], 'off', true],
+      [card, 'tasks', 'read-only'], [scheme.sources[0], 'off', true],
       [subagents, 'sandbox', 'read-only'], [card, 'bypassPermissions', false],
     ]) {
       const original = object[key];
@@ -370,9 +370,50 @@ describe('economy jobs batches', { timeout: 30_000 }, () => {
       object[key] = original;
     }
     assert.equal(await hasReader('danger-full-access'), false);
-    subagents.sandbox = 'full-access';
-    for (const executor of subagents.levels[0].executors) executor.tasks = 'read-only';
+    other.bypassPermissions = false;
+    other.off = true;
+    assert.equal(await hasReader(), false);
+    other.off = false;
+    scheme.sources.push({ ...scheme.sources[0], id: 'alternate', off: true });
+    other.source = 'alternate';
+    assert.equal(await hasReader(), false);
+    scheme.sources[1].off = false;
     assert.ok(await hasReader());
+    subagents.sandbox = 'full-access';
+    other.tasks = 'read-only';
+    assert.ok(await hasReader());
+  });
+
+  it('keeps full-access cards out of mixed reader catalogs and routes', async t => {
+    const { scheme, request, raw, call, turns } = await harness(t);
+    scheme.subagents.levels[0].executors[0].bypassPermissions = true;
+    scheme.rules.selection.fallback = SOL;
+    const meta = { 'x-codex-turn-metadata': { sandbox_mode: 'danger-full-access' } };
+    for (const mode of ['lead', 'smart']) {
+      scheme.rules.selection.mode = mode;
+      scheme.subagents.economy = mode === 'smart';
+      const { instructions } = await request('initialize');
+      assert.match(instructions, /agent_start without read_only.*Full access.*gpt-6\.2-sol.*agent_read/);
+      const { tools } = await request('tools/list');
+      const reader = tools.find(t => t.name === 'agent_read');
+      const start = tools.find(t => t.name === 'agent_start');
+      assert.ok(reader.annotations.readOnlyHint && reader.description.includes(TERRA));
+      assert.ok(!reader.description.includes(SOL) && start.description.includes(SOL));
+      assert.ok(start.inputSchema.properties.jobs.items.properties.read_only);
+      const catalog = await call('agent_models', { read_only: true }, meta);
+      assert.deepEqual(catalog.models.map(m => m.model), [TERRA]);
+    }
+
+    const task = { task: 'Review changes', effort: 'low', wait_sec: 5 };
+    assert.equal((await call('agent_read', task, meta)).model, TERRA);
+    assert.equal((await call('agent_read', task)).model, TERRA);
+    const pinned = await raw('agent_read', { ...task, model: SOL }, meta);
+    assert.ok(pinned.isError);
+    assert.match(pinned.content[0].text, /agent_start/);
+    assert.ok(turns.every(o => o.readOnly && o.model === TERRA));
+    const full = await call('agent_start', task, meta);
+    assert.equal(full.model, SOL);
+    assert.equal(turns.at(-1).sandbox, 'full-access');
   });
 
   it('applies the selected card’s access to reviews and batches while honoring explicit restrictions', async t => {
@@ -382,11 +423,12 @@ describe('economy jobs batches', { timeout: 30_000 }, () => {
     card.bypassPermissions = true;
     const meta = { 'x-codex-turn-metadata': { sandbox_mode: 'danger-full-access' } };
     const job = { task: 'Review the code', effort: 'low', phase: 'review', model: SOL };
-    const jobs = [job, { ...job, model: TERRA }, { ...job, read_only: true }];
+    const jobs = [job, { ...job, model: TERRA }, { ...job, model: TERRA, read_only: true }];
     const batch = await call('agent_start', { jobs }, meta);
     const { agents } = await call('agent_list', { context: true }, meta);
     const byJob = records => batch.agents.map(({ id }) => records.find(a => (a.agentId ?? a.id) === id));
     assert.deepEqual(byJob(agents).map(a => a.access), ['full-access', 'write', 'read']);
+    assert.deepEqual(byJob(agents).map(a => a.model), [SOL, TERRA, TERRA]);
     assert.deepEqual(byJob(turns).map(o => o.sandbox), ['full-access', 'workspace-write', 'read-only']);
     card.bypassPermissions = false;
     scheme.subagents.sandbox = 'full-access';

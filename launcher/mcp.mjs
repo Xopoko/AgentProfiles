@@ -28,7 +28,7 @@ const effortField = {
   description: 'low lookup, medium routine change, high multi-step reasoning, xhigh subtle bugs or high-risk design, max exceptional difficulty. Judge complexity independently of length or permissions.',
 };
 
-function buildToolDefinitions({ startToolDescription, unifiedLaunch }) {
+function buildToolDefinitions({ startToolDescription, unifiedLaunch, mixedAccess }) {
   const tools = [
     {
       name: 'agent_models',
@@ -182,7 +182,8 @@ function buildToolDefinitions({ startToolDescription, unifiedLaunch }) {
     const properties = { ...start.inputSchema.properties };
     start.inputSchema.properties.read_only = {
       type: 'boolean',
-      description: 'Set true for read-only tasks (exploration, search, code review, verification).',
+      description: mixedAccess ? 'Select a reader from the agent_read catalog. Omit for Full access.' :
+        'Set true for read-only tasks (exploration, search, code review, verification).',
     };
     properties.id = { type: 'string', description: 'Continue this read-only session.' };
     properties.read_dirs = {
@@ -525,7 +526,9 @@ export function createMcpServer(opts = {}) {
           const manager = await forThread(parentThreadId);
           if (closed) return;
           if (toolName === 'agent_models') {
-            const choices = await manager.selectionCatalog(args, { signal: controller.signal });
+            const choices = await manager.selectionCatalog(args, {
+              signal: controller.signal, callerSandbox: turn.sandbox_mode,
+            });
             sendResult(id, okToolResult(choices, true));
             return;
           }

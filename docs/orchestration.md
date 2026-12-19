@@ -358,7 +358,7 @@ Exports of `launcher/core/index.mjs` used by the window.
 
 `launcher/mcp.mjs` serves the Codex orchestrator. Its managed block in `config.toml` is set and removed by the "Run subagents from Codex" toggle, under **Subagents → Accounts → Programs**. Child agents get `ORCHESTRATION_DEPTH=1`, and the server exposes no tools to them. The server description includes `rules.guide` and the model selection rules.
 
-With global full access or an eligible full-access card, MCP advertises one launch tool, `agent_start`, for all tasks including reviews. It omits `agent_read` and `read_only` from the descriptions and schemas below. A restricted Codex mode reported during discovery keeps the separate tools. Each launch checks the actual caller and selected card again.
+MCP omits `agent_read` and `read_only` only when every active card has full access. With a mix of permissions, the primary agent uses `agent_start` without `read_only` for full-access cards, including for searches and reviews. Other cards keep the usual read/write choice. The reader catalog and fallback routes exclude full-access cards in this mode. Disabled cards and sources do not count, while an active card dedicated to reading keeps both tools available. Each launch checks the actual caller and selected card again.
 
 | Tool | Parameters | Purpose |
 | --- | --- | --- |

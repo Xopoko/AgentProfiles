@@ -94,6 +94,18 @@ describe('route preview', () => {
     });
   });
 
+  it('previews the available readers and their fallback by card even for a shared model', () =>
+    withHome(async (opts) => {
+      const config = scheme();
+      config.subagents.levels[0].executors[0].bypassPermissions = true;
+      const { writers, readOnly } = await previewRoutes(config, {
+        ...opts, status: { services: { gateway: { up: true } } },
+      });
+      assert.equal(writers.executor, 'codex-second');
+      assert.equal(readOnly.executor, 'codex-main');
+      assert.equal(readOnly.next.executor, 'claude-local');
+    }));
+
   it('passes over accounts the last status read as used up, even before any runner mark', async () => {
     await withHome(async (opts) => {
       const iso = (ms) => new Date(ms).toISOString();

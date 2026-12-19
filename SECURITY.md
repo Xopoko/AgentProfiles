@@ -28,7 +28,7 @@ AgentProfiles never adds the gateway URL to Claude settings on its own. In those
 
 ## Permissions and sandbox
 
-With Full access enabled globally or on an active card, the Codex bridge defaults to `agent_start` for every task. A search or review can therefore run commands and modify files with the selected card's permissions. Use the global Read-only setting to enforce a session without edits.
+The Codex bridge advertises a single launch tool only when every active card has Full access. In a mixed queue, `agent_read` and jobs marked `read_only` use the restricted pool. Full-access cards use `agent_start` even for searches and reviews, which can therefore run commands and modify files. Use the global Read-only setting to enforce a session without edits.
 
 The effective sandbox is computed in [task-access.mjs](launcher/core/task-access.mjs). Explicit read-only restrictions take precedence. Full access requires the global policy or a card's `bypassPermissions`, and an MCP caller in workspace-write, read-only or an unknown mode caps it. Full access maps to each CLI's bypass flag, for example `--dangerously-bypass-approvals-and-sandbox` for Codex ([codex.mjs](launcher/runners/codex.mjs)), `--dangerously-skip-permissions` for Claude Code and Antigravity and `--allow-all` for Copilot. Keep it off unless the workspace is disposable.
 

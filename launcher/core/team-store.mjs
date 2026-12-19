@@ -21,7 +21,7 @@ const routeFields = [
   'agent', 'executor', 'source', 'model', 'cliModel', 'effort', 'supportedEfforts',
   'substituted', 'requestedModel', 'selectionPlan', 'level', 'levelId',
 ];
-const taskFields = ['model', 'effort', 'allowModelFallback', 'matchedTags', 'selectionReason', 'alternativeModels'];
+const taskFields = ['model', 'effort', 'allowModelFallback', 'matchedTags', 'selectionReason', 'alternativeModels', 'excludeFullAccess'];
 
 export function sessionIdentity(ctx, executor, source) {
   const home = { codex: ctx.codexHome, 'claude-code': ctx.claudeConfigDir, copilot: ctx.copilotHome };

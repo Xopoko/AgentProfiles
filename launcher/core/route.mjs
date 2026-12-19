@@ -1067,8 +1067,10 @@ function collectRouteCandidates(scheme, task, envState) {
       }
 
       const scope = exec.tasks || 'all';
-      if (scope === 'writers' && readOnly) {
-        skip('tasks-mismatch', { tasks: scope });
+      const fullAccessOnly = task?.excludeFullAccess && scope !== 'read-only' &&
+        effectiveSandbox(scheme, exec, false) === 'full-access';
+      if (readOnly && (scope === 'writers' || fullAccessOnly)) {
+        skip('tasks-mismatch', { tasks: 'writers' });
         continue;
       }
       if (scope === 'read-only' && !readOnly) {
@@ -1521,7 +1523,7 @@ export async function routeTask(task = {}, opts = {}) {
   const selection = scheme.rules?.selection;
   // Defer observation until dispatch, reusing this launch's existing probes.
   if (selection?.mode === 'smart') {
-    opts.observeSmart?.(() => availableSelectionModels(scheme, { readOnly: task.readOnly }, state));
+    opts.observeSmart?.(() => availableSelectionModels(scheme, task, state));
   }
   if (selection || opts.gatewayUp !== undefined) {
     if (
@@ -1610,10 +1612,24 @@ export function isModelOfferedByEnabledExecutors(scheme, modelSlug, modelData = 
 
 // Discovery usually has no turn metadata. Use configured routes, independent of
 // quotas and CLI availability. Each launch still checks the caller's access.
-export function hasFullAccessRoute(scheme, callerSandbox) {
-  if (orchestrationDisabled(scheme) || scheme.subagents?.enabled === false || scheme.subagents?.sandbox === 'read-only') return false;
-  return collectRouteCandidates(scheme, {}, { gatewayUp: true }).eligible
-    .some(({ executor }) => effectiveSandbox(scheme, executor, false, callerSandbox) === 'full-access');
+export function launchAccess(scheme, callerSandbox) {
+  const separate = { unifiedLaunch: false, mixedAccess: false, fullAccessModels: [] };
+  if (orchestrationDisabled(scheme) || scheme.subagents?.enabled === false || scheme.subagents?.sandbox === 'read-only') return separate;
+  const { eligible, skipped } = collectRouteCandidates(scheme, {}, { gatewayUp: true });
+  // Keep the advertised reader pool when the client omits the mode. This
+  // only filters candidates. Actual sandbox checks still receive 'unknown'.
+  const mode = callerSandbox === 'unknown' ? undefined : callerSandbox;
+  const full = eligible.filter(({ executor }) => effectiveSandbox(scheme, executor, false, mode) === 'full-access');
+  if (!full.length) return separate;
+  // The writer query skipped active read-only cards. They still need agent_read.
+  const unifiedLaunch = full.length === eligible.length && !skipped.some(item => item.reason === 'tasks-mismatch');
+  // The same model can be assigned to more than one account. Only label
+  // models exclusive to full-access cards. Routing always checks the card.
+  const models = cards => uniqueModels(cards.flatMap(({ executor }) =>
+    [executor.model, ...(executor.models ?? [])]).map(model => resolveModelAlias(model)));
+  const ordinary = new Set(models(eligible.filter(card => !full.includes(card))).map(modelKey));
+  const fullAccessModels = unifiedLaunch ? [] : models(full).filter(model => !ordinary.has(modelKey(model)));
+  return { unifiedLaunch, mixedAccess: !unifiedLaunch, fullAccessModels };
 }
 
 /**
@@ -1623,7 +1639,7 @@ export function hasFullAccessRoute(scheme, callerSandbox) {
  * @param {object} scheme
  * @param {{ codexModelsByHome?: any, copilotProviders?: any, agyModels?: any, gatewayUp?: boolean }} [modelData]
  * @param {string} [callerSandbox]
- * @returns {{ instructions: string, startToolDescription: string, unifiedLaunch?: boolean, offeredModelRules: Array<{ model: string, effort?: string, when?: string }> }}
+ * @returns {{ instructions: string, startToolDescription: string, unifiedLaunch?: boolean, mixedAccess?: boolean, fullAccessModels?: string[], offeredModelRules: Array<{ model: string, effort?: string, when?: string }> }}
  */
 export function buildOrchestratorGuidance(scheme, modelData = {}, callerSandbox) {
   if (orchestrationDisabled(scheme)) {
@@ -1641,10 +1657,14 @@ export function buildOrchestratorGuidance(scheme, modelData = {}, callerSandbox)
   const routing = selection?.mode === 'lead'
     ? 'Choose by task fit from ordered profiles. Pass model, matched_tags and a short selection_reason. Set allow_model_fallback=true for suggestions. Ties favor earlier profiles. Omit model if none fit. Availability checked at launch.'
     : 'Launch directly. Omit model unless explicitly requested.';
-  const unifiedLaunch = hasFullAccessRoute(scheme, callerSandbox);
+  const access = launchAccess(scheme, callerSandbox);
+  const { unifiedLaunch, mixedAccess, fullAccessModels } = access;
+  const fullAccessHint = fullAccessModels.length ? ' ' + JSON.stringify(fullAccessModels) : '';
   const launchAdvice = unifiedLaunch
     ? 'Use agent_start for every task. Each subagent gets its configured permissions automatically.'
-    : 'Use agent_read for inspection, agent_start for edits or mixed jobs (read_only=true for readers).';
+    : mixedAccess
+      ? `Always use agent_start without read_only for Full access cards${fullAccessHint}, including searches and reviews. For other cards use agent_read for inspection, agent_start for edits or mixed jobs (read_only=true for readers).`
+      : 'Use agent_read for inspection, agent_start for edits or mixed jobs (read_only=true for readers).';
   const accessAdvice = (unifiedLaunch ? '' : 'For external reads pass exact read_dirs to agent_read. Mac readers can request Git HEAD diff/show, ./dev check and ./dev test changed --plan. ') +
     'Set apple_build on each trusted Xcode test/build turn. Request test results, let the worker choose commands. On blocked, address the reported cause before resuming the same id. Never count partial work as verified.';
   const effortAdvice = 'Choose effort afresh for each task and follow-up. Honor explicit requests. Use the lowest reliable level for the reasoning and risk involved. Raise it for unresolved uncertainty or failed attempts.';
@@ -1676,7 +1696,7 @@ export function buildOrchestratorGuidance(scheme, modelData = {}, callerSandbox)
         guide,
       ].filter(Boolean).join('\n'),
       startToolDescription: 'Delegate bounded tasks. Retain key work and integration.',
-      unifiedLaunch,
+      ...access,
       offeredModelRules,
     };
   }
@@ -1691,7 +1711,7 @@ export function buildOrchestratorGuidance(scheme, modelData = {}, callerSandbox)
         accessAdvice, effortAdvice, !selection && modelLines.length ? modelLines.join('\n') : routing, guide,
       ].filter(Boolean).join('\n'),
       startToolDescription: 'Delegate tasks.',
-      unifiedLaunch,
+      ...access,
       offeredModelRules,
     };
   }
@@ -1699,7 +1719,7 @@ export function buildOrchestratorGuidance(scheme, modelData = {}, callerSandbox)
   // First line stays <= 245 chars because Codex truncates deferred MCP namespace
   // summaries under <tools> at ~250 characters.
   const modelNames = selection ? '' : offeredModelRules.map((r) => r.model).join(', ');
-  const launchTools = unifiedLaunch ? 'agent_start' : 'agent_read (read-only), agent_start (editing)';
+  const launchTools = unifiedLaunch ? 'agent_start' : 'agent_read (read-only), agent_start';
   const baseFirst =
     `Subagent orchestration: agent_models (current choices), ${launchTools}, agent_wait (all/any), agent_message (follow-up), agent_list, agent_stop.`;
   const withModels = modelNames ? `${baseFirst} Models: ${modelNames}.` : baseFirst;
@@ -1753,7 +1773,7 @@ export function buildOrchestratorGuidance(scheme, modelData = {}, callerSandbox)
   return {
     instructions,
     startToolDescription: startParts.join('\n\n'),
-    unifiedLaunch,
+    ...access,
     offeredModelRules,
   };
 }

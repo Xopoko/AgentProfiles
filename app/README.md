@@ -121,7 +121,7 @@ Open **Settings → File access**.
 
 With **Sandbox** selected, open a subagent, turn on **Full access** and confirm. All models of that subagent can then write outside the project and run commands without confirmation, within your user account's rights.
 
-With full access enabled globally or on an active card, Codex uses `agent_start` for all new tasks. Each card keeps its own permissions, including on fallback. Explicit read-only restrictions still apply. Reconnect MCP if Codex still shows separate launch tools.
+Codex uses a single launch tool, `agent_start`, only when every active card has full access. In a mixed queue it uses `agent_start` for full-access cards, even for searches and reviews. For the other cards it chooses read or write access per task. Disabled cards and accounts do not count. Reconnect MCP after changes if Codex still shows the previous tools.
 
 - Changing the main model, program or account clears the permission. A duplicate doesn't inherit it.
 - Codex needs full access for the Primary Agent itself.

@@ -9,7 +9,7 @@ import {
   ORCHESTRATION_DISABLED_MESSAGE,
   agentPool,
   assignedSelectionModels,
-  hasFullAccessRoute,
+  launchAccess,
   parallelLimits,
   primaryChooses,
   buildOrchestratorGuidance,
@@ -249,7 +249,7 @@ function compareChoices(agent, available, agents) {
     }
   };
   let assigned;
-  const profiles = () => assigned ??= assignedSelectionModels(agent.schemeSnapshot, { readOnly: agent.readOnly });
+  const profiles = () => assigned ??= assignedSelectionModels(agent.schemeSnapshot, agent.routingTask);
   agent.comparison = measure(1, () => classifyTaskV1(agent.task, profiles()));
   agent.comparisonV2 = measure(2, () => {
     const active = new Map(available().map(profile => [profile.model, profile.routes[0]]));
@@ -365,9 +365,10 @@ export class AgentManager {
     }
     // Keep the tool prefix stable across turns. agent_models fetches fresh evidence.
     if (includeChoices && primaryChooses(scheme.rules?.selection?.mode) && scheme.subagents?.enabled !== false) {
-      const choices = readOnly => assignedSelectionModels(scheme, { readOnly })
-        .map(({ routes, ...profile }) => profile);
       const guidance = buildOrchestratorGuidance(scheme, {}, callerSandbox);
+      const choices = readOnly => assignedSelectionModels(scheme, {
+        readOnly, excludeFullAccess: readOnly && guidance.mixedAccess,
+      }).map(({ routes, ...profile }) => profile);
       return {
         scheme,
         ...guidance,
@@ -388,14 +389,16 @@ export class AgentManager {
     };
   }
 
-  async selectionCatalog(params = {}, { signal } = {}) {
+  async selectionCatalog(params = {}, { signal, callerSandbox } = {}) {
     const scheme = await this._currentScheme();
     const opts = { ...this._routeOpts(scheme), signal };
     if (scheme.rules?.selection && !orchestrationDisabled(scheme) && !opts.skipPreRunProbe && !opts.customRunner) {
       await liftStaleCodexMarks(opts).catch(() => {});
     }
     signal?.throwIfAborted();
-    const catalog = await readSelectionCatalog({ readOnly: params?.read_only === true }, opts);
+    const readOnly = params?.read_only === true;
+    const excludeFullAccess = readOnly && launchAccess(scheme, callerSandbox).mixedAccess;
+    const catalog = await readSelectionCatalog({ readOnly, excludeFullAccess }, opts);
     return catalog.enabled ? { ...catalog, parallel_limits: parallelLimits(scheme) } : catalog;
   }
 
@@ -446,7 +449,9 @@ export class AgentManager {
     // Codex can reveal a read-only turn only after caching a single launch
     // tool. Restrict new tasks before routing so writer-only cards stay out.
     const readOnly = wantsReadOnly || scheme.subagents?.sandbox === 'read-only' ||
-      (callerSandbox === 'read-only' && hasFullAccessRoute(scheme));
+      (callerSandbox === 'read-only' && launchAccess(scheme).unifiedLaunch);
+    const access = readOnly && callerSandbox !== undefined ? launchAccess(scheme, callerSandbox) : null;
+    const excludeFullAccess = access?.mixedAccess === true;
     if (!readOnly && callerSandbox !== undefined) {
       await checkWriterScope(callerSandbox, scheme, this.defaultCwd, cwd, this.opts.automaticWriters);
     }
@@ -466,6 +471,7 @@ export class AgentManager {
       const settings = sessionSettings(scheme.subagents);
       const matches = [...this.agents.values()].filter(a =>
         a.owner === owner && a.cwd === cwd && a.readOnly === readOnly && a.parentThreadId === parent &&
+        (!excludeFullAccess || a.routingTask.excludeFullAccess) &&
         a.sandbox === effectiveSandbox(scheme, a.route.executorConfig, readOnly, callerSandbox) &&
         a.requestedProfile === profile && a.extended === (params.extended === true) &&
         !a.readDirs?.length && !a.hadReadDirs && sessionSettings(a.schemeSnapshot.subagents) === settings &&
@@ -481,6 +487,7 @@ export class AgentManager {
       model: requestedModel,
       effort: requestedEffort,
       readOnly,
+      excludeFullAccess,
       // A model tag is an explicit choice, even if a caller also passed a recommendation.
       allowModelFallback: taggedChoice ? false
         : typeof params.allow_model_fallback === 'boolean' ? params.allow_model_fallback : undefined,
@@ -499,6 +506,9 @@ export class AgentManager {
     signal?.throwIfAborted();
 
     if (!route.ok) {
+      if (requestedModel && access?.fullAccessModels.includes(resolveModelAlias(requestedModel))) {
+        throw new Error('This model has Full access. Use agent_start without read_only or choose another reader.');
+      }
       throw new Error(route.error || 'Could not route task to any executor.');
     }
 

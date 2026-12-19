@@ -105,9 +105,9 @@ The two `approval_mode` lines appear only with `--workspace-writers`. The app ad
 
 ### Tools
 
-**Full access.** When enabled globally or on an active card that accepts writes, MCP advertises only `agent_start` for launching tasks. Use it for searches, reviews, edits and batches. The selected card gets its configured permissions by default. Other cards keep their own limits. The primary agent sees one model catalog and no `read_only` switch. Reconnect MCP after changes if your client caches tool descriptions.
+**Full access.** MCP shows a single launch tool, `agent_start`, only when every active card has full access. A disabled card or source does not count. An active read-only card keeps the reader available. Reconnect MCP after changes if your client caches tool descriptions.
 
-The table includes the separate reader interface used without Full access or when the client reports a restricted sandbox during discovery. Older clients can still request read-only access. The server checks the actual sandbox at each launch and follow-up. In `agent_list(context=true)`, `access` reports `read`, `write` or `full-access`.
+In a mixed queue, use `agent_start` without `read_only` for the full-access cards, even for inspections. For other cards, choose read or write access as usual. The reader catalog, read-only jobs and their fallbacks exclude full-access cards. A pinned request for a full-access model through `agent_read` fails if no ordinary card offers it. The server checks the actual sandbox at each launch and follow-up. In `agent_list(context=true)`, `access` reports `read`, `write` or `full-access`.
 
 | Tool | Read-only hint | Required arguments | Purpose |
 | --- | --- | --- | --- |
@@ -190,7 +190,7 @@ Run `node launcher/decisions.mjs --summary` offline or open `<ORCHESTRATION_HOME
 
 ### Parallel jobs
 
-Pass 1 to 64 independent tasks in `jobs` in place of several launches plus a wait. Each job needs `task` and `effort`. Only `cwd`, `wait_sec` and `checkpoint` may sit next to `jobs`. With Full access use `agent_start` for the whole batch. When both launch tools are listed, use `agent_read` for reading or `agent_start` for edits and mixed batches, marking readers with `read_only: true`.
+Pass 1 to 64 independent tasks in `jobs` in place of several launches plus a wait. Each job needs `task` and `effort`. Only `cwd`, `wait_sec` and `checkpoint` may sit next to `jobs`. Use `agent_start` for full-access cards, edits and mixed batches. Set `read_only: true` only for jobs assigned to the reader pool. A batch of only readers can use `agent_read`.
 
 ```json
 {
@@ -256,7 +256,7 @@ A tool denial counts as resolved when the same operation later succeeded. If a r
 
 ### Automatic launch in workspace-write
 
-With `subagents.workspaceWriters: true` and subagent mode `workspace-write`, the managed Codex block auto-approves only `agent_start` and `agent_message`. The server runs with `--workspace-writers` and reads the turn's sandbox mode from Codex metadata at every writer start and follow-up. With this flag an unknown mode blocks writes. Without it an unknown mode allows sandboxed writes. A `read-only` turn always blocks writers. If a Full access route is configured and Codex first reports `read-only` when calling `agent_start`, new tasks run as readers. Existing writer sessions cannot resume in that turn.
+With `subagents.workspaceWriters: true` and subagent mode `workspace-write`, the managed Codex block auto-approves only `agent_start` and `agent_message`. The server runs with `--workspace-writers` and reads the turn's sandbox mode from Codex metadata at every writer start and follow-up. With this flag an unknown mode blocks writes. Without it an unknown mode allows sandboxed writes. A `read-only` turn always blocks writers. If all active cards have Full access and Codex first reports `read-only` when calling `agent_start`, new tasks run as readers. Existing writer sessions cannot resume in that turn.
 
 In `workspace-write` a writer's `cwd` must be the MCP launch directory or below it, with symlinks resolved. Under `danger-full-access` the lead can still point writers at other directories. A subagent gets full access only when the turn is `danger-full-access` and either global access is Full access or the subagent card has its own full access.
 
