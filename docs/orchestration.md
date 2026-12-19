@@ -31,6 +31,7 @@ The state directory defaults to `~/.orchestration`. Set `ORCHESTRATION_HOME` to 
 | `apply-pending.json` | window | After a failed apply, the scheme each orchestrator last applied from |
 | `paused-claude.json`, `paused-*-defaults` | window | State saved by [global disable](#global-disable) |
 | `benchmarks.json` | user, optional | Own measurements for smart selection, see the [Codex bridge guide](../launcher/README.md) |
+| `feedback/<day>-<scope>.json` | Codex MCP server, optional | [Sampled replies and ratings](../launcher/README.md#subagent-feedback) for History, grouped by UTC day and parent thread |
 | `start-local` (`start-local.exe` on Windows) | user, optional | Local model start script for `autoStartLocal` |
 | `freehand/<id>/` | bridge | Per-session FreeHand directory |
 

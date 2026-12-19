@@ -35,6 +35,7 @@ export function GlobalInspector({ scheme, status, problems, headingId, onMutate,
   const limit = parallelLimit(scheme.subagents, null);
   const autoStart = localStartEnabled(scheme);
   const economy = scheme.subagents?.economy === true;
+  const feedback = scheme.subagents?.feedback === true;
   const workspaceWriters = scheme.subagents?.workspaceWriters === true;
   const setLocal = (notice, patch) => onMutate(notice, (draft) => {
     draft.subagents = { ...draft.subagents, ...patch };
@@ -110,6 +111,14 @@ export function GlobalInspector({ scheme, status, problems, headingId, onMutate,
                 { economy: !economy })} />
           </div>
           <p id="economy-hint">{t('app.economyHint')}</p>
+          <div className="switch-row settings-economy">
+            <span id="feedback-label">{t('feedback.title')}</span>
+            <button type="button" className="switch" role="switch" aria-checked={feedback}
+              aria-labelledby="feedback-label" aria-describedby="feedback-hint" data-testid="feedback"
+              onClick={() => setLocal(feedback ? t('feedback.off') : t('feedback.on'),
+                { feedback: !feedback })} />
+          </div>
+          <p id="feedback-hint">{t('feedback.hint')}</p>
         </section>
 
         <fieldset className="settings-access">

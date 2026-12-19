@@ -361,6 +361,7 @@ export function normalizeHistory(raw, days = 7) {
       activeIds: [],
       recentRuns: [],
       teams: [],
+      feedback: null,
       comparisons: null,
       pairedComparisons: null,
     };
@@ -656,6 +657,7 @@ export function normalizeHistory(raw, days = 7) {
     activeIds: Array.isArray(raw.activeIds) ? raw.activeIds : [],
     recentRuns: Array.isArray(raw.recentRuns) ? raw.recentRuns : [],
     teams: normalizeTeams(raw.teams),
+    feedback: Array.isArray(raw.feedback?.rows) ? raw.feedback : null,
     comparisons: normalizeComparisons(raw.comparisons),
     pairedComparisons: normalizePairedComparisons(raw.pairedComparisons),
     events,

@@ -4,6 +4,7 @@ import { navigationKey, t } from '../i18n/index.js';
 import { RunsView } from './RunsView.jsx';
 import { HistoryBreakdown, HistoryOverview } from './HistorySections.jsx';
 import { TeamUsage } from './TeamUsage.jsx';
+import { FeedbackHistory } from './FeedbackHistory.jsx';
 import './HistoryView.css';
 
 const PERIODS = [7, 30];
@@ -93,11 +94,12 @@ export default function HistoryView({
       onLoadMore={shownDays === days ? onLoadMore : undefined} onRefresh={onRefresh}
       title={t('history.title')}
       actions={actions}
-      before={!nothing && (
+      before={(
         <>
-          {error && <LoadError error={error} />}
-          <HistoryOverview scheme={scheme} catalog={catalog} days={shownDays} history={history} />
-          <TeamUsage key={shownDays} teams={history?.teams} catalog={catalog} />
+          {!nothing && error && <LoadError error={error} />}
+          {!nothing && <HistoryOverview scheme={scheme} catalog={catalog} days={shownDays} history={history} />}
+          <FeedbackHistory key={'feedback-' + shownDays} feedback={history?.feedback} days={shownDays} catalog={catalog} />
+          {!nothing && <TeamUsage key={shownDays} teams={history?.teams} catalog={catalog} />}
         </>
       )}
       after={<HistoryBreakdown catalog={catalog} history={history} />}

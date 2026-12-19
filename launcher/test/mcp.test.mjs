@@ -141,6 +141,92 @@ describe('MCP server stdio round-trip and recursion guard', () => {
       assert.ok(description.includes(profiles[0].publicBenchmarks));
     }
     assert.equal(events.length, 2);
+    // A collection toggle refreshes discovery without invalidating routing.
+    notice = Promise.withResolvers();
+    scheme.subagents.feedback = true;
+    await save();
+    const deadline = setTimeout(() => notice.reject(new Error('Missing feedback notification')), 4000);
+    await notice.promise.finally(() => clearTimeout(deadline));
+    const { tools } = (await rpc.request('tools/list', {})).result;
+    assert.ok(tools.some(t => t.name === 'agent_feedback'));
+    const page = await rpc.request('tools/call', { name: 'agent_list' });
+    assert.equal(JSON.parse(page.result.content[0].text).settings_changed, undefined);
+  });
+
+  it('collects feedback once per delivered turn without changing Smart profiles or dispatch', async t => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-rating-'));
+    const model = 'gpt-6.2-sol';
+    const scheme = {
+      version: 2,
+      sources: [{ id: 's', kind: 'subscription', vendor: 'openai', name: 'Test' }],
+      subagents: { economy: true, levels: [{ id: 'one', executors: [{ id: 'a', source: 's', agent: 'codex', model }] }] },
+      rules: { selection: { mode: 'smart', models: [{ model, tags: ['review'] }] } },
+    };
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const opts = { home, defaultCwd: home, env: { USERPROFILE: home }, scheme };
+    const server = createMcpServer({
+      input, output, feedbackSample: () => true,
+      managerOpts: { ...opts, customRunner: async () => ({ answer: 'private answer', threadId: 'session', isComplete: true }) },
+    });
+    t.after(async () => {
+      await server.shutdown();
+      await fs.rm(home, { recursive: true, force: true });
+    });
+    server.start();
+    const { request } = createRpcClient({ stdin: input, stdout: output });
+    const discovery = async () => (await request('tools/list', {})).result.tools.find(t => t.name === 'agent_feedback');
+    const call = async (name, args = {}, meta) => {
+      const { result } = await request('tools/call', { name, arguments: args, _meta: meta });
+      if (result.isError) throw new Error(result.content[0].text);
+      return JSON.parse(result.content[0].text);
+    };
+    const task = { task: 'private task', effort: 'medium', wait_sec: 5 };
+    await request('initialize', {});
+    assert.equal(await discovery(), undefined);
+    const off = await call('agent_read', task);
+    assert.ok(off.answer && !off.feedback_requested);
+    scheme.subagents.feedback = true;
+    assert.equal((await discovery()).inputSchema.properties.reviews.maxItems, 64);
+    const first = await call('agent_read', { ...task, name: 'Fresh' });
+    assert.ok(first.answer && first.feedback_requested);
+    const again = await call('agent_wait', { ids: [first.id], full: true });
+    assert.ok(!again.agents[0].feedback_requested);
+    const more = await call('agent_message', { id: first.id, message: 'check', effort: 'low' });
+    const { agents: [last] } = await call('agent_wait', { ids: [more.id], timeout_sec: 5 });
+    assert.ok(last.feedback_requested && last.feedback_requested !== first.feedback_requested);
+    const before = await call('agent_models', { read_only: true });
+    const reviews = [
+      { ref: first.feedback_requested, correctness: 'correct', rework: 'minor', verification: 'inspection' },
+      { ref: last.feedback_requested, usefulness: 'high', task_type: 'review' },
+    ];
+    await assert.rejects(call('agent_feedback', { reviews: [reviews[0], { ...reviews[1], text: 'private' }] }), /valid ratings/);
+    const foreign = { 'x-codex-thread-id': '10000000-0000-0000-0000-000000000001' };
+    assert.deepEqual(await call('agent_feedback', { reviews }, foreign), { saved: 0, ignored: 2 });
+    assert.deepEqual(await call('agent_feedback', { reviews }), { saved: 2 });
+    assert.deepEqual(await call('agent_feedback', { reviews }), { saved: 0, ignored: 2 });
+    assert.deepEqual(await call('agent_models', { read_only: true }), before);
+    scheme.subagents.feedback = false;
+    assert.equal(await discovery(), undefined);
+    await assert.rejects(call('agent_feedback', { reviews }), /off/);
+    const { feedback } = await history({}, opts);
+    assert.equal(feedback.reviewed, 2);
+    assert.equal(feedback.requested, 2);
+    const medium = feedback.rows.find(row => row.effort === 'medium');
+    assert.deepEqual(medium.correct, { n: 1, total: 1 });
+    assert.deepEqual(medium.noRework, { n: 0, total: 1 });
+    assert.deepEqual(medium.useful, { n: 0, total: 0 });
+    assert.deepEqual(feedback.rows.find(row => row.effort === 'low').useful, { n: 1, total: 1 });
+    const dir = path.join(server.manager.ctx.orchestrationHome, 'feedback');
+    const raw = await fs.readFile(path.join(dir, (await fs.readdir(dir))[0]), 'utf8');
+    assert.doesNotMatch(raw, /private|session/);
+    // A feedback storage failure must leave the completed answer intact.
+    await fs.rename(dir, dir + '-saved');
+    await fs.writeFile(dir, 'unavailable');
+    scheme.subagents.feedback = true;
+    const delivered = await call('agent_read', task);
+    assert.equal(delivered.answer, 'private answer');
+    assert.equal(delivered.feedback_requested, undefined);
   });
 
   it('preserves UTF-8 characters split across incoming chunks', async () => {

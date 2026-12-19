@@ -16,6 +16,20 @@ test('economy is off by default, explains itself and writes the key', async ({ p
   expect((await lastSaved(page)).subagents.enabled).toBe(true);
 });
 
+test('feedback is opt-in and its switch leaves model selection unchanged', async ({ page }) => {
+  await installFakeApi(page);
+  await open(page);
+  await page.getByTestId('open-settings').click();
+  const feedback = page.getByRole('switch', { name: 'Оценки субагентов' });
+  await expect(feedback).toHaveAttribute('aria-checked', 'false');
+  await feedback.click();
+  await expect.poll(async () => (await lastSaved(page))?.subagents.feedback).toBe(true);
+  const enabled = await lastSaved(page);
+  await feedback.click();
+  await expect.poll(async () => (await lastSaved(page))?.subagents.feedback).toBe(false);
+  expect((await lastSaved(page)).rules).toEqual(enabled.rules);
+});
+
 test('Codex workspace writers are off by default and shown only for workspace-write', async ({ page }) => {
   await installFakeApi(page);
   await open(page);

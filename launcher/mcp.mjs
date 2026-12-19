@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { EFFORT_LEVELS, ORCHESTRATION_DISABLED_MESSAGE, orchestrationDisabled } from './core/route.mjs';
 import { compactResult, economyTools } from './core/economy.mjs';
 import { guidanceUpdates } from './core/guidance-updates.mjs';
+import { deliveredTurn, feedbackEnabled, feedbackTool, requestFeedback, saveFeedback } from './core/feedback.mjs';
 import { listProperties } from './core/agent-list.mjs';
 import { MAX_PARALLEL } from './core/parallel.mjs';
 import { defaultJobWait, describeJobs, parseJobs, PHASES } from './core/jobs.mjs';
@@ -338,7 +339,7 @@ async function delegate(manager, name, params, context) {
   const ids = launches.map(a => a.id).filter(Boolean);
   if (ids.length && checkpoint !== undefined) await manager.setCheckpoint(checkpoint.trim());
   if (wait && ids.length) {
-    const waited = await manager.wait({ ids, timeout_sec: wait, signal });
+    const waited = await manager.wait({ ids, timeout_sec: wait, signal, onDelivery: context.onDelivery });
     if (!batch) return waited.agents[0];
     const byId = new Map(waited.agents.map(a => [a.id, a]));
     return { ...waited, agents: launches.map(a => byId.get(a.id) ?? a) };
@@ -481,7 +482,9 @@ export function createMcpServer(opts = {}) {
           capabilities: { tools: { listChanged: true } },
           serverInfo: SERVER_INFO,
           instructions: orchestrationDisabled(guidance.scheme) ? guidance.instructions :
-            guidance.instructions + '\nEach settings_changed field replaces that part of cached AgentProfiles guidance. Retry only unstarted work. If a required tool is missing, use built-in tools within the same permissions.',
+            guidance.instructions +
+            (feedbackEnabled(guidance.scheme) ? '\nAfter checking replies marked feedback_requested, batch ratings via agent_feedback. Skip unknowns. Never do extra work to rate a reply or use ratings to choose a model or effort.' : '') +
+            '\nEach settings_changed field replaces that part of cached AgentProfiles guidance. Retry only unstarted work. If a required tool is missing, use built-in tools within the same permissions.',
         });
         return;
       }
@@ -512,6 +515,7 @@ export function createMcpServer(opts = {}) {
           describeJobs(tool, guidance.scheme);
         }
         if (guidance.choices) addChoices(tools, guidance.choices, guidance.scheme.rules.selection.mode);
+        if (feedbackEnabled(guidance.scheme)) tools.push(feedbackTool);
         // While orchestration is off only the tools for subagents already running stay listed.
         sendResult(id, {
           tools: orchestrationDisabled(guidance.scheme)
@@ -569,10 +573,19 @@ export function createMcpServer(opts = {}) {
               }
             }
           }
+          const deliveries = new Map();
+          const onDelivery = agent => deliveries.set(agent.id, deliveredTurn(agent));
           // Collect changes even during a long wait. Never lose a completed
           // answer just because the settings file is temporarily unreadable.
           const reply = async (payload) => {
-            const scheme = await manager._currentScheme().catch(() => null);
+            let scheme = await manager._currentScheme().catch(() => null);
+            // Record sampled requests before the last settings check. A failed
+            // or slow write must not hide an answer or replay stale guidance.
+            let requests;
+            if (deliveries.size && feedbackEnabled(scheme)) {
+              requests = await requestFeedback(manager, scheme, deliveries, opts.feedbackSample).catch(() => null);
+              if (requests !== undefined) scheme = await manager._currentScheme().catch(() => null);
+            }
             const compactable = launching || toolName === 'agent_message' || toolName === 'agent_wait';
             const full = toolName === 'agent_wait' && args.full === true;
             const compact = compactable && !full && scheme?.subagents?.economy === true;
@@ -580,12 +593,21 @@ export function createMcpServer(opts = {}) {
             if (compactable) {
               const next = manager.nextStep(payload.agents ?? [payload]);
               if (next) result.next = next;
+              if (requests?.size && feedbackEnabled(scheme)) {
+                for (const item of result.agents ?? [result]) {
+                  if (requests.has(item.id)) item.feedback_requested = requests.get(item.id);
+                }
+              }
             }
             const recover = toolName === 'agent_list' && args.context === true;
             const changed = scheme && updates.take(parentThreadId, scheme, sandbox, { recover });
             if (changed) result.settings_changed = changed;
             sendResult(id, okToolResult(result));
           };
+          if (toolName === 'agent_feedback') {
+            await reply(await saveFeedback(manager, args));
+            return;
+          }
           if (toolName === 'agent_models') {
             const choices = await manager.selectionCatalog(args, {
               signal: controller.signal, callerSandbox: turn.sandbox_mode,
@@ -602,11 +624,12 @@ export function createMcpServer(opts = {}) {
           if (launching || toolName === 'agent_message') {
             // Even after a tool approval the client sandbox remains an upper bound.
             const callerSandbox = turn.sandbox_mode ?? 'unknown';
-            await reply(await delegate(manager, toolName, args, { signal: controller.signal, callerSandbox, parentThreadId, planning }));
+            await reply(await delegate(manager, toolName, args, { signal: controller.signal, callerSandbox, parentThreadId, planning, onDelivery }));
             return;
           }
           if (toolName === 'agent_wait') {
             await reply(await manager.wait({
+              onDelivery,
               ids: args.ids,
               mode: args.mode,
               timeout_sec: args.timeout_sec,

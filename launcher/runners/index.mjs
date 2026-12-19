@@ -1142,7 +1142,7 @@ export class AgentManager {
   /**
    * Wait for target agents to finish (`mode: 'all' | 'any'`, `timeout_sec` default 600, max 3000).
    */
-  async wait({ ids, mode = 'all', timeout_sec = 600, signal } = {}) {
+  async wait({ ids, mode = 'all', timeout_sec = 600, signal, onDelivery } = {}) {
     const waitMode = mode === 'any' ? 'any' : 'all';
     const rawTimeout = typeof timeout_sec === 'number' && Number.isFinite(timeout_sec) ? timeout_sec : 600;
     const clampedSec = Math.max(0, Math.min(3000, rawTimeout));
@@ -1221,6 +1221,8 @@ export class AgentManager {
     const receipts = [];
     const results = targets.map((a) => {
       if (a.status !== 'running' && !a.delivered) {
+        if (onDelivery && a.status === 'completed' && a.effortTurns?.length &&
+            typeof a.lastAnswer === 'string' && a.lastAnswer.trim()) onDelivery(a);
         a.delivered = true;
         if (this.store) {
           // Delivery receipts are best effort. A disk failure must not hide

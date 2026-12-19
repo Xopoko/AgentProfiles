@@ -154,6 +154,20 @@
 .hv-project-bar { display: block; height: 5px; border-radius: 3px; background: var(--well); overflow: hidden; }
 .hv-project-bar span { display: block; height: 100%; border-radius: 3px; background: var(--accent); }
 
+/* Subagent feedback: rated fractions per model and effort, collapsed by default */
+.hv-feedback { flex: none; }
+.hv-feedback summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 12px 16px; cursor: pointer; list-style: none; }
+.hv-feedback summary::-webkit-details-marker { display: none; }
+.hv-feedback summary strong { color: var(--text); font-weight: 600; }
+.hv-feedback summary:hover strong { color: var(--accent); }
+.hv-feedback summary svg { align-self: center; margin-inline-start: auto; color: var(--text-3); transition: rotate 150ms var(--ease); }
+.hv-feedback[open] summary svg { rotate: 180deg; }
+.hv-feedback-scroll { overflow-x: auto; border-top: 1px solid var(--line); }
+.hv-feedback .hv-table { min-width: 570px; }
+.hv-feedback .hv-table th.num { width: 16%; white-space: normal; overflow-wrap: anywhere; text-wrap: balance; }
+.hv-feedback .hv-table td small { white-space: normal; overflow-wrap: anywhere; }
+.hv-feedback-scope { padding: 10px 16px 12px; border-top: 1px solid var(--line); color: var(--text-3); font-size: 12.5px; }
+
 @container (max-width: 820px) {
   .hv-breakdown { grid-template-columns: minmax(0, 1fr); }
 }

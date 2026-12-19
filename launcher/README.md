@@ -122,6 +122,7 @@ In a mixed queue, use `agent_start` without `read_only` for the full-access card
 | `agent_start` | no | `task`, `effort` or `jobs` | Starts or continues a writer. Also accepts `read_only: true` for readers. |
 | `agent_message` | no | `id`, `message`, `effort` | Sends a follow-up to an existing session. Queued while the agent is busy. |
 | `agent_wait` | yes | none | Waits for agents. `ids`, `mode` (`all` or `any`), `timeout_sec` (default 600, max 3000). |
+| `agent_feedback` | no | `reviews` | Optional local ratings for sampled replies. Visible only with feedback collection on. |
 | `agent_list` | yes | none | Running agents and unread results. [Search history and restore context](#finding-a-subagent-and-restoring-context). |
 | `agent_stop` | no | `id` | Stops an agent, drops queued messages and marks the report `cut off`. |
 
@@ -134,6 +135,22 @@ A Codex session in `read-only` mode can call only the tools with the read-only h
 ```
 
 Agent statuses are `running`, `queued`, `completed`, `blocked`, `failed`, `cut off` and `unavailable`.
+
+### Subagent feedback
+
+Turn on **Settings → Subagent feedback** (`subagents.feedback: true`, off by default). The server announces tool changes. Clients that cache the tool list may need to reconnect. Turning collection off hides the tool, stops new requests and rejects stale submissions. Existing data stays in History.
+
+On first delivery, about one in five completed nonempty replies is independently sampled, including follow-ups and inline waits. A sampled result carries a `feedback_requested` string. After checking the work, copy it into `ref`. Send up to 64 ratings in one `agent_feedback` call. For example, a review that saved time and needed a small fix might receive this rating.
+
+```json
+{"reviews":[{"ref":"20261219.a1b2c3d4.2","correctness":"partial","usefulness":"high","rework":"minor","verification":"inspection","task_type":"review"}]}
+```
+
+Provide at least one of `correctness` (correct, partial, incorrect), `usefulness` (high, some, none) and `rework` (none, minor, major, redo). Omit dimensions you cannot judge. Optional `verification` records checks, inspection or unverified. Optional `task_type` records implementation, review, research, testing or other. A useful negative finding can earn full credit. Skip uncertain replies and avoid running extra work solely for a rating.
+
+The server validates each batch and counts each sampled turn once. Replays, unrequested refs and other threads' refs count as ignored. Aggregates use the date of the request. History groups by model, CLI and effort. The median covers rated turns with timing data. The `configuredPrimary` field identifies the configured preference, which can differ from the actual reviewer. Missing ratings, failed runs and the voluntary sample limit what can be inferred.
+
+The local files in `<ORCHESTRATION_HOME>/feedback/` contain turn identifiers, settings, timing, check results when available and structured ratings. They omit prompts, answers, file paths and free-form comments. Collection makes no extra model calls or external submissions. The primary's tool calls are still part of the chat. Smart, routing, effort selection, classifiers and `agent_models` never consult these files.
 
 ### Effort
 

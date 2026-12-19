@@ -5,6 +5,7 @@ import path from 'node:path';
 import { createContext, mapLimit } from './paths.mjs';
 import { slugify } from './seed.mjs';
 import { enrichHistory, parseMetrics } from './team-metrics.mjs';
+import { feedbackHistory } from './feedback.mjs';
 import { PHASES } from './jobs.mjs';
 import { resolveModelAlias } from './route.mjs';
 import { isIssue, runMatcher } from './run-search.mjs';
@@ -790,7 +791,9 @@ async function readPeriod(options, envOpts) {
   const byDay = [...dayMap.values()].sort((a, b) => a.date.localeCompare(b.date));
   resetEvents.sort((a, b) => String(b.at ?? '').localeCompare(String(a.at ?? '')));
   records.sort(newestFirst);
-  const teams = await enrichHistory(ctx, records, projectOf);
+  const [teams, feedback] = await Promise.all([
+    enrichHistory(ctx, records, projectOf), feedbackHistory(ctx, cutoffMs, now),
+  ]);
   const summary = {
     days: days ?? null,
     from: cutoffMs !== null ? new Date(cutoffMs).toISOString() : null,
@@ -798,6 +801,7 @@ async function readPeriod(options, envOpts) {
     byStatus,
     ...(comparisons && { comparisons }),
     ...(pairedComparisons && { pairedComparisons }),
+    ...(feedback && { feedback }),
     duration: summarizeDurations(allDurations),
     fallbacks: {
       total: fallbackTotal,

@@ -512,6 +512,21 @@ test('a period without runs is one message, not empty figures and panels', async
   await expect(page.getByTestId('run-inspector')).toHaveCount(0);
 });
 
+test('feedback separates missing ratings from low ratings for the selected period', async ({ page }) => {
+  const row = {
+    model: 'gpt-6.2-sol', cli: 'codex', effort: 'medium', requested: 5, reviewed: 3,
+    correct: { n: 2, total: 3 }, useful: { n: 0, total: 1 }, noRework: { n: 0, total: 0 }, medianSec: 83,
+  };
+  await openHistory(page, { ...fixture.history, feedback: { requested: 5, reviewed: 3, rows: [row] } });
+  const feedback = page.getByTestId('feedback-history');
+  await expect(feedback.locator('summary')).toContainText('3 из 5');
+  await feedback.locator('summary').click();
+  await expect(feedback.locator('tbody td.num')).toHaveText(['2/3', '0/1', '—', '1:23']);
+  await expect(feedback).toContainText('Sol 6.2');
+  await expect(feedback).toContainText('Codex');
+  expect(await feedback.locator('th').evaluateAll(cells => cells.every(c => c.scrollWidth <= c.clientWidth))).toBe(true);
+});
+
 test('the period follows the arrow keys and refreshing keeps the keyboard in place', async ({ page }) => {
   await openHistory(page, fixture.history);
   await page.getByRole('radio', { name: '7 дней' }).focus();

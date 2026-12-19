@@ -1,5 +1,6 @@
 import { assignedGuidance, orchestrationDisabled, ORCHESTRATION_DISABLED_MESSAGE, parallelLimits } from './route.mjs';
 import { watchSchemeFile } from './watch-scheme.cjs';
+import { feedbackEnabled } from './feedback.mjs';
 
 // Only compare what a primary agent can see. Account data, quotas, running
 // agents and recent decisions must never invalidate a cached prompt.
@@ -57,11 +58,17 @@ export function guidanceUpdates(manager, onChange) {
     return cached.version;
   }
 
+  // Feedback changes discovery only. Toggling it must not invalidate an
+  // otherwise valid assignment or ask the caller to repeat a launch.
+  function discoveryKey(scheme) {
+    return snapshot(scheme).key + feedbackEnabled(scheme);
+  }
+
   function initialize(scheme, sandbox) {
     if (closed) return;
     initial = snapshot(scheme, sandbox);
     seen.clear();
-    announced = snapshot(scheme).key;
+    announced = discoveryKey(scheme);
     if (stop || manager.opts.scheme) return;
     stop = watchSchemeFile(manager.ctx.schemePath, schedule);
   }
@@ -70,7 +77,7 @@ export function guidanceUpdates(manager, onChange) {
     clearTimeout(timer);
     timer = setTimeout(async () => {
       try {
-        const version = snapshot(await manager._currentScheme()).key;
+        const version = discoveryKey(await manager._currentScheme());
         if (closed || version === announced) return;
         announced = version;
         onChange();

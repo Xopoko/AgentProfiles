@@ -73,6 +73,12 @@ After you save, the Primary Agent gets updated instructions on its next call to 
 
 An MCP process started before this feature was installed needs to reconnect once. A client that caches the tool list may still need a reconnect to expose a newly added tool or apply new client approvals.
 
+### Subagent feedback
+
+Under **Settings**, enable **Subagent feedback** to ask the Codex Primary Agent to rate about 20% of completed replies. In **History**, expand **Subagent feedback** to compare models, CLIs and effort levels for the selected period. Each fraction uses only replies rated for that criterion. The median shows how long rated turns took. Skipped and failed turns do not count as negative ratings.
+
+This experiment collects [local statistics](../launcher/README.md#subagent-feedback) only. Ratings never change model selection. Turn it off to stop collection and retain earlier results.
+
 ## Manage accounts
 
 Click **Accounts** in **Subagents**. A searchable list of accounts and agents opens on the right. Click an account to open its settings. The arrow returns to the list and the cross closes the panel. `Escape` steps back by clearing the search, returning to the list or closing the panel.

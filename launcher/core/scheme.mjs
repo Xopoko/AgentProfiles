@@ -204,6 +204,9 @@ export function validateScheme(scheme) {
       if (sub.economy !== undefined && typeof sub.economy !== 'boolean') {
         problems.push(message('core.economyBoolean', 'subagents.economy должен быть true или false.'));
       }
+      if (sub.feedback !== undefined && typeof sub.feedback !== 'boolean') {
+        problems.push(message('core.feedbackBoolean', 'subagents.feedback должен быть true или false.'));
+      }
       if (sub.localLimit !== undefined && !validLimit(sub.localLimit, MAX_LOCAL)) {
         problems.push(message('core.localLimitRange', 'Лимит локальных субагентов должен быть целым числом от 1 до 32.'));
       }
