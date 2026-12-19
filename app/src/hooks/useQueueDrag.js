@@ -40,10 +40,10 @@ export function useQueueDrag(listRef, order, commit) {
 
   // Measure only immediately around a committed move, relative to the list.
   // This includes any unfinished slide on a quick second keyboard move.
-  function move(next, id) {
+  function move(next, card) {
     if (next.every((card, index) => card === order[index])) return;
     if (!reducedMotion.matches) before.current = positions(listRef.current);
-    commit(next, id);
+    commit(next, card);
   }
 
   useLayoutEffect(() => {
@@ -64,7 +64,7 @@ export function useQueueDrag(listRef, order, commit) {
     };
   }, [order]);
 
-  function grab(event, id) {
+  function grab(event) {
     if (event.button !== 0 || !event.isPrimary || cancelDrag.current) return;
     event.preventDefault();
     const { currentTarget: grip, pointerId, clientY: startY } = event;
@@ -74,20 +74,16 @@ export function useQueueDrag(listRef, order, commit) {
 
     const list = listRef.current;
     const scroller = list.closest('.sa-main');
-    const listBox = list.getBoundingClientRect();
-    const start = startY - listBox.top;
+    const offsetInGrip = startY - grip.getBoundingClientRect().top;
     const row = grip.closest('[data-card]');
     const rows = [...list.children];
     const from = rows.indexOf(row);
     const dragged = order[from];
     const span = groupSpans(order).find(group => group.start <= from && from <= group.end);
     const accounts = order.slice(span.start, span.end + 1);
-    const bounds = new Map(order.map((card, index) => {
-      const box = rows[index].getBoundingClientRect();
-      return [card, { top: box.top - listBox.top, height: box.height }];
-    }));
-    const own = bounds.get(dragged);
-    const tops = [...bounds.values()].map(box => box.top);
+    const bounds = new Map();
+    const tops = [];
+    let start, maxShift;
     const controller = new AbortController();
     const { signal } = controller;
     let clientY = startY;
@@ -95,7 +91,23 @@ export function useQueueDrag(listRef, order, commit) {
     let next = order;
     let frame;
 
-    function update() {
+    // A narrower window stacks the quota and status below each name.
+    // Rebuild layout from heights, which are unaffected by the drag animation.
+    function measure() {
+      let top = 0;
+      rows.forEach((element, index) => {
+        const { height } = element.getBoundingClientRect();
+        tops[index] = top;
+        bounds.set(order[index], { top, height });
+        top += height;
+      });
+      const own = bounds.get(dragged);
+      maxShift = top - own.top - own.height;
+      start = own.top + grip.getBoundingClientRect().top - row.getBoundingClientRect().top + offsetInGrip;
+      if (target !== null) update(true);
+    }
+
+    function update(resized = false) {
       const y = clientY - list.getBoundingClientRect().top;
 
       // Cross the original row edge before swapping. Leave a small dead band
@@ -108,12 +120,12 @@ export function useQueueDrag(listRef, order, commit) {
       // positions together so the grabbed row never hides another account.
       const block = accounts.length > 1 && (index < span.start || index > span.end);
       if (!block) {
-        const shift = Math.max(-own.top, Math.min(y - start, listBox.height - own.height - own.top));
+        const shift = Math.max(-tops[from], Math.min(y - start, maxShift));
         row.style.setProperty('--drag-y', `${shift}px`);
       }
-      if (index === target) return;
+      if (index === target && !resized) return;
       target = index;
-      next = moveCardTo(order, id, target > from ? target + 1 : target);
+      next = moveCardTo(order, dragged, target > from ? target + 1 : target);
       setPreview(previewOrder(next, bounds, dragged, block ? accounts : null));
     }
 
@@ -146,6 +158,7 @@ export function useQueueDrag(listRef, order, commit) {
 
     function cancel() {
       controller.abort();
+      resize.disconnect();
       cancelAnimationFrame(frame);
       cancelDrag.current = null;
       if (grip.hasPointerCapture(pointerId)) grip.releasePointerCapture(pointerId);
@@ -153,12 +166,15 @@ export function useQueueDrag(listRef, order, commit) {
       setPreview(null);
     }
 
+    measure();
+    const resize = new ResizeObserver(measure);
+    for (const element of rows) resize.observe(element, { box: 'border-box' });
     cancelDrag.current = cancel;
     grip.addEventListener('pointermove', track, { signal });
     grip.addEventListener('pointerup', e => {
       if (e.pointerId !== pointerId) return;
       track(e);
-      move(next, id);
+      move(next, dragged);
       cancel();
     }, { signal });
     for (const type of ['pointercancel', 'lostpointercapture']) {

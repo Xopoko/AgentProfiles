@@ -76,6 +76,23 @@ test('the model name opens a picker, and a model another agent runs moves the ca
     .toMatchObject({ agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-5' });
 });
 
+test('Enter on the current model ID never picks a longer match', async ({ page }) => {
+  const data = structuredClone(fixture);
+  data.catalog.models.unshift({ id: 'gpt-6.2-sol-preview', label: 'Sol preview', vendor: 'openai' });
+  await installFakeApi(page, data);
+  await open(page);
+  const trigger = card(page, 'codex-main').locator('.sa-model');
+  await trigger.click();
+  const picker = page.getByTestId('model-picker');
+  await picker.getByRole('textbox').fill('GPT-6.2-SOL');
+  await expect(picker.locator('[data-model="gpt-6.2-sol-preview"]')).toBeEnabled();
+  await page.keyboard.press('Enter');
+  await expect(picker).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  await expect(trigger).toContainText('Sol 6.2');
+  expect(await page.evaluate(() => window.__savedCalls)).toEqual([]);
+});
+
 test('Escape closes the model picker without a change and returns focus to the model name', async ({ page }) => {
   await installFakeApi(page);
   await open(page);
@@ -110,6 +127,11 @@ test('a keyboard move is undone with Ctrl+Z and repeated with Ctrl+Y', async ({ 
   await expect.poll(() => shownOrder(page)).toEqual(moved);
   await expect.poll(() => savedLevels(page)).toEqual(oneCardPerLevel(moved));
 
+  await card(page, 'agy').locator('.sa-model').click();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Control+z');
+  expect(await shownOrder(page)).toEqual(moved);
+  await page.keyboard.press('Escape');
   await page.keyboard.press('Control+z');
   await expect.poll(() => shownOrder(page)).toEqual(STORED);
   await expect.poll(() => lastSaved(page).then((scheme) => scheme?.subagents)).toEqual(fixture.scheme.subagents);
@@ -268,6 +290,27 @@ test('a conflicting save shows the newer settings and keeps the local edit one u
   const retry = await page.evaluate(() => window.__savedCalls[1]);
   expect(retry.etag).toBe('etag-9');
   expect(savedCard(retry.scheme, 'codex-second').off).toBe(true);
+});
+
+test('a late manual reload cannot replace edits made while the file was being read', async ({ page }) => {
+  await installFakeApi(page, fixture, { load: { readOnlyReason: 'unreadable' } });
+  await open(page);
+  await page.evaluate(() => {
+    const read = window.api.scheme.load;
+    window.api.scheme.load = () => new Promise(resolve => {
+      window.finishRead = async () => resolve({ ...await read(), readOnlyReason: null, etag: 'new' });
+    });
+  });
+  const banner = page.getByTestId('read-only-banner');
+  await banner.getByRole('button', { name: 'Перечитать' }).click();
+  const toggle = card(page, 'codex-second').getByRole('switch');
+  await toggle.click();
+  await page.evaluate(() => window.finishRead());
+  await page.keyboard.press('Control+z');
+  await expect(toggle).toHaveAttribute('aria-checked', 'true');
+  await page.keyboard.press('Control+y');
+  await expect(toggle).toHaveAttribute('aria-checked', 'false');
+  await expect(banner).toBeVisible();
 });
 
 test('a read-only file refuses saves until it is replaced on purpose', async ({ page }) => {

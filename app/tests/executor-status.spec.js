@@ -1,7 +1,8 @@
 import { expect, test } from '@playwright/test';
 import { normalizeCatalog } from '../src/domain/normalize.js';
 import { executorStatus } from '../src/domain/executorStatus.js';
-import { accountStatus } from '../src/domain/format.js';
+import { cardRoles } from '../src/domain/routeView.js';
+import { accountStatus, formatResetLabel } from '../src/domain/format.js';
 import { quotaView } from '../src/domain/limits.js';
 import { setLanguage } from '../src/i18n/index.js';
 
@@ -78,10 +79,17 @@ test('local source checks distinguish unavailable models and failed probes', () 
   const local = { ok: true, loaded: true };
   expect(executorStatus(copilot, strata, null, now).kind).toBe('unknown');
   expect(executorStatus(copilot, strata, { ok: false }, now).kind).toBe('offline');
-  expect(executorStatus(copilot, strata, { ok: false, loaded: false }, now).kind).toBe('unavailable');
+  const unloaded = executorStatus(copilot, strata, { ok: false, loaded: false }, now);
+  expect(unloaded.kind).toBe('unavailable');
+  const roles = cardRoles([{ executor: { ...copilot, id: 'local' }, source: strata, state: unloaded }]);
+  expect(roles.get('local')).toMatchObject({ label: 'Недоступен', say: 'локальная модель не загружена' });
   expect(executorStatus(copilot, strata, local, now).kind).toBe('ready');
   expect(executorStatus(claude, strata, local, now, { gateway: { up: false } }).kind).toBe('offline');
   expect(executorStatus(claude, strata, local, now, { gateway: { up: true } }).kind).toBe('ready');
+});
+
+test('a reset in a few seconds is never shown as zero minutes', () => {
+  expect(formatResetLabel(now + 10000, now)).toBe('скоро');
 });
 
 test('only the affected Antigravity pool or protected account is unavailable', () => {

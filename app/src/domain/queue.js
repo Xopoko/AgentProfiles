@@ -2,6 +2,7 @@
 // (одна карточка на уровень) и повторяется в приоритете моделей автовыбора,
 // поэтому оба маршрутизатора читают ту же очередь, что видит человек.
 import { makeUniqueId, resolveModelAlias } from './catalog.js';
+import { mergeProfiles } from './selection.js';
 
 const isObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 // Псевдоним (opus) и id из каталога — одна модель, как в маршрутизаторе.
@@ -52,8 +53,9 @@ function routingOrder(scheme, list) {
 export function queueOrder(scheme) {
   const stored = queueExecutors(scheme);
   const routed = routingOrder(scheme, stored);
-  const active = (list) => list.filter((executor) => isRouted(scheme, executor)).map((executor) => executor.id).join('\n');
-  return active(stored) === active(routed) ? stored : routed;
+  const active = (list) => list.filter((executor) => isRouted(scheme, executor));
+  const expected = active(routed);
+  return active(stored).every((card, index) => card === expected[index]) ? stored : routed;
 }
 
 // Карточки одной модели стоят подряд: группа занимает место первой карточки.
@@ -78,18 +80,25 @@ export function groupSpans(list) {
   return spans;
 }
 
+// A file being repaired may have duplicate IDs. The UI can identify the
+// actual row by reference. An ID from another caller still denotes the first.
+function cardIndex(list, card) {
+  return typeof card === 'string' ? list.findIndex(item => item.id === card) : list.indexOf(card);
+}
+
 // Перенос карточки на позицию slot (0…n, «перед строкой slot» исходного списка).
 // Внутри своей группы меняется порядок аккаунтов, за её пределами переезжает
 // вся группа, и только на границу другой группы.
-export function moveCardTo(list, id, slot) {
-  const from = list.findIndex((executor) => executor.id === id);
+export function moveCardTo(list, card, slot) {
+  const from = cardIndex(list, card);
   if (from < 0) return list;
   const target = Math.max(0, Math.min(slot, list.length));
   if (target === from || target === from + 1) return list;
   const spans = groupSpans(list);
   const own = spans.find((span) => span.start <= from && from <= span.end);
   if (own.end > own.start && target >= own.start && target <= own.end + 1) {
-    const next = list.filter((executor) => executor.id !== id);
+    const next = list.slice();
+    next.splice(from, 1);
     next.splice(target > from ? target - 1 : target, 0, list[from]);
     return next;
   }
@@ -111,29 +120,27 @@ export function moveCardTo(list, id, slot) {
 
 // Шаг для клавиатуры и кнопок: внутри группы карточка меняется местами с
 // соседней, у края группы вся группа обходит соседнюю.
-export function stepCard(list, id, direction) {
-  const index = list.findIndex((executor) => executor.id === id);
+export function stepCard(list, card, direction) {
+  const index = cardIndex(list, card);
   if (index < 0) return list;
   const spans = groupSpans(list);
   const at = spans.findIndex((span) => span.start <= index && index <= span.end);
   const own = spans[at];
   if (direction < 0) {
-    if (index > own.start) return moveCardTo(list, id, index - 1);
+    if (index > own.start) return moveCardTo(list, card, index - 1);
     const previous = spans[at - 1];
-    return previous ? moveCardTo(list, id, previous.start) : list;
+    return previous ? moveCardTo(list, card, previous.start) : list;
   }
-  if (index < own.end) return moveCardTo(list, id, index + 2);
+  if (index < own.end) return moveCardTo(list, card, index + 2);
   const next = spans[at + 1];
-  return next ? moveCardTo(list, id, next.end + 1) : list;
+  return next ? moveCardTo(list, card, next.end + 1) : list;
 }
 
 function syncSelection(scheme, ordered) {
   for (const name of ['selection', 'savedSelection']) {
     const selection = scheme.rules?.[name];
     if (!isObject(selection)) continue;
-    const profiles = (Array.isArray(selection.models) ? selection.models : []).filter((profile) => typeof profile?.model === 'string');
-    const byKey = new Map();
-    for (const profile of profiles) if (!byKey.has(modelKey(profile.model))) byKey.set(modelKey(profile.model), profile);
+    const byKey = mergeProfiles(selection.models);
     const seen = new Set();
     const models = [];
     for (const executor of ordered) {
@@ -142,12 +149,7 @@ function syncSelection(scheme, ordered) {
       seen.add(key);
       models.push(byKey.get(key) ?? { model: executor.model, tags: [], strong: '', avoid: '' });
     }
-    for (const profile of profiles) {
-      const key = modelKey(profile.model);
-      if (seen.has(key)) continue;
-      seen.add(key);
-      models.push(profile);
-    }
+    for (const [key, profile] of byKey) if (!seen.has(key)) models.push(profile);
     selection.models = models;
     const first = ordered.find((executor) => isRouted(scheme, executor));
     if (first) selection.fallback = first.model;
@@ -169,16 +171,17 @@ function giveIds(list) {
 // Записать порядок: одна карточка на уровень, приоритет моделей по первому
 // появлению, модель по умолчанию — у первой включённой карточки.
 // Cards are matched by place, so two cards sharing an id in the file keep their order.
-export function applyQueueOrder(scheme, ids) {
+export function applyQueueOrder(scheme, requested) {
   scheme.subagents = isObject(scheme.subagents) ? scheme.subagents : {};
   const levels = Array.isArray(scheme.subagents.levels) ? scheme.subagents.levels : [];
   const all = levels.flatMap((level) => (Array.isArray(level?.executors) ? level.executors.filter(isObject) : []));
+  const remaining = new Set(all);
   const picked = [];
-  for (const id of ids) {
-    const executor = all.find((item) => item.id === id && !picked.includes(item));
-    if (executor) picked.push(executor);
+  for (const card of requested) {
+    const executor = isObject(card) ? card : all.find(item => item.id === card && remaining.has(item));
+    if (remaining.delete(executor)) picked.push(executor);
   }
-  for (const executor of all) if (!picked.includes(executor)) picked.push(executor);
+  picked.push(...remaining);
   giveIds(picked);
   const ordered = groupByModel(picked);
 
@@ -208,7 +211,7 @@ export function applyQueueOrder(scheme, ids) {
 // Order mode is the level route: the lead gets the rules by model again, while tags and
 // notes wait in savedSelection.
 export function setRouteMode(scheme, mode) {
-  const order = queueOrder(scheme).map((executor) => executor.id);
+  const order = queueOrder(scheme);
   scheme.rules = isObject(scheme.rules) ? scheme.rules : {};
   const current = scheme.rules.selection;
   if (mode === 'priority') {
@@ -227,7 +230,7 @@ export function setRouteMode(scheme, mode) {
 }
 
 export function setCardOff(scheme, id, off) {
-  const order = queueOrder(scheme).map((executor) => executor.id);
+  const order = queueOrder(scheme);
   const executor = queueExecutors(scheme).find((item) => item.id === id);
   if (!executor) return;
   if (off) executor.off = true;
@@ -246,9 +249,8 @@ export function duplicateCard(scheme, id) {
   // Full access is confirmed for one card, a copy asks again.
   delete copy.bypassPermissions;
   scheme.subagents.levels.push({ id: makeUniqueId('l', []), executors: [copy] });
-  const ids = order.map((executor) => executor.id);
-  ids.splice(index + 1, 0, copy.id);
-  applyQueueOrder(scheme, ids);
+  order.splice(index + 1, 0, copy);
+  applyQueueOrder(scheme, order);
   return copy.id;
 }
 
@@ -260,5 +262,5 @@ export function deleteCard(scheme, id) {
   for (const level of scheme.subagents?.levels || []) {
     if (Array.isArray(level?.executors)) level.executors = level.executors.filter((executor) => executor !== target);
   }
-  return applyQueueOrder(scheme, order.map((executor) => executor.id));
+  return applyQueueOrder(scheme, order);
 }

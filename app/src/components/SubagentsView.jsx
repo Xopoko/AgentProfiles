@@ -10,7 +10,7 @@ import { executorStatus } from '../domain/executorStatus.js';
 import { formatElapsed, formatShortDateTime, formatTimeHM } from '../domain/format.js';
 import { checkText, quotaView, resetText } from '../domain/limits.js';
 import {
-  applyQueueOrder, moveCardTo, queueOrder, routeMode, setCardOff, setRouteMode, stepCard,
+  moveCardTo, queueOrder, routeMode, setCardOff, setRouteMode, stepCard,
 } from '../domain/queue.js';
 import { cardRoles, routeSummary } from '../domain/routeView.js';
 import { appEnabled } from '../domain/appSwitch.js';
@@ -192,7 +192,7 @@ function QueueRow({
   const altStep = (event) => {
     if (event.altKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
       event.preventDefault();
-      onStep(executor.id, event.key === 'ArrowUp' ? -1 : 1);
+      onStep(executor, event.key === 'ArrowUp' ? -1 : 1);
     }
   };
   return (
@@ -216,14 +216,14 @@ function QueueRow({
         aria-label={t('queue.moveCard', { name, account })}
         aria-describedby="sa-keys"
         title={t('queue.moveHint')}
-        onPointerDown={(event) => onGrab(event, executor.id)}
+        onPointerDown={onGrab}
         onKeyDown={(event) => {
           if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
             event.preventDefault();
-            onStep(executor.id, event.key === 'ArrowUp' ? -1 : 1);
+            onStep(executor, event.key === 'ArrowUp' ? -1 : 1);
           } else if (event.key === 'Home' || event.key === 'End') {
             event.preventDefault();
-            onMoveTo(executor.id, event.key === 'Home');
+            onMoveTo(executor, event.key === 'Home');
           }
         }}
       >
@@ -572,37 +572,36 @@ export function SubagentsView({
     });
   }
 
-  function commit(next, moved) {
-    const ids = next.map((executor) => executor.id);
-    if (ids.join('|') === order.map((executor) => executor.id).join('|')) return;
-    const position = ids.indexOf(moved) + 1;
-    const card = next.find((executor) => executor.id === moved);
-    const move = card ? {
-      name: liveModelLabel(card.model, catalog, status.sources?.[card.source]), source: sources.get(card.source), position,
-    } : null;
+  function commit(next, card) {
+    const move = {
+      name: liveModelLabel(card.model, catalog, status.sources?.[card.source]),
+      source: sources.get(card.source), position: next.indexOf(card) + 1,
+    };
     const text = moveText(move);
     setAnnounce(move);
-    onMutate(text ? t('queue.orderChangedTo', { text }) : t('queue.orderChanged'), (draft) => applyQueueOrder(draft, ids));
+    onMutate(text ? t('queue.orderChangedTo', { text }) : t('queue.orderChanged'), (draft) => {
+      const current = queueOrder(draft);
+      return next.map(executor => current[order.indexOf(executor)]);
+    });
   }
 
-  function restoreGrip(id) {
+  function keyboardMove(next, card) {
+    move(next, card);
     requestAnimationFrame(() => {
       // Moving the focused DOM node can drop focus. Never take it back
       // after the user has already moved on to a different control.
       if (document.activeElement === document.body) {
-        listRef.current?.querySelector(`[data-card="${CSS.escape(id)}"] .sa-grip`)?.focus();
+        listRef.current?.children[next.indexOf(card)]?.querySelector('.sa-grip')?.focus();
       }
     });
   }
 
-  function step(id, direction) {
-    move(stepCard(order, id, direction), id);
-    restoreGrip(id);
+  function step(card, direction) {
+    keyboardMove(stepCard(order, card, direction), card);
   }
 
-  function moveTo(id, start) {
-    move(moveCardTo(order, id, start ? 0 : order.length), id);
-    restoreGrip(id);
+  function moveTo(card, start) {
+    keyboardMove(moveCardTo(order, card, start ? 0 : order.length), card);
   }
 
   return (

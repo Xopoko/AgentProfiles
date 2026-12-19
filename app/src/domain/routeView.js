@@ -15,7 +15,6 @@ const PROBLEMS = new Set([
 const LOCAL = {
   reserved: 'reserve-threshold',
   offline: 'source-unavailable',
-  unavailable: 'unsupported-agent',
 };
 
 // With read-only file access every task reads, so a card for writing tasks never gets one.
@@ -94,6 +93,10 @@ function localProblem(card, { readOnlyAccess = false } = {}) {
     return { kind: 'problem', reason: state.problem, rank: 3, tone: 'danger', label: t('runs.wontStart'), title: state.title, say: lower(state.label) };
   }
   if (state?.kind === 'reserved' && state.title) return problem('reserve-threshold', { title: state.title });
+  if (state?.kind === 'unavailable' && !state.reason) {
+    const label = state.label || t('queue.stateUnavailable');
+    return { kind: 'problem', rank: 3, tone: state.tone, label, title: state.title, say: lower(state.title || label) };
+  }
   const reason = state?.reason || LOCAL[state?.kind];
   return reason ? problem(reason, { title: state.title }) : null;
 }

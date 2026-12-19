@@ -53,6 +53,12 @@ test('pairings the routers skip are not compatible', () => {
   expect(checkModelCompatibility('claude-code', 'local', anthropic, catalog).ok).toBe(false);
   expect(checkModelCompatibility('copilot', 'llama9', strata, catalog).ok).toBe(false);
   expect(checkModelCompatibility('copilot', 'qwen4', strata, catalog).ok).toBe(true);
+  const shared = normalizeCatalog({ models: { copilot: {
+    github: [{ id: 'shared', vendor: 'openai' }],
+    strata: [{ id: 'shared' }, { id: 'hidden', hidden: true }],
+  } } });
+  expect(checkModelCompatibility('copilot', 'shared', strata, shared).ok).toBe(true);
+  expect(checkModelCompatibility('copilot', 'hidden', strata, shared).ok).toBe(false);
   expect(compatibleModelsFor('claude-code', strata, catalog).map((m) => m.id)).toEqual(['local']);
   expect(compatibleModelsFor('codex', strata, catalog)).toEqual([]);
 });

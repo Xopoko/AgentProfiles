@@ -96,7 +96,11 @@ export function ModelPicker({ anchor, scheme, executor, catalog, error = '', onP
   }
 
   function keyDown(event) {
-    if (event.key === 'Escape') {
+    // Undo belongs to the search field while the picker is open, including
+    // when an arrow key moved focus to a result.
+    if ((event.ctrlKey || event.metaKey) && (event.code === 'KeyZ' || event.code === 'KeyY')) {
+      event.stopPropagation();
+    } else if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
       onClose(true);
@@ -110,6 +114,13 @@ export function ModelPicker({ anchor, scheme, executor, catalog, error = '', onP
 
   function submit(event) {
     event.preventDefault();
+    const exact = shown.find((choice) => choice.id.toLowerCase() === typed.toLowerCase())
+      || shown.find((choice) => choice.label.toLowerCase() === typed.toLowerCase());
+    if (exact) {
+      if (exact.current) onClose(true);
+      else if (!exact.disabled) onPick(exact.id);
+      return;
+    }
     const first = shown.find((choice) => !choice.disabled && !choice.current);
     if (custom && !first) onPick(typed);
     else if (first && needle) onPick(first.id);

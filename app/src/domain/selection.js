@@ -91,36 +91,57 @@ function mergeText(a, b) {
   return (a ? `${a}\n${b}` : b).slice(0, 2000);
 }
 
-// An alias profile (`opus`) and its catalog id are one profile: the first decides the order.
-export function buildProfiles(scheme) {
-  const byModel = new Map();
-  const saved = (scheme?.rules?.selection ?? scheme?.rules?.savedSelection)?.models;
+// Queue edits can run before updateSelection. Use the same merge when reading
+// and writing so aliases keep their combined tags, notes and first position.
+export function mergeProfiles(saved) {
+  const merged = new Map();
   for (const row of Array.isArray(saved) ? saved : []) {
     if (typeof row?.model !== 'string' || !row.model.trim()) continue;
-    const model = resolveModelAlias(row.model);
-    const tags = Array.isArray(row.tags) ? row.tags.filter((t) => typeof t === 'string') : [];
-    const existing = byModel.get(model);
+    const key = resolveModelAlias(row.model).toLowerCase();
+    const existing = merged.get(key);
     if (!existing) {
-      byModel.set(model, {
-        model, tags, strong: row.strong || '', avoid: row.avoid || '', executors: [], enabled: false, available: false,
-      });
+      merged.set(key, row);
       continue;
     }
-    for (const tag of tags) {
-      if (!existing.tags.some((t) => t.toLowerCase() === tag.toLowerCase())) existing.tags.push(tag);
+    const tags = profileTags(existing);
+    for (const tag of profileTags(row)) {
+      if (!tags.some((t) => t.toLowerCase() === tag.toLowerCase())) tags.push(tag);
     }
-    existing.tags = existing.tags.slice(0, 32);
-    existing.strong = mergeText(existing.strong, row.strong || '');
-    existing.avoid = mergeText(existing.avoid, row.avoid || '');
+    merged.set(key, {
+      ...row, ...existing, tags: tags.slice(0, 32),
+      strong: mergeText(existing.strong || '', row.strong || ''),
+      avoid: mergeText(existing.avoid || '', row.avoid || ''),
+    });
+  }
+  return merged;
+}
+
+function profileTags(row) {
+  return Array.isArray(row.tags) ? row.tags.filter(t => typeof t === 'string') : [];
+}
+
+export function buildProfiles(scheme) {
+  const saved = scheme?.rules?.selection ?? scheme?.rules?.savedSelection;
+  return profilesFor(scheme, mergeProfiles(saved?.models));
+}
+
+function profilesFor(scheme, saved) {
+  const byModel = new Map();
+  for (const [key, row] of saved) {
+    byModel.set(key, {
+      model: resolveModelAlias(row.model), tags: profileTags(row), strong: row.strong || '', avoid: row.avoid || '',
+      executors: [], enabled: false, available: false,
+    });
   }
   const sources = new Map(schemeSources(scheme).map((s) => [s.id, s]));
   for (const exec of allExecutors(scheme)) {
     if (typeof exec.model !== 'string' || !exec.model.trim()) continue;
     const model = resolveModelAlias(exec.model);
-    if (!byModel.has(model)) {
-      byModel.set(model, { model, tags: [], strong: '', avoid: '', executors: [], enabled: false, available: false });
+    const key = model.toLowerCase();
+    if (!byModel.has(key)) {
+      byModel.set(key, { model, tags: [], strong: '', avoid: '', executors: [], enabled: false, available: false });
     }
-    const row = byModel.get(model);
+    const row = byModel.get(key);
     row.executors.push(exec);
     if (exec.off) continue;
     row.enabled = true;
@@ -132,17 +153,13 @@ export function buildProfiles(scheme) {
 
 // Profiles own preferences only. Source, access and model availability stay on the actual executor.
 export function updateSelection(scheme, patch = {}) {
-  const profiles = buildProfiles(scheme);
   scheme.rules ??= {};
   const old = scheme.rules.selection ?? scheme.rules.savedSelection;
   delete scheme.rules.savedSelection;
-  const previous = new Map();
-  for (const row of Array.isArray(old?.models) ? old.models : []) {
-    const key = isObject(row) && typeof row.model === 'string' ? resolveModelAlias(row.model) : '';
-    if (key && !previous.has(key)) previous.set(key, row);
-  }
+  const previous = mergeProfiles(old?.models);
+  const profiles = profilesFor(scheme, previous);
   const models = profiles.map(({ model, tags, strong, avoid }) => ({
-    ...previous.get(model), model, tags, strong, avoid,
+    ...previous.get(model.toLowerCase()), model, tags, strong, avoid,
   }));
   const selection = { mode: 'lead', useNotes: true, ...old, models, ...patch };
   // A paused model keeps its fallback role; only a model without executors loses it.

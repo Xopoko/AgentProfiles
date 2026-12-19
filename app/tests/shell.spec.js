@@ -1,10 +1,29 @@
 import { test, expect } from '@playwright/test';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import helpers from '../electron/helpers.cjs';
 import { appendRuns, joinHistory, readHistoryRange } from '../src/hooks/useHistoryPages.js';
 import { fixture, installFakeApi, open, card, lastSaved } from './support.js';
 
 const FILE = 'C:\\Users\\user\\.orchestration\\scheme.json';
 const savedCalls = (page) => page.evaluate(() => window.__savedCalls);
+
+test('the first external save is noticed even if the settings directory did not exist', async ({}, info) => {
+  const file = info.outputPath('settings', 'scheme.json');
+  let changes = 0;
+  const stop = helpers.watchSchemeFile(file, () => { changes++; });
+  try {
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    await fs.writeFile(file, '{}');
+    await expect.poll(() => changes).toBeGreaterThan(0);
+    const before = changes;
+    await fs.writeFile(file + '.new', '{ "version": 2 }');
+    await fs.rename(file + '.new', file);
+    await expect.poll(() => changes).toBeGreaterThan(before);
+  } finally {
+    stop();
+  }
+});
 
 test('Ctrl+Z undoes a change while the checkbox that made it keeps focus', async ({ page }) => {
   await installFakeApi(page);

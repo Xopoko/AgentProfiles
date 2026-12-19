@@ -622,7 +622,7 @@ export default function App() {
         if (ex.pausedByModel && (!ex.off || ex.model !== ex.pausedByModel)) delete ex.pausedByModel;
       }
       if (next.rules?.selection) updateSelection(next);
-      applyQueueOrder(next, Array.isArray(result) ? result.map((item) => item?.id ?? item) : order);
+      applyQueueOrder(next, Array.isArray(result) ? result : order);
       setStacks([...undoRef.current.slice(-(UNDO_LIMIT - 1)), prev], []);
       schemeRef.current = next;
       setScheme(next);
@@ -722,8 +722,11 @@ export default function App() {
   const rereadScheme = useCallback(async () => {
     if (!api?.scheme?.load) return;
     try {
-      const recoverable = dirtyRef.current || readOnlyRef.current?.kept ? schemeRef.current : null;
+      const previous = schemeRef.current;
+      const etag = etagRef.current;
       const loaded = await api.scheme.load();
+      if (previous !== schemeRef.current || etag !== etagRef.current || savingRef.current) return;
+      const recoverable = dirtyRef.current || readOnlyRef.current?.kept ? previous : null;
       if (!keepWorkingScheme(loaded)) acceptScheme(loaded, { recoverable });
     } catch (err) {
       showToast(t('app.readError', { error: err?.message || err }), { tone: 'error' });

@@ -407,8 +407,8 @@ export function checkModelCompatibility(agentId, modelId, source, catalog) {
   // A local source runs only the models it offers; Claude Code reaches them as `local`.
   const byAgent = catalog?.modelsByAgentSource?.[agentId];
   if (source?.kind === 'local' && byAgent && !(agentId === 'claude-code' && modelId === 'local')) {
-    const offered = byAgent[source.id] || byAgent[source.vendor] || [];
-    if (!offered.some((m) => m?.id === modelId)) {
+    const offered = offeredModels(agentId, source, catalog);
+    if (!offered.some((m) => m.id === modelId && !m.hidden)) {
       return { ok: false, reason: t('catalog.compat.agentSourceModel', { agent: aLabel, source: source.name, model: modelLabel(modelId, catalog) }) };
     }
   }
@@ -440,7 +440,8 @@ export function checkModelCompatibility(agentId, modelId, source, catalog) {
   }
   if (agentId === 'copilot') {
     if (source?.kind === 'local') {
-      if (mVendor === 'local') return { ok: true };
+      // A local and a cloud provider may both advertise the same ID.
+      if (byAgent || mVendor === 'local') return { ok: true };
       return { ok: false, reason: t('catalog.compat.copilotLocal', { source: source.name }) };
     }
     if (modelId === 'auto' || mVendor === 'openai' || mVendor === 'anthropic' || mVendor === 'google' || mVendor === 'other') {

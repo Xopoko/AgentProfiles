@@ -57,6 +57,19 @@ test('writing an order puts one card per level and repeats it in the model prior
   expect(JSON.stringify(lead)).toBe(once);
 });
 
+test('editing the queue merges alias preferences even while profiles are inactive', () => {
+  const file = scheme({ mode: 'smart', models: [
+    { model: 'opus', tags: ['Review'], strong: 'API' },
+    { model: 'CLAUDE-OPUS-5-5', tags: ['review', 'Tests'], avoid: 'UI' },
+  ] });
+  setRouteMode(file, 'priority');
+  setCardOff(file, 'agy', true);
+  setRouteMode(file, 'smart');
+  const { models } = updateSelection(file);
+  expect(models).toHaveLength(3);
+  expect(models[0]).toMatchObject({ model: 'claude-opus-5-5', tags: ['Review', 'Tests'], strong: 'API', avoid: 'UI' });
+});
+
 test('accounts of one model move inside their group, the whole group moves outside it', () => {
   const list = [card('opus', 'opus'), card('second', 'astra'), card('main', 'astra'), card('agy', 'gemini')];
   expect(ids(moveCardTo(list, 'main', 1))).toEqual(['opus', 'main', 'second', 'agy']);
@@ -129,6 +142,12 @@ test('two cards sharing an id keep their places, and deleting removes only the f
   setCardOff(twins, 'agy', true);
   applyQueueOrder(twins, before);
   expect(models()).toEqual(['astra', 'astra', 'gemini', 'opus']);
+  const rows = queueOrder(twins);
+  const moved = moveCardTo(rows, rows[3], 0);
+  applyQueueOrder(twins, moved);
+  expect(models()).toEqual(['opus', 'astra', 'astra', 'gemini']);
+  applyQueueOrder(twins, rows);
+  expect(moveCardTo(rows, rows[0], 2)).toEqual([rows[1], rows[0], rows[2], rows[3]]);
   applyQueueOrder(twins, ids(deleteCard(twins, 'second')));
   expect(models()).toEqual(['astra', 'gemini', 'opus']);
   expect(ids(queueOrder(twins))).toEqual(['main', 'agy', 'second']);

@@ -67,7 +67,7 @@ export function formatResetLabel(isoOrMs, nowMs = Date.now()) {
   const d = new Date(isoOrMs);
   if (Number.isNaN(d.getTime())) return '';
   const diffMs = d.getTime() - nowMs;
-  if (diffMs <= 0) return t('time.soon');
+  if (diffMs < 30000) return t('time.soon');
   const mins = Math.round(diffMs / 60000);
   if (mins < 60) return inTime(minutes(mins));
   const hours = Math.floor(mins / 60);

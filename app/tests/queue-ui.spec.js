@@ -144,6 +144,28 @@ test('dragging a scrolled queue tracks the pointer through reversals and commits
   await expect.poll(() => page.evaluate(() => window.__savedCalls.length)).toBe(1);
 });
 
+test('resizing during a drag uses the new row heights and keeps the grip under the pointer', async ({ page }) => {
+  await installFakeApi(page);
+  await open(page);
+  const grip = card(page, 'agy').locator('.sa-grip');
+  const start = await grip.boundingBox();
+  const x = start.x + 8;
+  await page.mouse.move(x, start.y + 16);
+  await page.mouse.down();
+  await page.mouse.move(x, start.y + 42);
+  await page.setViewportSize({ width: 880, height: 1400 });
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
+  const destination = await card(page, 'qwen').locator('.sa-grip').boundingBox();
+  await page.mouse.move(x, destination.y + 16);
+  await expect(grip.locator('.sa-rank')).toHaveText('5');
+  await expect.poll(async () => Math.abs((await grip.boundingBox()).y - destination.y)).toBeLessThan(1);
+  await page.mouse.up();
+  await expect.poll(() => shownOrder(page)).toEqual(['codex-second', 'codex-main', 'copilot', 'qwen', 'agy', ...STORED.slice(5)]);
+});
+
 test('dragging across a sibling and then outside the group previews both accounts in their original order', async ({ page }) => {
   await installFakeApi(page);
   await open(page);
@@ -158,8 +180,10 @@ test('dragging across a sibling and then outside the group previews both account
   await page.mouse.move(x, (await card(page, 'copilot').boundingBox()).y + 32);
   await expect(first.locator('.sa-rank')).toHaveText('3');
   await expect(second.locator('.sa-rank')).toHaveText('4');
-  const box = await first.boundingBox();
-  expect((await second.boundingBox()).y).toBeCloseTo(box.y + box.height, 0);
+  await expect.poll(async () => {
+    const box = await first.boundingBox();
+    return Math.abs((await second.boundingBox()).y - box.y - box.height);
+  }).toBeLessThan(1);
   await page.mouse.up();
   await expect.poll(() => shownOrder(page)).toEqual(['agy', 'copilot', 'codex-second', 'codex-main', ...STORED.slice(4)]);
 });

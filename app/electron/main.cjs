@@ -14,7 +14,7 @@ const os = require('node:os');
 const crypto = require('node:crypto');
 const { pathToFileURL } = require('node:url');
 const freshBuild = require('./fresh-build.cjs');
-const { historyQuery, zoomStep, savedZoom, profileDirectory } = require('./helpers.cjs');
+const { historyQuery, zoomStep, savedZoom, profileDirectory, watchSchemeFile } = require('./helpers.cjs');
 
 const languages = require('./languages.json');
 const english = require('../src/i18n/locales/en.json');
@@ -252,33 +252,17 @@ async function confirmCloseAfterUpdate() {
 
 function attachSchemeWatcher() {
   if (schemeWatcher) return;
-  const dir = orchestrationHome();
-  if (!fs.existsSync(dir)) return;
-  try {
-    schemeWatcher = fs.watch(dir, { persistent: false }, (_eventType, filename) => {
-      if (filename && String(filename).toLowerCase() !== 'scheme.json') return;
-      clearTimeout(watchDebounce);
-      watchDebounce = setTimeout(notifySchemeChange, 260);
-    });
-    schemeWatcher.on('error', () => {
-      stopSchemeWatcher();
-    });
-  } catch {
-    schemeWatcher = null;
-  }
+  schemeWatcher = watchSchemeFile(schemeFilePath(), () => {
+    clearTimeout(watchDebounce);
+    watchDebounce = setTimeout(notifySchemeChange, 260);
+  });
 }
 
 function stopSchemeWatcher() {
   clearTimeout(watchDebounce);
   watchDebounce = null;
-  if (schemeWatcher) {
-    try {
-      schemeWatcher.close();
-    } catch {
-      // ignore close errors
-    }
-    schemeWatcher = null;
-  }
+  schemeWatcher?.();
+  schemeWatcher = null;
 }
 
 function withTimeout(promise, ms, message) {
