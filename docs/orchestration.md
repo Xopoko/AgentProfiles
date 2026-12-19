@@ -365,13 +365,13 @@ MCP omits `agent_read` and `read_only` only when every active card has full acce
 | `agent_models` | `read_only?` | Refreshes the model list and `parallel_limits`. Optional for normal launches. |
 | `agent_read` | `task, effort, cwd?, model?, id?, read_dirs?` | Read-only work. `id` continues a reader. |
 | `agent_start` | `task, effort, apple_build?, name?, model?, profile?, read_only?, cwd?, allow_model_fallback?, alternative_models?, matched_tags?, selection_reason?` | Starts an agent in the background by the route and immediately reports who took it on which model |
-| `agent_wait` | `ids?, mode?: all\|any, timeout_sec?` | Waits for and returns answers |
+| `agent_wait` | `ids?, mode?: all\|any, timeout_sec?` | Without IDs, waits for running agents and skips answers already delivered. |
 | `agent_message` | `id, message, effort, apple_build?` | Continues the same agent |
-| `agent_list` | `context?` | Session status. `context: true` returns the team map after compaction or restart. |
+| `agent_list` | `ids?, query?, status?, limit?, offset?, context?, full?` | Running agents and unread results. [Search history and restore context](../launcher/README.md#finding-a-subagent-and-restoring-context). |
 | `agent_stop` | `id` | Cancels the agent and discards queued messages |
 
 - Batches. `agent_read` and `agent_start` also accept `{ jobs, cwd?, wait_sec? }` with up to 64 jobs, each with its own task and effort. The default wait is 300 seconds and `wait_sec: 0` returns ids only. Mark readers in a mixed batch with `read_only: true`. A `checkpoint` of up to 480 characters records shared team decisions.
-- Economy mode (`subagents.economy`). Adds `parts` (1 to 64 suffixes to one shared task), `extended` (full Claude tool set), `wait_sec` up to 3000 and `full` on `agent_wait` and `agent_list`. Long answers are shortened with `truncated`.
+- Economy mode (`subagents.economy`). Adds `parts` (1 to 64 suffixes to one shared task), `extended` (full Claude tool set), `wait_sec` up to 3000 and `full` on `agent_wait`. Long answers are shortened with `truncated`.
 - Queued messages. Messages queued before a failed turn run first on resume, in send order. Each queued message keeps its own effort, applied at the start of its turn. The agent's answer is the answer of the last turn, even if empty.
 - Writers. With `workspaceWriters` a Codex orchestrator in `workspace-write` may start writers whose `cwd` lies inside the current workspace. In `read-only` use `agent_read`.
 

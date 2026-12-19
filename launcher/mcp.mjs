@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { EFFORT_LEVELS, ORCHESTRATION_DISABLED_MESSAGE, orchestrationDisabled } from './core/route.mjs';
 import { compactResult, economyTools } from './core/economy.mjs';
+import { listProperties } from './core/agent-list.mjs';
 import { MAX_PARALLEL } from './core/parallel.mjs';
 import { defaultJobWait, describeJobs, parseJobs, PHASES } from './core/jobs.mjs';
 import { AgentManager } from './runners/index.mjs';
@@ -153,10 +154,10 @@ function buildToolDefinitions({ startToolDescription, unifiedLaunch, mixedAccess
       name: 'agent_list',
       annotations: { readOnlyHint: true },
       description:
-        'List all subagents started in this session with their current status, executor, agent, model, elapsed time, and progress.',
+        'Show running agents and undelivered results. Search history by ids, query or status. Use status="all" for recent history and next_offset for more. Get answers directly with agent_wait(ids).',
       inputSchema: {
         type: 'object',
-        properties: { context: { type: 'boolean', description: 'Team map after compaction or restart with owners, decisions, evidence and reusable IDs.' } },
+        properties: listProperties(),
       },
     },
     {
@@ -532,14 +533,18 @@ export function createMcpServer(opts = {}) {
             sendResult(id, okToolResult(choices, true));
             return;
           }
-          const full = args.full === true && (toolName === 'agent_wait' || toolName === 'agent_list');
+          if (toolName === 'agent_list') {
+            const page = manager.list(args);
+            const detailed = args.full === true || args.context === true;
+            sendResult(id, okToolResult(detailed ? page : compactResult(page, { list: true }), true));
+            return;
+          }
+          const full = args.full === true && toolName === 'agent_wait';
           const compact = !full && toolName !== 'agent_stop' && await manager.economyEnabled();
           const reply = payload => {
-            const result = compact ? compactResult(payload, toolName === 'agent_list', Array.isArray(args.jobs)) : payload;
-            if (toolName !== 'agent_list') {
-              const next = manager.nextStep(payload.agents ?? [payload]);
-              if (next) result.next = next;
-            }
+            const result = compact ? compactResult(payload, { jobs: Array.isArray(args.jobs) }) : payload;
+            const next = manager.nextStep(payload.agents ?? [payload]);
+            if (next) result.next = next;
             sendResult(id, okToolResult(result, compact));
           };
           if (['agent_start', 'agent_read', 'agent_message'].includes(toolName)) {
@@ -553,17 +558,8 @@ export function createMcpServer(opts = {}) {
               ids: args.ids,
               mode: args.mode,
               timeout_sec: args.timeout_sec,
-              freshOnly: compact,
               signal: controller.signal,
             }));
-            return;
-          }
-          if (toolName === 'agent_list') {
-            if (args.context === true) {
-              sendResult(id, okToolResult(manager.teamContext(), true));
-              return;
-            }
-            reply(manager.list());
             return;
           }
           if (toolName === 'agent_stop') {

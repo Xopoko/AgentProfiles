@@ -116,7 +116,7 @@ In a mixed queue, use `agent_start` without `read_only` for the full-access card
 | `agent_start` | no | `task`, `effort` or `jobs` | Starts or continues a writer. Also accepts `read_only: true` for readers. |
 | `agent_message` | no | `id`, `message`, `effort` | Sends a follow-up to an existing session. Queued while the agent is busy. |
 | `agent_wait` | yes | none | Waits for agents. `ids`, `mode` (`all` or `any`), `timeout_sec` (default 600, max 3000). |
-| `agent_list` | yes | none | Status of agents in this session. `context: true` returns the team map. |
+| `agent_list` | yes | none | Running agents and unread results. [Search history and restore context](#finding-a-subagent-and-restoring-context). |
 | `agent_stop` | no | `id` | Stops an agent, drops queued messages and marks the report `cut off`. |
 
 Optional fields for `agent_read` and `agent_start` are `name`, `model`, `allow_model_fallback`, `matched_tags` (up to 8), `selection_reason` (up to 180 characters), `alternative_models` (up to 8), `profile`, `cwd`, `id`, `phase`, `checkpoint` (up to 480 characters) and `wait_sec` (0 to 3000). `agent_read` also takes `read_dirs`. `agent_start` and `agent_message` also take `apple_build`. Phases are `develop`, `integrate`, `review`, `test`, `fix` and `verify`.
@@ -242,9 +242,15 @@ For a single follow-up use `agent_message`, or `agent_read` with a reader ID. Fo
 { "id": "abc12345", "message": "Also keep the old parser export for one release.", "effort": "low" }
 ```
 
-After context compaction, a resumed Codex chat or an MCP reconnect, call `agent_list({"context":true})`. It returns IDs, owners, phases, files, recent checks and short summaries. `checkpoint` holds one shared note of up to 480 characters and each new value replaces the old one. Continue with agents marked `reusable: true` and send only changes.
+### Finding a subagent and restoring context
 
-The map is restored on the first call from the same Codex chat in the same folder. Opening it starts no models. If the client sends no valid chat ID, the map lives only in memory for the current connection. In economy mode `agent_wait` without IDs skips answers it already delivered.
+`agent_list()` shows running agents and undelivered results. `history_count` counts prior entries left out. Listing keeps results available for the next `agent_wait()`. If you know the ID, go straight to `agent_wait({"ids":["abc12345"]})` to get or repeat its latest answer. Without IDs, every mode skips answers already delivered.
+
+- `agent_list({"query":"parser","limit":1})` searches IDs, names, tasks and files across the current team's history, ignoring case. Exact ID and name matches come first. Use `ids` for known IDs.
+- `agent_list({"status":"completed"})` lists completed tasks. Use `status: "all"` for all history, newest first. The default page has up to 5 entries or all requested IDs. Set `limit` from 1 to 64 and pass `next_offset` as `offset` with the same filters to continue. `full: true` adds metadata only for the selected page.
+- After context compaction, a resumed Codex chat or an MCP reconnect, call `agent_list({"context":true})`. The map prioritizes running agents and undelivered results (`unread: true`), followed by recent work. It includes phases, files, recent checks and short summaries. Continue with agents marked `reusable: true` and send only changes.
+
+`checkpoint` holds one shared note of up to 480 characters and each new value replaces the old one. The map is restored on the first call from the same Codex chat in the same folder. Opening it starts no models. If the client sends no valid chat ID, the map lives only in memory for the current connection.
 
 AgentProfiles stores the note and per-agent records in `~/.orchestration/teams/<chat ID>/<folder hash>/` with file mode `0600`. Records hold the original task, the last answer, the CLI session ID, routing and the history of phases, efforts and checks. The conversation itself stays with the CLI. Continuing requires the same executor's session to still exist. A follow-up may spend tokens even when the ID survived.
 
@@ -308,7 +314,7 @@ When a required step is blocked, the subagent starts its answer with `BLOCKED:` 
 
 ## Token economy
 
-`subagents.economy` is off by default. Turn it on in AgentProfiles settings and reconnect MCP if the client caches tools. Economy mode shortens tool descriptions and adds `parts` and `extended` to `agent_read` and `agent_start`, `wait_sec` to `agent_message` and `full` to `agent_wait` and `agent_list`. `wait_sec` on `agent_read` and `agent_start` is available in every mode. In **Smart** mode both schemas omit the tag-mode fields. In **In order** and **Local model** modes the economy schemas drop `matched_tags`, `selection_reason` and `alternative_models`. To pick models by priority, skip `agent_models` and `model`.
+`subagents.economy` is off by default. Turn it on in AgentProfiles settings and reconnect MCP if the client caches tools. Economy mode shortens tool descriptions and adds `parts` and `extended` to `agent_read` and `agent_start`, `wait_sec` to `agent_message` and `full` to `agent_wait`. `wait_sec` on `agent_read` and `agent_start` is available in every mode. In **Smart** mode both schemas omit the tag-mode fields. In **In order** and **Local model** modes the economy schemas drop `matched_tags`, `selection_reason` and `alternative_models`. To pick models by priority, skip `agent_models` and `model`.
 
 - Send a shared task once with `parts`. Each of 1 to 64 parts runs separately with the usual access and model limit checks, and answers and errors come back in part order. Set `cwd` when the client directory differs from the project.
 
@@ -318,7 +324,7 @@ When a required step is blocked, the subagent starts its answer with `BLOCKED:` 
 
 - A single launch or `parts` without `wait_sec` runs in the background. With `wait_sec` the server waits up to 3000 seconds inline. A single launch returns one object and a batch returns an `agents` array. Collect the rest with `agent_wait`. A call without IDs skips answers already delivered.
 - Refine a task by ID in the same chat with `agent_message` and `message`, or with `agent_read` plus `id` and `task` for readers. Send only the change. Start a new agent when access scope or tool set must change.
-- Subagents are asked to stay within 60 words when the task allows. Long MCP answers are shortened and marked `truncated`. Fetch the full last result with `agent_wait({"ids":["abc12345"],"full":true})` before the next follow-up. `agent_list` also takes `full`.
+- Subagents are asked to stay within 60 words when the task allows. Long MCP answers are shortened and marked `truncated`. Fetch the full last result with `agent_wait({"ids":["abc12345"],"full":true})` before the next follow-up.
 - Claude Code writers start with Read, Edit, Write, Glob, Grep and Bash, without external MCP servers or skills. Pass `extended: true` at launch for the usual set. Read-only restrictions still apply. Running agents keep their tools.
 
 ## Reset credits

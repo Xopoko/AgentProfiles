@@ -1740,7 +1740,7 @@ export function buildOrchestratorGuidance(scheme, modelData = {}, callerSandbox)
     '- `agent_models`: optional manual refresh after settings change or when the launch tool requests it. Skip for normal delegation.',
     '- `agent_wait`: wait for finished subagents (`mode: "all"` or `"any"`, optional `ids`, `timeout_sec`). Returns final answers for completed agents and progress notes for still-running ones.',
     '- `agent_message`: send a follow-up message on an agent\'s existing thread/session (queued automatically if the agent is still running).',
-    '- `agent_list`: list tracked agents and their current status/progress.',
+    '- `agent_list`: running and unread. Search history by query or ids. Get answers directly with agent_wait(ids).',
     '- `agent_stop`: cancel a running subagent.',
     (selection ? '' : 'Omit `model` for the default level-1 executor. ') + 'Reports are written to `~/.orchestration/reports/<id>.md`.',
   ].join('\n');

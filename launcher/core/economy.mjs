@@ -8,7 +8,7 @@ export function economyTools(tools, mode) {
     agent_start: 'Delegate across phases. Prefer jobs with existing IDs. Same name + new phase can reuse its owner.',
     agent_message: 'Send only changes to an existing session. Queues if busy.',
     agent_wait: 'Wait for pending results or specified ids. Use full with ids for unabridged reports.',
-    agent_list: 'Session status. After compaction or restart use context=true for the team map.',
+    agent_list: 'Running and unread. Search history by ids, query (name/task/file) or status. 5 per page, use next_offset. context=true after restart. full adds details.',
     agent_stop: 'Cancel and discard queued messages.',
   };
   if (mode === 'smart') {
@@ -36,7 +36,7 @@ export function economyTools(tools, mode) {
     if (['agent_read', 'agent_start', 'agent_message'].includes(tool.name)) {
       props.wait_sec = { type: 'number', minimum: 0, maximum: 3000, description: 'Wait inline for results.' };
     }
-    if (tool.name === 'agent_wait' || tool.name === 'agent_list') props.full = { type: 'boolean' };
+    if (tool.name === 'agent_wait') props.full = { type: 'boolean' };
   }
 }
 
@@ -47,7 +47,7 @@ function preview(text, limit) {
   return chars.slice(0, limit - tail).join('') + ' … ' + chars.slice(-tail).join('');
 }
 
-export function compactResult(result, list = false, jobs = false) {
+export function compactResult(result, { list = false, jobs = false } = {}) {
   const count = result.agents?.filter(a => a.answer).length || 1;
   // Let two or three independent reports use the existing batch budget
   // instead of forcing a second round trip to retrieve their missing tails.

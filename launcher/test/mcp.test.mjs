@@ -514,7 +514,8 @@ if (args[0] === 'features' && args[1] === 'list') {
     assert.equal(turns.at(-1).threadId, 'Edit');
     assert.equal(turns.at(-1).appleBuild, false);
     assert.equal(turns.at(-1).extended, true);
-    assert.equal((await call('agent_list')).agents.length, 3);
+    assert.deepEqual(await call('agent_list'), { history_count: 3, agents: [] });
+    assert.equal((await call('agent_list', { status: 'completed' })).agents.length, 3);
     assert.ok(read.inputSchema.properties.read_dirs);
     assert.ok(!read.inputSchema.properties.apple_build);
     const lookup = { task: '**Blocked:** missing access\nFound one resource.', effort: 'low', wait_sec: 5 };
@@ -717,7 +718,7 @@ if (args[0] === 'features' && args[1] === 'list') {
     const waited = JSON.parse((await call('agent_wait', { ids: [id], timeout_sec: 5 })).content[0].text);
     assert.equal(waited.agents[0].status, 'completed');
     assert.equal(waited.agents[0].answer, 'Finished');
-    const agents = JSON.parse((await call('agent_list')).content[0].text).agents;
+    const agents = JSON.parse((await call('agent_list', { ids: [id] })).content[0].text).agents;
     assert.deepEqual(agents.map((agent) => agent.id), [id]);
   });
 

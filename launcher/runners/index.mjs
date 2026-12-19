@@ -42,6 +42,7 @@ import { runCopilot } from './copilot.mjs';
 import { classifyTaskV1 } from '../core/classifier.mjs';
 import { classifyTaskV2 } from '../core/classifier-v2.mjs';
 import { parallelKey } from '../core/parallel.mjs';
+import { pendingResult, selectAgents } from '../core/agent-list.mjs';
 import { withProjectChecks } from './project-checks.mjs';
 
 export {
@@ -1155,7 +1156,7 @@ export class AgentManager {
   /**
    * Wait for target agents to finish (`mode: 'all' | 'any'`, `timeout_sec` default 600, max 3000).
    */
-  async wait({ ids, freshOnly = false, mode = 'all', timeout_sec = 600, signal } = {}) {
+  async wait({ ids, mode = 'all', timeout_sec = 600, signal } = {}) {
     const waitMode = mode === 'any' ? 'any' : 'all';
     const rawTimeout = typeof timeout_sec === 'number' && Number.isFinite(timeout_sec) ? timeout_sec : 600;
     const clampedSec = Math.max(0, Math.min(3000, rawTimeout));
@@ -1174,9 +1175,7 @@ export class AgentManager {
         else unknownIds.push(id);
       }
     } else {
-      const all = [...this.agents.values()];
-      const activeOrUndelivered = all.filter((a) => a.status === 'running' || !a.delivered);
-      targets = freshOnly || activeOrUndelivered.length > 0 ? activeOrUndelivered : all;
+      targets = [...this.agents.values()].filter(pendingResult);
     }
 
     // A completed result means its slot can be reused. Cancellation is visible
@@ -1310,12 +1309,12 @@ export class AgentManager {
     return 'If work remains, delegate integration, independent review and tests in parallel. Reuse jobs with {id,task,effort,phase}.';
   }
 
-  teamContext() {
+  teamContext(agents) {
     const short = (s, n) => s?.replace(/\s+/g, ' ').trim().slice(0, n) || undefined;
-    const agents = [...this.agents.values()];
     const budget = Math.max(48, Math.min(180, Math.floor(2400 / Math.max(1, agents.length))));
     return { checkpoint: this.checkpoint, agents: agents.map(a => ({
       id: a.id, name: short(a.name, 64), model: a.route.model, status: a.status,
+      ...(a.status !== 'running' && !a.delivered && { unread: true }),
       access: a.readOnly ? 'read' : a.sandbox === 'full-access' ? 'full-access' : 'write',
       phase: a.effortTurns.at(-1)?.phase,
       turns: a.effortTurns.length, reusable: Boolean(a.threadId) && !a.resumeError,
@@ -1329,10 +1328,13 @@ export class AgentManager {
     })) };
   }
 
-  list() {
+  list(options = {}) {
+    const { agents, ...page } = selectAgents(this.agents, options);
+    if (options.context === true) return { ...page, ...this.teamContext(agents) };
     const nowMs = this.ctx.now();
     return {
-      agents: [...this.agents.values()].map((a) => {
+      ...page,
+      agents: agents.map((a) => {
         const startedMs = Date.parse(a.startedAt);
         const endMs = a.finishedAt ? Date.parse(a.finishedAt) : nowMs;
         const elapsedSec =

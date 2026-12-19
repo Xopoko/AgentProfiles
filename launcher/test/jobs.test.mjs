@@ -123,7 +123,8 @@ describe('economy jobs batches', { timeout: 30_000 }, () => {
     const lastDone = Promise.withResolvers();
     const finished = [];
     const { dir, turns, manager, call } = await harness(t, {
-      runner: async ({ prompt }, started) => {
+      runner: async ({ prompt, onProgress }, started) => {
+        if (prompt === 'one') onProgress({ files: ['src/parser.js'] });
         if (started.length === 3) allRunning.resolve();
         await allRunning.promise;
         // The first job finishes last, so completion order differs from input order.
@@ -152,6 +153,8 @@ describe('economy jobs batches', { timeout: 30_000 }, () => {
     assert.ok(byTask.every(o => o.economy && o.cwd === path.join(dir, 'sub')));
     const first = manager.agents.get(agents[0].id);
     assert.equal(first.name, 'First');
+    const matches = await call('agent_list', { query: 'Parser.js', status: 'completed' });
+    assert.deepEqual(matches.agents.map(a => a.id), [first.id]);
     assert.deepEqual(first.routingSelection, {
       mode: 'lead', requestedModel: TERRA, tags: ['search'], reason: 'Lookup',
     });
@@ -176,6 +179,10 @@ describe('economy jobs batches', { timeout: 30_000 }, () => {
     try {
       launched = await call('agent_read', { jobs: Array(64).fill({ ...job, task: 'hold' }), wait_sec: 0 });
       assert.equal(new Set(launched.agents.filter(a => a.id).map(a => a.id)).size, 64);
+      const page = await call('agent_list');
+      assert.deepEqual([page.agents.length, page.next_offset, page.total, page.history_count], [5, 5, 64, 1]);
+      const rest = await call('agent_list', { offset: page.next_offset, limit: 64 });
+      assert.deepEqual(new Set([...page.agents, ...rest.agents].map(a => a.id)), new Set(launched.agents.map(a => a.id)));
       const refused = await raw('agent_message', { id, message: 'again', effort: 'low' });
       assert.equal(refused.isError, true);
       assert.match(refused.content[0].text, /gpt-6.2-sol.*AgentProfiles \(64\).*занято 64/);
@@ -192,6 +199,7 @@ describe('economy jobs batches', { timeout: 30_000 }, () => {
     }
     const finished = await call('agent_wait', { ids: launched.agents.map(a => a.id), timeout_sec: 10 });
     assert.ok(finished.agents.every(a => a.status === 'completed'));
+    assert.deepEqual(await call('agent_list'), { history_count: 66, agents: [] });
     const resumed = await call('agent_read', { ...job, name: 'reader', phase: 'verify', effort: 'medium', wait_sec: 5 });
     assert.equal(resumed.id, id);
     assert.equal(resumed.status, 'completed');

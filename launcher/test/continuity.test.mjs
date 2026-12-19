@@ -268,7 +268,7 @@ describe('session continuity over MCP', { timeout: 30_000 }, () => {
 
     // Turns made after one restoration must survive the next one too.
     await restart();
-    assert.deepEqual((await team(call)).agents, [[writer.id, 'integrate', 3], [reader.id, 'verify', 2]]);
+    assert.deepEqual(new Set((await team(call)).agents), new Set([[writer.id, 'integrate', 3], [reader.id, 'verify', 2]]));
     assert.equal(turns.length, 5);
   });
 
@@ -302,6 +302,7 @@ describe('session continuity over MCP', { timeout: 30_000 }, () => {
     for (const [label, chat] of [['OTHER', OTHER], ['NOCHAT', null]]) {
       await restart(chat);
       assert.deepEqual(await team(call), { checkpoint: undefined, agents: [] }, label);
+      assert.deepEqual((await call('agent_list', { query: 'BUILD' })).agents, [], label);
       const launched = turns.length;
       const [denied] = await batch('agent_start', {
         cwd: 'app', jobs: [{ id: first.id, task: 'STEAL', effort: 'low', phase: 'fix' }],
@@ -412,6 +413,36 @@ describe('session continuity over MCP', { timeout: 30_000 }, () => {
     });
   }
 
+  it('searches and pages a restored history without returning it on a status check', async t => {
+    const { call, run, restart, scheme } = await harness(t, CHAT);
+    const owner = await run('agent_start', { name: 'Audio', task: 'Measure latency' });
+    for (let i = 0; i < 10; i++) await run('agent_start', { name: `Audio ${i}`, task: 'Test playback' });
+    await restart();
+    const list = args => call('agent_list', args);
+    for (const economy of [true, false]) {
+      scheme.subagents.economy = economy;
+      assert.deepEqual(await list({ full: true }), { history_count: 11, agents: [] });
+      assert.deepEqual((await call('agent_wait', { full: true })).agents, []);
+      assert.deepEqual((await call('agent_wait')).agents, []);
+      const { agents: [hit], next_offset, total } = await list({ query: ' AUDIO ', limit: 1 });
+      assert.deepEqual([hit.id, hit.thread_id, hit.report, next_offset, total], [owner.id, undefined, undefined, 1, 11]);
+      const found = await list({ query: 'latency', full: true });
+      assert.deepEqual(found.agents.map(a => [a.id, a.thread_id]), [[owner.id, 'thread-1']]);
+      const detail = await list({ context: true, ids: [owner.id, 'missing'] });
+      assert.deepEqual(detail.unknown_ids, ['missing']);
+      assert.deepEqual(detail.agents.map(a => [a.id, a.reusable]), [[owner.id, true]]);
+    }
+    const first = await list({ context: true });
+    assert.deepEqual([first.agents.length, first.next_offset, first.total], [5, 5, 11]);
+    const last = await list({ context: true, offset: first.next_offset, limit: 6 });
+    assert.equal(last.next_offset, undefined);
+    assert.equal(last.agents.at(-1).id, owner.id);
+    assert.equal(new Set([...first.agents, ...last.agents].map(a => a.id)).size, 11);
+    for (const args of [{ limit: 0 }, { limit: 65 }, { offset: -1 }, { ids: [] }, { query: ' ' }, { status: 'bad' }]) {
+      await assert.rejects(list(args));
+    }
+  });
+
   it('does not repeat delivered results after a restart but returns them in full by id', async t => {
     const { turns, call, run, restart } = await harness(t, CHAT);
     const seen = await run('agent_start', { task: 'BUILD', phase: 'develop' });
@@ -422,6 +453,8 @@ describe('session continuity over MCP', { timeout: 30_000 }, () => {
     }
     const waitIds = async () => (await call('agent_wait', { timeout_sec: 5 })).agents.map(a => a.id);
     await restart();
+    assert.deepEqual((await call('agent_list')).agents.map(a => a.id), [fresh.id]);
+    assert.deepEqual((await call('agent_list', { context: true, limit: 1 })).agents.map(a => a.id), [fresh.id]);
     assert.deepEqual(await waitIds(), [fresh.id]);
     await restart();
     assert.deepEqual(await waitIds(), []);

@@ -532,7 +532,7 @@ describe('agent runners and exhaustion migration', () => {
     assert.equal(run.answer, 'Done: First');
     assert.equal(run.notice, `1 queued message(s) were not sent. ${ORCHESTRATION_DISABLED_MESSAGE}`);
     assert.deepEqual(prompts, ['First']);
-    const [listed] = manager.list().agents;
+    const [listed] = manager.list({ ids: [id] }).agents;
     assert.equal(listed.queued_messages, undefined);
     assert.equal(listed.notice, run.notice);
     await assert.rejects(manager.message({ id, message: 'Later' }), refused);
