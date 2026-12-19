@@ -217,15 +217,26 @@ function buildToolDefinitions({ startToolDescription, unifiedLaunch, mixedAccess
 // Keep whole entries in priority order. The full catalog, including notes
 // and per-route history, stays available without repeating it on every call.
 function smartChoices(models, lookup) {
-  let text = 'Smart profiles in priority order (availability checked at launch)';
-  for (const [index, { model, tags }] of models.entries()) {
+  if (!models.length) return 'No assigned profiles for this access. Omit model.';
+  const lines = ['Smart profiles in priority order (availability checked at launch)'];
+  let room = 1200 - lines[0].length;
+  for (const { model, tags } of models) {
     const line = '\n- ' + model + (tags?.length ? ' [' + tags.join(', ') + ']' : '');
-    if (text.length + line.length > 1200) {
-      return text + `\n+${models.length - index} more in ${lookup}`;
-    }
-    text += line;
+    if (line.length > room) break;
+    lines.push(line);
+    room -= line.length;
   }
-  return models.length ? text : 'No assigned profiles for this access. Omit model.';
+  // User tags and the original profile order have first claim on the budget.
+  const shown = lines.length - 1;
+  for (let i = 0; i < shown; i++) {
+    const hint = models[i].publicBenchmarks;
+    if (hint && hint.length + 1 <= room) {
+      lines[i + 1] += ' ' + hint;
+      room -= hint.length + 1;
+    }
+  }
+  if (shown < models.length) lines.push(`\n+${models.length - shown} more in ${lookup}`);
+  return lines.join('');
 }
 
 function addChoices(tools, choices, mode) {

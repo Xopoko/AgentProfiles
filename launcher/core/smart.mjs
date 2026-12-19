@@ -3,6 +3,7 @@ import path from 'node:path';
 import { EFFORT_LEVELS } from './route.mjs';
 import { parseReportHeader, readReportHeader, reportRun, REPORT_HEADER_BYTES } from './history.mjs';
 import { benchmarks, benchmarkHint, family, levels } from './benchmarks.mjs';
+import { publicSummary } from './benchmark-profile.mjs';
 
 const MAX_REPORTS = 200;
 const DAYS = 30;
@@ -152,7 +153,7 @@ export function smartProfiles(profiles, snapshot, readOnly, full = false) {
     const e = evidence[0];
     if (!e) return profile;
     const stats = readOnly ? e.read : e.write;
-    if (full) return { ...profile, routes: evidence.map((item, i) => ({
+    if (full) return { ...profile, publicBenchmarks: publicSummary(profile.model, routes), routes: evidence.map((item, i) => ({
       agent: routes[i].agent, source: routes[i].source,
       benchmarks: item.benchmarks, calibration: item.calibration, recent: readOnly ? item.read : item.write,
     })) };

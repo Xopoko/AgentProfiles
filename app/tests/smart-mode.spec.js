@@ -11,6 +11,28 @@ function withSelection(mode) {
   return data;
 }
 
+test('public comparisons show source rows on demand without touching the model tags', async ({ page }) => {
+  await installFakeApi(page, withSelection('smart'));
+  await open(page);
+  await openModelTags(page, 'agy');
+  const panel = page.getByTestId('public-benchmarks');
+  await panel.locator('summary').click();
+  await panel.getByRole('button', { name: /Разработка ПО/ }).click();
+  await expect(panel.getByText(/^SWE-rebench · .*resolved$/).first()).toBeVisible();
+  const search = panel.getByRole('searchbox');
+  await search.fill('gRaPhWaLks');
+  const row = panel.getByRole('listitem');
+  await expect(row).toHaveCount(1);
+  await expect(row).toContainText('95.2%');
+  await expect(row).toContainText('Для справки');
+  await expect(row.getByRole('button')).toHaveAttribute('title', /deepmind.google/);
+  await search.fill('livebench');
+  await expect(panel.getByText(/LiveBench 2.0 · Coding/).first()).toBeVisible();
+  await search.fill('unknown-source');
+  await expect(panel.getByRole('status')).toBeVisible();
+  expect(await lastSaved(page)).toBeNull();
+});
+
 test('smart mode keeps the tag profiles and the fallback, explains itself and survives edits and a reload', async ({ page }) => {
   const stats = {
     read: { n: 3, blocked: 1, failed: 0, p50s: 9, effort: { medium: { n: 3 } } },

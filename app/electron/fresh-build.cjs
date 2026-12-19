@@ -4,7 +4,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 // Only the interface is rebuilt here. Installing the macOS app needs an explicit npm run install:mac.
-const INPUTS = ['src', '../launcher/core/parallel.mjs', 'electron/languages.json', 'index.html', 'vite.config.js', 'package.json', 'package-lock.json'];
+const INPUTS = ['src', '../launcher/core/parallel.mjs', '../launcher/core/benchmarks.mjs',
+  '../launcher/core/benchmark-profile.mjs', '../launcher/core/benchmark-data.json',
+  'electron/languages.json', 'index.html', 'vite.config.js', 'package.json', 'package-lock.json'];
 
 // A folder's own mtime changes when files are added, removed or renamed in it.
 function newestMtime(target) {

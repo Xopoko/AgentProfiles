@@ -27,6 +27,9 @@ function catalogs(choices) {
     ...(agent_read && { agent_read: agent_read.map(p => p.model) }),
   };
   if (JSON.stringify({ ...models, profiles }).length <= 3200) return { ...models, profiles };
+  // Public benchmarks must never displace user-supplied notes.
+  const manual = profiles.map(({ publicBenchmarks, ...profile }) => profile);
+  if (JSON.stringify({ ...models, profiles: manual }).length <= 3200) return { ...models, profiles: manual };
   const lookup = 'Use agent_models for the full catalog and notes.';
   const tags = profiles.map(({ model, tags }) => ({ model, tags }));
   if (JSON.stringify({ ...models, tags }).length <= 3200) return { ...models, profiles: tags, lookup };

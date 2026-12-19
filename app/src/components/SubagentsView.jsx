@@ -29,6 +29,8 @@ import { AgentGlyph, ModelGlyph } from './nodes/AgentGlyph.jsx';
 import { SearchField, findShortcut, useFindShortcut } from './SearchField.jsx';
 import './SubagentsView.css';
 
+const BenchmarkPanel = React.lazy(() => import('./BenchmarkPanel.jsx'));
+
 const MODES = [
   {
     id: 'lead',
@@ -58,7 +60,7 @@ const MODES = [
 
 const SMART_FACTORS = [
   { id: 'tags', get name() { return t('queue.factorTags'); }, get text() { return t('queue.factorTagsText'); } },
-  { id: 'benchmarks', get name() { return t('queue.factorBenchmarks'); }, get text() { return t('queue.factorBenchmarksText'); } },
+  { id: 'benchmarks', get name() { return t('queue.factorBenchmarks'); }, get text() { return t('bench.title') + ' · ' + t('queue.factorBenchmarksText'); } },
   { id: 'history', get name() { return t('queue.factorHistory'); }, get text() { return t('queue.factorHistoryText'); } },
   { id: 'reuse', get name() { return t('queue.factorReuse'); }, get text() { return t('queue.factorReuseText'); } },
   { id: 'review', get name() { return t('queue.factorReview'); }, get text() { return t('queue.factorReviewText'); } },
@@ -939,6 +941,9 @@ export function SubagentsView({
           renderExecutorExtra={(executor) => (
             <>
               <ModelNotes key={executor.model} scheme={scheme} catalog={catalog} model={executor.model} onMutate={onMutate} />
+              <React.Suspense fallback={null}>
+                <BenchmarkPanel key={executor.model} model={executor.model} />
+              </React.Suspense>
               {mode === 'smart' && <ModelStats data={routePreview?.smart?.[executor.id]} />}
             </>
           )}

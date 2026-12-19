@@ -61,6 +61,8 @@ Pick a mode above the queue.
 
 In the tag and smart modes, a lower subagent can get a task first when it fits better. **Recent decisions** shows up to three recent tasks and the reason for each choice when supplied.
 
+Open **Model tags → Public benchmarks** on a supported model. Expand a category to inspect scores, search by test or publisher, and use the copy button for the source URL. The [comparison panel](../launcher/benchmarks/README.md) is bundled with the app. A value of 80% means the model typically beat four out of five tested peers. Smart uses short relative strengths and weaknesses alongside your own tags and notes. Local runs and CLI-specific measurements stay under **History and benchmarks**.
+
 ### Tags and notes
 
 Click the tags under a model to edit them. Paste a list separated by commas or new lines. `Enter` adds, `Esc` cancels. A model can have up to 32 tags. Tags, **Strengths** and **Limitations** are shared by all subagents of that model. **Consider strengths and limitations** turns notes on or off for every model.

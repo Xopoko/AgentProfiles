@@ -132,9 +132,13 @@ describe('MCP server stdio round-trip and recursion guard', () => {
       await notice.promise.finally(() => clearTimeout(deadline));
       assert.equal(events[i], 'notifications/tools/list_changed');
       const { tools } = (await rpc.request('tools/list', {})).result;
-      assert.ok(tools.find(t => t.name === 'agent_start').description.includes(tag));
+      const description = tools.find(t => t.name === 'agent_start').description;
+      assert.ok(description.includes(tag));
+      assert.match(description, /gpt-6\.3-astra \[[^\]]+\] [+-]\w+/);
       const page = await rpc.request('tools/call', { name: 'agent_list' });
-      assert.deepEqual(JSON.parse(page.result.content[0].text).settings_changed.choices.profiles[0].tags, [tag]);
+      const { profiles } = JSON.parse(page.result.content[0].text).settings_changed.choices;
+      assert.deepEqual(profiles[0].tags, [tag]);
+      assert.ok(description.includes(profiles[0].publicBenchmarks));
     }
     assert.equal(events.length, 2);
   });

@@ -1,4 +1,5 @@
 import { readCodexModelsCache, readCopilotProviders, resolveAgentBinary } from './catalog.mjs';
+import { publicHint } from './benchmark-profile.mjs';
 import { createContext } from './paths.mjs';
 import { loadScheme, readUsage } from './scheme.mjs';
 import { CLAUDE_MODELS, DEFAULT_STRATA_URL } from './seed.mjs';
@@ -1650,7 +1651,10 @@ export function assignedGuidance(scheme, callerSandbox) {
       scheme.subagents?.enabled === false) return { scheme, ...guidance };
   const choices = readOnly => assignedSelectionModels(scheme, {
     readOnly, excludeFullAccess: readOnly && guidance.mixedAccess,
-  }).map(({ routes, ...profile }) => profile);
+  }).map(({ routes, ...profile }) => {
+    const hint = routes && publicHint(profile.model, routes);
+    return hint ? { ...profile, publicBenchmarks: hint } : profile;
+  });
   return {
     scheme,
     ...guidance,
@@ -1720,6 +1724,7 @@ export function buildOrchestratorGuidance(scheme, modelData = {}, callerSandbox)
         concurrency,
         'Reuse id with delta and fresh effort. Checkpoint decisions. After restart/compaction call agent_list(context=true).',
         `Smart: omit model for the default${defaultModel ? ' ' + JSON.stringify(defaultModel) : ''}. Suggest a better fit from profiles with allow_model_fallback=true (default in jobs). Pin user requests with false. agent_models has notes, history and benchmarks if needed.`,
+        'Use +/- as public model strengths/weaknesses relative to tested peers. Prefer user guidance and matching local runs. CLI and effort may differ.',
         'Honor explicit effort, otherwise choose the lowest reliable level each turn. ' +
           (unifiedLaunch ? 'Use apple_build for trusted Xcode/Swift builds.' : 'Pass exact read_dirs for external reads and apple_build on trusted Xcode/Swift writer turns.'),
         guide,
