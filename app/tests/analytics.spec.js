@@ -8,7 +8,8 @@ async function openArchive(page, snapshots) {
   await installFakeApi(page, { ...fixture, history: { ...fixture.history, total: 0, recentRuns: [] } });
   await page.addInitScript(data => {
     window.reads = 0;
-    window.api.analytics = async () => {
+    window.api.analytics = async includeLogs => {
+      window.logsRequested = includeLogs;
       const result = data[window.reads++];
       if (!result) throw new Error('unavailable');
       return result;
@@ -61,6 +62,25 @@ test('drills into archived turns without recent runs and keeps filters on refres
   await expect(view).toContainText('Пока нет сопоставимых прогнозов');
   await view.getByRole('button', { name: 'История', exact: true }).click();
   await expect(page.getByTestId('open-analytics')).toBeVisible();
+});
+
+test('shows recognized builds, tests and overlapping assignments separately from tool checks', async ({ page }, info) => {
+  const home = info.outputPath('archive');
+  const dir = join(home, '.orchestration', 'reports');
+  await mkdir(dir, { recursive: true });
+  const turn = { at: '2024-01-01T00:00:00Z', model: 'alpha', duplicateOf: 'aaaaaaaa',
+    validation: { test: { passed: 3, failed: 1 }, build: { unknown: 2 } } };
+  await writeFile(join(dir, 'a.md'), '- Model: alpha\n- Status: completed\n- Effort turns: ' + JSON.stringify([turn]));
+  const snapshot = await createAnalyticsReader({ home, env: { USERPROFILE: home } })();
+  const view = await openArchive(page, [snapshot, snapshot]);
+  const tab = view.getByRole('button', { name: 'Сборки и тесты' });
+  await expect(tab).toBeVisible();
+  expect(await page.evaluate(() => window.logsRequested)).toBe(false);
+  await tab.click();
+  await expect(view.locator('tbody').first().getByRole('cell')).toHaveText(['0', '0', '2']);
+  await expect(view.locator('tbody').last().getByRole('cell')).toHaveText(['3', '1', '0']);
+  await expect(view).toContainText('Возможные дубли · 1');
+  expect(await page.evaluate(() => window.logsRequested)).toBe(true);
 });
 
 test('allows retry and distinguishes a missing archive from sessions without turn logs', async ({ page }, info) => {

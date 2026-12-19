@@ -10,6 +10,7 @@ import { PHASES } from './jobs.mjs';
 import { resolveModelAlias } from './route.mjs';
 import { isIssue, runMatcher } from './run-search.mjs';
 import { parallelKey } from './parallel.mjs';
+import { parseValidation } from './validation.mjs';
 
 const MAX_SANE_DURATION_MS = 24 * 60 * 60_000;
 const RECENT_RUN_LIMIT = 100;
@@ -46,6 +47,8 @@ function parseEffortTurns(raw) {
         ...(typeof turn.checksPassed === 'boolean' && { checksPassed: turn.checksPassed }),
       }),
       ...(typeof turn.reused === 'boolean' && { reused: turn.reused }),
+      ...(turn.validation && { validation: parseValidation(turn.validation) }),
+      ...(/^[a-f0-9]{8}$/.test(turn.duplicateOf) && { duplicate: true }),
     }];
   });
 }

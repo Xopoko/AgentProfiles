@@ -94,7 +94,7 @@ export function guidanceUpdates(manager, onChange) {
   function take(thread, scheme, sandbox, { before = last(thread), recover } = {}) {
     if (!initial) return;
     const current = snapshot(scheme, sandbox);
-    const replay = recover && current.key !== initial.key;
+    const replay = recover === 'instructions' || (recover && current.key !== initial.key);
     if (before.key === current.key && !replay) return;
     // Two calls from the same model response can arrive together. Hold
     // every stale launch but include the catalog only in the first reply.

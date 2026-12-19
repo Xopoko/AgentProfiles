@@ -6,6 +6,8 @@ import { comparisonKey, periodReports } from './history.mjs';
 import { createContext, mapLimit } from './paths.mjs';
 import { parallelKey } from './parallel.mjs';
 import { enrichWorkers } from './team-metrics.mjs';
+import { validationStats } from './validation.mjs';
+import { recoverChecks } from './check-archive.mjs';
 
 const LONG_MS = 10 * 60_000;
 const UNKNOWN = 'unknown';
@@ -192,10 +194,12 @@ function failureCode(r) {
   return http && 'HTTP ' + http[1];
 }
 
-async function collect(ctx) {
+async function collect(ctx, includeLogs) {
   const now = ctx.now();
   const records = await periodReports(ctx, now, null);
-  const [choices] = await Promise.all([predictions(ctx, records), enrichWorkers(ctx, records)]);
+  const [choices, recovered] = await Promise.all([
+    predictions(ctx, records), includeLogs ? recoverChecks(ctx, records) : new Map(), enrichWorkers(ctx, records),
+  ]);
   const sessions = Array.from(Map.groupBy(records, r => modelOf(r.model)), ([model, rows]) => {
     const codes = rows.map(failureCode).filter(Boolean);
     return {
@@ -208,15 +212,18 @@ async function collect(ctx) {
     from: records.length ? new Date(from).toISOString() : null, to: new Date(now).toISOString(),
     totals: sessionStats(records), sessions, work: workGroups(records),
     resources: resourceStats(records), switches: switches(records), predictions: choices,
+    validation: validationStats(records, recovered, modelOf),
   };
 }
 
 export function createAnalyticsReader(envOpts) {
   const ctx = createContext(envOpts);
-  let pending;
-  return () => {
+  const pending = new Map();
+  return ({ includeLogs = true } = {}) => {
     // Share overlapping requests, then recheck the inventory on each refresh.
-    pending ??= collect(ctx).finally(() => { pending = undefined; });
-    return pending;
+    if (!pending.has(includeLogs)) {
+      pending.set(includeLogs, collect(ctx, includeLogs).finally(() => pending.delete(includeLogs)));
+    }
+    return pending.get(includeLogs);
   };
 }

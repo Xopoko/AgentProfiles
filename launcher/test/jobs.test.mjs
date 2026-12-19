@@ -7,6 +7,7 @@ import { describe, it } from 'node:test';
 import { compactResult } from '../core/economy.mjs';
 import { parseJobs, PHASES } from '../core/jobs.mjs';
 import { history } from '../core/history.mjs';
+import { createAnalyticsReader } from '../core/analytics.mjs';
 import { createMcpServer } from '../mcp.mjs';
 
 const SOL = 'gpt-6.2-sol';
@@ -68,6 +69,76 @@ async function harness(t, { runner = async () => {}, workspaceWriters } = {}) {
 }
 
 describe('economy jobs batches', { timeout: 30_000 }, () => {
+  it('sends live changes, keeps a checkpoint small and retains the full finished answer', async t => {
+    const gate = Promise.withResolvers();
+    const { call, request } = await harness(t, { runner: () => gate.promise });
+    t.after(() => gate.resolve());
+    await request('initialize', {});
+    const task = { task: 'inspect', effort: 'medium', checkpoint: 'check the results' };
+    const { id } = await call('agent_read', task);
+    const checkpoint = await call('agent_list', { checkpoint_only: true });
+    assert.equal(checkpoint.checkpoint, task.checkpoint);
+    assert.ok(checkpoint.settings_changed.instructions);
+    assert.ok(!('agents' in checkpoint));
+    const running = await call('agent_wait', { ids: [id], timeout_sec: 0, full: true });
+    assert.equal(running.agents[0].status, 'running');
+    assert.ok(running.agents[0].progress && !running.agents[0].report);
+    const page = await call('agent_list', { context: true, revision: true });
+    const delta = { context: true, since_revision: page.revision };
+    assert.deepEqual((await call('agent_list', delta)).agents, []);
+    gate.resolve();
+    const done = await call('agent_wait', { ids: [id], full: true });
+    assert.ok(done.agents[0].report && done.agents[0].answer === 'done inspect');
+    const change = await call('agent_list', delta);
+    assert.equal(change.agents[0].status, 'completed');
+    assert.equal(change.checkpoint, undefined);
+  });
+
+  it('warns about matching work, skips only on request, and counts commands independently of Git', async t => {
+    const gate = Promise.withResolvers();
+    const { call, dir } = await harness(t, { runner: async ({ onProgress }) => {
+      await gate.promise;
+      onProgress({ check: { command: 'git diff HEAD', exitCode: 0 } });
+      onProgress({ check: { command: './dev test changed --plan', exitCode: 0 } });
+      onProgress({ check: { command: './dev test -d phone Tests', exitCode: 1 } });
+      onProgress({ commandCheck: { kind: 'build', result: 'passed' } });
+    } });
+    t.after(() => gate.resolve());
+    const task = { task: 'repeatable', effort: 'medium', phase: 'review', model: SOL };
+    const guarded = { ...task, skip_if_running: true };
+    const batch = await call('agent_read', { jobs: [guarded, guarded], wait_sec: 0 });
+    const first = batch.agents.find(a => a.id);
+    assert.deepEqual(batch.agents.find(a => !a.id), { status: 'skipped', duplicate_of: first.id });
+    const independent = await call('agent_read', task);
+    assert.equal(independent.duplicate_of, first.id);
+    assert.notEqual(independent.id, first.id);
+    const different = await call('agent_read', { ...guarded, phase: 'verify' });
+    assert.ok(different.id && !different.duplicate_of);
+    gate.resolve();
+    await call('agent_wait', { ids: [first.id, independent.id, different.id] });
+    const summary = await createAnalyticsReader({ home: dir, env: { USERPROFILE: dir } })();
+    assert.deepEqual(summary.validation, [{ model: SOL, observed: 3, recovered: 0,
+      duplicates: 1, build: { passed: 3 }, test: { failed: 3 } }]);
+    assert.ok((await call('agent_read', { ...guarded, wait_sec: 5 })).id);
+  });
+
+  it('distinguishes a duplicate racing for the last slot from an unrelated limit failure', async t => {
+    const gate = Promise.withResolvers();
+    const { call, scheme, turns } = await harness(t, { runner: () => gate.promise });
+    t.after(() => gate.resolve());
+    scheme.subagents.modelLimits = { [SOL]: 1 };
+    const job = { task: 'inspect', model: SOL, effort: 'low', skip_if_running: true };
+    const { agents } = await call('agent_read', { jobs: [job, job], wait_sec: 0 });
+    const first = agents.find(a => a.id);
+    assert.ok(first);
+    assert.deepEqual(agents.find(a => !a.id), { status: 'skipped', duplicate_of: first.id });
+    const other = await call('agent_read', { jobs: [{ ...job, task: 'unrelated' }], wait_sec: 0 });
+    assert.equal(other.agents[0].status, 'failed');
+    gate.resolve();
+    await call('agent_wait', { ids: [first.id] });
+    assert.equal(turns.length, 1);
+  });
+
   it('advertises jobs without requiring the single-task fields', async t => {
     const { request } = await harness(t);
     const { tools } = await request('tools/list', {});

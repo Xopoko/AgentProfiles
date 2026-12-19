@@ -15,6 +15,7 @@ const fields = {
   name: { type: 'string' },
   read_only: { type: 'boolean' },
   apple_build: { type: 'boolean' },
+  skip_if_running: { type: 'boolean' },
 };
 const resumeFields = ['id', 'task', 'effort', 'phase', 'apple_build'];
 export const defaultJobWait = 300;

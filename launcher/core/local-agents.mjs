@@ -60,6 +60,7 @@ async function flushLeases(file, batch) {
         if (count >= limit) {
           const pool = key === null ? 'локальных субагентов' : 'субагентов ' + key;
           job.error = new Error(`Достигнут лимит ${pool} в настройках AgentProfiles (${limit}). Сейчас занято ${count}. Дождитесь завершения одной задачи и повторите запрос.`);
+          job.error.code = 'AGENT_LIMIT';
           continue;
         }
       }

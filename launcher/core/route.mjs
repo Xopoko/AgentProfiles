@@ -1702,7 +1702,7 @@ export function buildOrchestratorGuidance(scheme, modelData = {}, callerSandbox)
     'Set apple_build on each trusted Xcode test/build turn. Request test results, let the worker choose commands. On blocked, address the reported cause before resuming the same id. Never count partial work as verified.';
   const effortAdvice = 'Choose effort afresh for each task and follow-up. Honor explicit requests. Use the lowest reliable level for the reasoning and risk involved. Raise it for unresolved uncertainty or failed attempts.';
   const batchAdvice = `Batch independent tasks in jobs with shared cwd. ${launchAdvice} Use wait_sec=300 instead of polling. Jobs allow fallback by default. Pin explicit requests with allow_model_fallback=false.`;
-  const continuity = 'Keep delegating throughout complex work. At integration, review, testing, fixes and final verification, send remaining independent work back to its owners before doing it yourself. Prefer existing IDs: jobs:[{id,task,effort,phase}] or agent_message; send only the delta. Name owners consistently. Use a different reviewer for independent review. Record decisions and next checks in checkpoint. After compaction, Codex resume or MCP reconnect, call agent_list(context=true) first. Reuse available IDs. Check interrupted work before retrying. Stop when verified.';
+  const continuity = 'Keep delegating throughout complex work. At integration, review, testing, fixes and final verification, send remaining independent work back to its owners before doing it yourself. Prefer existing IDs: jobs:[{id,task,effort,phase}] or agent_message; send only the delta. Name owners consistently. Use a different reviewer for independent review. Record decisions and next checks in checkpoint. After compaction, resume or reconnect use agent_list(checkpoint_only=true) then search by ids or query. Use revision=true and since_revision for repeated pages. Reuse available IDs. Check interrupted work before retrying. Stop when verified.';
   const rawModelRules = Array.isArray(rules.models) ? rules.models : [];
 
   const offeredModelRules = rawModelRules.filter(
@@ -1722,7 +1722,7 @@ export function buildOrchestratorGuidance(scheme, modelData = {}, callerSandbox)
         'You are the Primary Agent. Own key decisions, complex work and integration. Delegate verifiable parts when worthwhile. Check results by risk.',
         `Batch jobs with shared cwd. ${launchAdvice} wait_sec=300 or 0 for parallel work. Wait only for pending IDs.`,
         concurrency,
-        'Reuse id with delta and fresh effort. Checkpoint decisions. After restart/compaction call agent_list(context=true).',
+        'Reuse id with delta and fresh effort. Checkpoint decisions. After restart/compaction use agent_list(checkpoint_only=true), then query or ids. For repeated pages use revision=true then since_revision. Block on agent_wait instead of polling. For redundant work use skip_if_running, omit for independent runs.',
         `Smart: omit model for the default${defaultModel ? ' ' + JSON.stringify(defaultModel) : ''}. Suggest a better fit from profiles with allow_model_fallback=true (default in jobs). Pin user requests with false. agent_models has notes, history and benchmarks if needed.`,
         'Use +/- as public model strengths/weaknesses relative to tested peers. Prefer user guidance and matching local runs. CLI and effort may differ.',
         'Honor explicit effort, otherwise choose the lowest reliable level each turn. ' +

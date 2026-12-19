@@ -1,5 +1,6 @@
 import { prepareAppleBuild } from './apple-build.mjs';
 import { resolveAgentBinary } from '../core/catalog.mjs';
+import { createCommandChecks, reportCommandChecks } from '../core/command-checks.mjs';
 import { HIDDEN_ENV } from '../core/paths.mjs';
 import { antigravityQuotaGroup } from '../core/reserve.mjs';
 import { geminiEffort } from '../core/route.mjs';
@@ -156,6 +157,7 @@ export async function runAntigravity(ctx, opts) {
   const input = JSON.stringify({ event: 'user', message: { content } }) + '\n';
 
   const metrics = createAgyMetrics();
+  const checks = createCommandChecks();
   let denied = false;
   let toolAfterText = false;
   let missingReply = false;
@@ -167,6 +169,7 @@ export async function runAntigravity(ctx, opts) {
       onProgress: opts.onProgress,
       onEvent: (ev, r) => {
         metrics.push(ev);
+        checks.push(ev);
         const conversation =
           ev.event === 'init'
             ? ev.conversation_id
@@ -235,6 +238,7 @@ export async function runAntigravity(ctx, opts) {
     ...(opts.threadId && { usageEstimated: true }),
     permissions: metrics.finish(callStatus(run, { aborted, blocked: refused && !run.quotaError }), run.stderrTail),
   } });
+  reportCommandChecks(checks, opts.onProgress);
   if (missingReply && !aborted && !run.quotaError && !isLimitError(run.stderrTail)) {
     const reason = refused
       ? 'AGY не получил разрешение на вызов инструмента в фоновом режиме. Проверьте уже внесённые изменения.'

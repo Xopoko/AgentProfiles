@@ -43,7 +43,8 @@ import { runCopilot } from './copilot.mjs';
 import { classifyTaskV1 } from '../core/classifier.mjs';
 import { classifyTaskV2 } from '../core/classifier-v2.mjs';
 import { parallelKey } from '../core/parallel.mjs';
-import { pendingResult, selectAgents } from '../core/agent-list.mjs';
+import { pendingResult, selectAgents, validateWaitIds } from '../core/agent-list.mjs';
+import { recordCommandCheck } from '../core/validation.mjs';
 import { withProjectChecks } from './project-checks.mjs';
 
 export {
@@ -207,7 +208,7 @@ function assignmentEvents(route, at) {
 
 function effortTurn(at, requested, route, phase, reused) {
   return { at, requested: requested || null, applied: route.effort || null, model: route.model,
-    ...(phase && { phase }), ...(reused !== undefined && { reused }) };
+    ...(phase && { phase }), ...(reused !== undefined && { reused }), validation: {} };
 }
 
 // Apply the same aliases and effort suffixes as routing. A Qwen card runs
@@ -412,6 +413,9 @@ export class AgentManager {
       throw new Error('Parameter "task" is required and must be a non-empty string.');
     }
 
+    if (params.skip_if_running !== undefined && typeof params.skip_if_running !== 'boolean') {
+      throw new Error('skip_if_running must be a boolean.');
+    }
     const tagged = readRoutingTags(params.task);
     const taskText = tagged.text.trim() || params.task.trim();
     const paramModel = typeof params.model === 'string' ? params.model.trim() : '';
@@ -552,8 +556,41 @@ export class AgentManager {
       reportPath: path.join(this.ctx.orchestrationReportsDir, `${id}.md`),
     };
 
-    // Reserve before publishing an id. A full pool is an immediate MCP error.
-    await this._reserveSlot(agent, route, signal);
+    // Same active assignment, not just the same owner or wording in another
+    // project. Never silently merge independent runs or re-deliver an answer.
+    const activeCopy = () => {
+      for (const other of this.agents.values()) {
+        if (other.status !== 'running' || other.effortTurns.length !== 1 || other.parentThreadId !== parent ||
+            other.cwd !== cwd || other.task !== taskText || other.readOnly !== readOnly ||
+            other.sandbox !== agent.sandbox || other.identity !== agent.identity ||
+            other.route.model !== route.model || other.route.effort !== route.effort ||
+            other.effortTurns[0].phase !== params.phase || other.profile !== profile ||
+            other.appleBuild !== agent.appleBuild || other.extended !== agent.extended ||
+            JSON.stringify(other.readDirs) !== JSON.stringify(readDirs)) continue;
+        return other.id;
+      }
+    };
+    const skip = id => ({ status: 'skipped', duplicate_of: id });
+    const existing = params.skip_if_running === true && activeCopy();
+    if (existing) return skip(existing);
+    // Recheck after the asynchronous reservation. Another batch member may
+    // have published an identical job while we waited for the same pool.
+    try {
+      await this._reserveSlot(agent, route, signal);
+    } catch (error) {
+      // An identical sibling may have just acquired the last slot.
+      if (error.code === 'AGENT_LIMIT' && params.skip_if_running && !signal?.aborted) {
+        const winner = activeCopy();
+        if (winner) return skip(winner);
+      }
+      throw error;
+    }
+    const duplicate = activeCopy();
+    if (duplicate && params.skip_if_running === true) {
+      await this._releaseSlot(agent);
+      return skip(duplicate);
+    }
+    if (duplicate) agent.effortTurns[0].duplicateOf = duplicate;
     agent.ordinal = this.agents.size;
     this.agents.set(id, agent);
     await this._startTurn(agent, taskText, false);
@@ -562,6 +599,7 @@ export class AgentManager {
       id: agent.id,
       name: agent.name,
       phase: params.phase,
+      ...(duplicate && { duplicate_of: duplicate }),
       executor: route.executor,
       agent: route.agent,
       source: route.source,
@@ -588,7 +626,7 @@ export class AgentManager {
       agent: agent.route.agent,
       model: agent.route.model,
       effort: agent.route.effort,
-      effortTurns: [...agent.effortTurns],
+      effortTurns: agent.effortTurns.map(t => ({ ...t, ...(t.validation && { validation: structuredClone(t.validation) }) })),
       parentThreadId: agent.parentThreadId,
       teamId: this.teamId,
       metrics: agent.metrics,
@@ -843,6 +881,7 @@ export class AgentManager {
             if (controller.signal.aborted) return;
             if (info.activity) agent.activity = info.activity;
             if (info.check) (agent.checks ??= []).push(info.check);
+            if (info.commandCheck || info.check) recordCommandCheck(agent.effortTurns.at(-1), info);
             if (typeof info.commands === 'number') agent.commands = info.commands;
             if (Array.isArray(info.files)) {
               for (const f of info.files) {
@@ -1027,7 +1066,10 @@ export class AgentManager {
     agent.agyTotals = undefined;
     // A fallback continues the same request, possibly at a different supported level.
     const turn = agent.effortTurns.at(-1);
-    agent.effortTurns[agent.effortTurns.length - 1] = effortTurn(turn.at, turn.requested, next, turn.phase, false);
+    agent.effortTurns[agent.effortTurns.length - 1] = {
+      ...effortTurn(turn.at, turn.requested, next, turn.phase, false),
+      ...(turn.duplicateOf && { duplicateOf: turn.duplicateOf }),
+    };
     agent.threadId = null;
     agent.fallbackReason = reason === 'source-exhausted' ? `${failedExecutor} exhausted` : `${failedExecutor}: ${reason}`;
     agent.activity = `migrating to ${next.executor}`;
@@ -1153,9 +1195,7 @@ export class AgentManager {
     let targets;
 
     if (ids !== undefined) {
-      if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string' || !id.trim())) {
-        throw new Error('Supply an array of nonempty agent IDs.');
-      }
+      validateWaitIds(ids);
       targets = [];
       for (const id of new Set(ids)) {
         const found = this.agents.get(id);
@@ -1265,6 +1305,7 @@ export class AgentManager {
       elapsed_sec: elapsedSec,
       phase: agent.effortTurns.at(-1)?.phase,
       turns: agent.effortTurns.length,
+      ...(agent.effortTurns.at(-1)?.duplicateOf && { duplicate_of: agent.effortTurns.at(-1).duplicateOf }),
       report: agent.reportPath,
       ...(agent.queue.length > 0 ? { queued_messages: agent.queue.length } : {}),
       ...(agent.routingSelection ? { selection: agent.routingSelection } : {}),
@@ -1306,6 +1347,7 @@ export class AgentManager {
     const budget = Math.max(48, Math.min(180, Math.floor(2400 / Math.max(1, agents.length))));
     return { checkpoint: this.checkpoint, agents: agents.map(a => ({
       id: a.id, name: short(a.name, 64), model: a.route.model, status: a.status,
+      ...(a.effortTurns.at(-1)?.duplicateOf && { duplicate_of: a.effortTurns.at(-1).duplicateOf }),
       ...(a.status !== 'running' && !a.delivered && { unread: true }),
       access: a.readOnly ? 'read' : a.sandbox === 'full-access' ? 'full-access' : 'write',
       phase: a.effortTurns.at(-1)?.phase,
@@ -1337,6 +1379,7 @@ export class AgentManager {
           id: a.id,
           name: a.name,
           status: a.status,
+          ...(a.effortTurns.at(-1)?.duplicateOf && { duplicate_of: a.effortTurns.at(-1).duplicateOf }),
           executor: a.route.executor,
           agent: a.route.agent,
           source: a.route.source,

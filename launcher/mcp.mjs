@@ -2,10 +2,10 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { EFFORT_LEVELS, ORCHESTRATION_DISABLED_MESSAGE, orchestrationDisabled } from './core/route.mjs';
-import { compactResult, economyTools } from './core/economy.mjs';
+import { compactResult, economyTools, trimRunning } from './core/economy.mjs';
 import { guidanceUpdates } from './core/guidance-updates.mjs';
 import { deliveredTurn, feedbackEnabled, feedbackTool, requestFeedback, saveFeedback } from './core/feedback.mjs';
-import { listProperties } from './core/agent-list.mjs';
+import { listDelta, listProperties, validateWaitIds } from './core/agent-list.mjs';
 import { MAX_PARALLEL } from './core/parallel.mjs';
 import { defaultJobWait, describeJobs, parseJobs, PHASES } from './core/jobs.mjs';
 import { AgentManager } from './runners/index.mjs';
@@ -106,7 +106,7 @@ function buildToolDefinitions({ startToolDescription, unifiedLaunch, mixedAccess
       name: 'agent_wait',
       annotations: { readOnlyHint: true },
       description:
-        'Wait for background subagents to finish. Use mode="all" (default) to wait for every target agent or mode="any" to return as soon as any target finishes. Returns final answers for completed/failed agents and progress notes for still-running agents.',
+        'Wait for all or any pending IDs. Prefer a blocking wait over polling. Full answers apply to finished jobs. Running jobs report progress.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -128,6 +128,12 @@ function buildToolDefinitions({ startToolDescription, unifiedLaunch, mixedAccess
             minimum: 0,
             maximum: 3000,
             description: 'Maximum seconds to wait (default 600, max 3000).',
+          },
+          full: { type: 'boolean', description: 'Return complete finished answers even in economy mode.' },
+          reviews: {
+            type: 'array', minItems: 1, maxItems: 64,
+            items: { type: 'object', additionalProperties: true },
+            description: 'Optional agent_feedback reviews for prior feedback_requested refs. Use ids:[] to submit only.',
           },
         },
       },
@@ -156,7 +162,7 @@ function buildToolDefinitions({ startToolDescription, unifiedLaunch, mixedAccess
       name: 'agent_list',
       annotations: { readOnlyHint: true },
       description:
-        'Show running agents and undelivered results. Search history by ids, query or status. Use status="all" for recent history and next_offset for more. Get answers directly with agent_wait(ids).',
+        'Running and unread. Search history by ids, query or status. Page with next_offset. Use checkpoint_only to recover instructions without rows, revision then since_revision for changes. Answers via agent_wait(ids).',
       inputSchema: {
         type: 'object',
         properties: listProperties(),
@@ -179,6 +185,9 @@ function buildToolDefinitions({ startToolDescription, unifiedLaunch, mixedAccess
     },
   ];
   const start = tools.find(tool => tool.name === 'agent_start');
+  start.inputSchema.properties.skip_if_running = {
+    type: 'boolean', description: 'Skip a matching active assignment and return duplicate_of. Omit for independent work.',
+  };
   // Only change discovery. A cached agent_read or explicit read_only request
   // must still reach the normal restricted launch path.
   if (!unifiedLaunch) {
@@ -301,7 +310,7 @@ async function delegate(manager, name, params, context) {
     }
     if (name === 'agent_message' || args.id !== undefined) {
       if (parts !== undefined) throw new Error('Cannot batch a follow-up.');
-      if (name !== 'agent_message' && ['model', 'name', 'read_only', 'profile', 'extended', 'matched_tags',
+      if (name !== 'agent_message' && ['model', 'name', 'read_only', 'profile', 'extended', 'matched_tags', 'skip_if_running',
         'alternative_models', 'selection_reason', 'allow_model_fallback'].some(key => args[key] !== undefined)) {
         throw new Error('A follow-up keeps its session settings. Omit routing, name and access overrides with id.');
       }
@@ -483,7 +492,7 @@ export function createMcpServer(opts = {}) {
           serverInfo: SERVER_INFO,
           instructions: orchestrationDisabled(guidance.scheme) ? guidance.instructions :
             guidance.instructions +
-            (feedbackEnabled(guidance.scheme) ? '\nAfter checking replies marked feedback_requested, batch ratings via agent_feedback. Skip unknowns. Never do extra work to rate a reply or use ratings to choose a model or effort.' : '') +
+            (feedbackEnabled(guidance.scheme) ? '\nRate checked feedback_requested replies via agent_feedback or reviews on the next agent_wait. Skip unknowns. Never do extra work to rate a reply or use ratings to choose a model or effort.' : '') +
             '\nEach settings_changed field replaces that part of cached AgentProfiles guidance. Retry only unstarted work. If a required tool is missing, use built-in tools within the same permissions.',
         });
         return;
@@ -589,7 +598,8 @@ export function createMcpServer(opts = {}) {
             const compactable = launching || toolName === 'agent_message' || toolName === 'agent_wait';
             const full = toolName === 'agent_wait' && args.full === true;
             const compact = compactable && !full && scheme?.subagents?.economy === true;
-            const result = compact ? compactResult(payload, { jobs: Array.isArray(args.jobs) }) : payload;
+            const result = compact ? compactResult(payload, { jobs: Array.isArray(args.jobs) })
+              : toolName === 'agent_wait' ? trimRunning(payload) : payload;
             if (compactable) {
               const next = manager.nextStep(payload.agents ?? [payload]);
               if (next) result.next = next;
@@ -597,9 +607,12 @@ export function createMcpServer(opts = {}) {
                 for (const item of result.agents ?? [result]) {
                   if (requests.has(item.id)) item.feedback_requested = requests.get(item.id);
                 }
+                result.feedback_hint = 'After verification use agent_feedback or agent_wait with ids:[] and reviews:[{ref,correctness}]. Copy feedback_requested to ref. Use correct, partial or incorrect. Skip unknowns.';
               }
+              if (requests === null && feedbackEnabled(scheme)) result.feedback_unavailable = true;
             }
-            const recover = toolName === 'agent_list' && args.context === true;
+            const recover = toolName === 'agent_list' && (args.checkpoint_only === true ? 'instructions'
+              : args.context === true && !args.since_revision);
             const changed = scheme && updates.take(parentThreadId, scheme, sandbox, { recover });
             if (changed) result.settings_changed = changed;
             sendResult(id, okToolResult(result));
@@ -616,9 +629,13 @@ export function createMcpServer(opts = {}) {
             return;
           }
           if (toolName === 'agent_list') {
+            if (args.checkpoint_only === true) {
+              await reply({ checkpoint: manager.checkpoint ?? null });
+              return;
+            }
             const page = manager.list(args);
             const detailed = args.full === true || args.context === true;
-            await reply(detailed ? page : compactResult(page, { list: true }));
+            await reply(listDelta(manager, args, detailed ? page : compactResult(page, { list: true })));
             return;
           }
           if (launching || toolName === 'agent_message') {
@@ -628,13 +645,20 @@ export function createMcpServer(opts = {}) {
             return;
           }
           if (toolName === 'agent_wait') {
-            await reply(await manager.wait({
+            // A stable input on an existing tool survives cached tool lists. Never
+            // acknowledge an outstanding answer as a side effect of rating it.
+            if (args.reviews !== undefined) validateWaitIds(args.ids);
+            const feedback = args.reviews !== undefined
+              ? await saveFeedback(manager, { reviews: args.reviews }) : undefined;
+            const waited = await manager.wait({
               onDelivery,
-              ids: args.ids,
+              ids: feedback && args.ids === undefined ? [] : args.ids,
               mode: args.mode,
               timeout_sec: args.timeout_sec,
               signal: controller.signal,
-            }));
+            });
+            if (feedback) waited.feedback = feedback;
+            await reply(waited);
             return;
           }
           if (toolName === 'agent_stop') {

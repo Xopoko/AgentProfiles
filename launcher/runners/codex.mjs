@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { resolveAgentBinary } from '../core/catalog.mjs';
+import { createCommandChecks, reportCommandChecks } from '../core/command-checks.mjs';
 import {
   codexProfileEnv,
   isFile,
@@ -437,6 +438,7 @@ export async function runCodex(ctx, opts) {
   }
 
   const metrics = createCodexMetrics();
+  const checks = createCommandChecks();
   const home = opts.source?.home || ctx.codexHome;
   const usageBefore = opts.threadId ? await threadUsage(home, opts.threadId) : codexUsage({});
   let usageLimitEvent = false;
@@ -454,6 +456,7 @@ export async function runCodex(ctx, opts) {
         },
         onEvent: (ev, r) => {
           metrics.push(ev);
+          checks.push(ev);
           if (ev.type === 'thread.started' && typeof ev.thread_id === 'string') {
             r.threadId = ev.thread_id;
             return { note: `Codex thread ${ev.thread_id} started` };
@@ -516,6 +519,7 @@ export async function runCodex(ctx, opts) {
     opts.onProgress?.({ metrics: {
       usage, permissions: metrics.finish(callStatus(run, { aborted: abortedByUser })),
     } });
+    reportCommandChecks(checks, opts.onProgress);
     const exhausted = !abortedByUser && !run.isComplete && (spentByWatch || usageLimitEvent || usageLimitStderr);
     let resetAt = watchResetAt;
     if (exhausted && !resetAt) {

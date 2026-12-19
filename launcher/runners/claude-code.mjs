@@ -1,4 +1,5 @@
 import { prepareAppleBuild } from './apple-build.mjs';
+import { createCommandChecks, reportCommandChecks } from '../core/command-checks.mjs';
 import { BLOCKED_INSTRUCTION } from '../core/task-access.mjs';
 import { resolveAgentBinary } from '../core/catalog.mjs';
 import { GATEWAY_LOCAL_MODEL, gatewayUrl } from '../core/route.mjs';
@@ -107,6 +108,7 @@ export async function runClaudeCode(ctx, opts) {
   }
   if (!isReadOnly && opts.sandbox !== 'full-access') input = `Edit files with Edit/Write, not sed or scripts.\n${input}`;
   const metrics = createClaudeMetrics();
+  const checks = createCommandChecks();
   let denial;
   let hadSuccess = false;
   const testCommands = new Map();
@@ -118,6 +120,7 @@ export async function runClaudeCode(ctx, opts) {
       onProgress: opts.onProgress,
       onEvent: (ev, r) => {
         metrics.push(ev);
+        checks.push(ev);
         if (typeof ev.session_id === 'string' && ev.session_id) {
           const isNew = !r.threadId;
           r.threadId = ev.session_id;
@@ -216,6 +219,7 @@ export async function runClaudeCode(ctx, opts) {
   const blocked = denial && (!run.isComplete || !run.answer || (!hadSuccess && UNFINISHED.test(run.answer))
     || (DENIED.test(run.answer) && UNFINISHED.test(run.answer)));
   opts.onProgress?.({ metrics: metrics.finish(callStatus(run, { aborted, blocked: blocked && !exhausted })) });
+  reportCommandChecks(checks, opts.onProgress);
   return {
     ...(blocked && !aborted && !exhausted && { blocked: denial }),
     answer: run.answer,

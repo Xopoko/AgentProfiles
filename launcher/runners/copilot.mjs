@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { readCopilotProviders, resolveAgentBinary } from '../core/catalog.mjs';
+import { createCommandChecks, reportCommandChecks } from '../core/command-checks.mjs';
 import { isFile, writeFileAtomic } from '../core/paths.mjs';
 import { callStatus, createCopilotMetrics } from '../core/worker-metrics.mjs';
 import {
@@ -158,6 +159,7 @@ export async function runCopilot(ctx, opts) {
 
     let committedThread = opts.threadId || undefined;
     const metrics = createCopilotMetrics({ resumed: Boolean(opts.threadId) });
+    const checks = createCommandChecks();
 
     const run = await runStreamingProcess(
       ctx,
@@ -167,6 +169,7 @@ export async function runCopilot(ctx, opts) {
         onProgress: opts.onProgress,
         onEvent: (ev, r) => {
           metrics.push(ev);
+          checks.push(ev);
           let note;
           if (ev.type === 'session.start') {
             const reported = ev.data?.sessionId ?? ev.sessionId;
@@ -227,6 +230,7 @@ export async function runCopilot(ctx, opts) {
 
     const aborted = Boolean(opts.signal?.aborted);
     opts.onProgress?.({ metrics: metrics.finish(callStatus(run, { aborted })) });
+    reportCommandChecks(checks, opts.onProgress);
     const quotaText =
       run.quotaError ||
       (!run.isComplete && isLimitError(run.stderrTail) ? run.stderrTail : undefined);

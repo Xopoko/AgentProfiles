@@ -170,6 +170,7 @@ Open **History → Analytics** to include every available subagent report from b
 - **Sessions** groups reports by final model, including older reports without turn logs. The two medians use the same completed multi-turn sessions with full timing. Session span includes pauses between assignments. Only follow-ups explicitly tagged `fix` count as fixes. Switches require two recorded assignments to different models in one session.
 - **Tokens and access** counts cumulative usage once per session and model. A session can contribute to multiple models. Check coverage before comparing totals. Blank measurements appear as dashes.
 - **Model selection** compares the two classifiers on paired reports. OpenAI Decisions and the default choice share the subset with valid saved Decisions results. Abstentions count in the denominator. Agreement with the primary does not establish answer quality.
+- **Builds and tests** counts observed commands by model, including failures and unknown outcomes. One command can run many tests. Git inspections and test plans are excluded. Opening this tab also reads matching local Claude Code logs to recover older commands. The duplicate count covers new runs launched while an identical assignment was active in the same team and folder. Independent runs each count once.
 
 ## Saving and undo
 

@@ -1,5 +1,6 @@
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { createCommandChecks, reportCommandChecks } from '../core/command-checks.mjs';
 import { resolveAgentBinary } from '../core/catalog.mjs';
 import { loopbackStrata } from '../core/local-agents.mjs';
 import { readJsonFile } from '../core/paths.mjs';
@@ -100,6 +101,7 @@ export async function runFreeHand(ctx, opts) {
   }
   const { state, before } = await sessionState(ctx, opts);
   const permissions = freeHandPermissions();
+  const checks = createCommandChecks();
   const readOnly = opts.readOnly || opts.sandbox === 'read-only';
   const prompt = opts.threadId
     ? (readOnly ? READ_ONLY_INSTRUCTION + '\n' : '') + opts.prompt
@@ -114,6 +116,7 @@ export async function runFreeHand(ctx, opts) {
       signal: opts.signal, onProgress: opts.onProgress,
       onEvent(ev, r) {
         permissions.push(ev);
+        checks.push(ev);
         if (ev.type === 'session') {
           if (!SESSION.test(ev.id || '') || (opts.threadId && ev.id !== opts.threadId) ||
               ev.resumed !== Boolean(opts.threadId)) {
@@ -144,6 +147,7 @@ export async function runFreeHand(ctx, opts) {
     usage: opts.threadId ? usageSince(before, total) : total,
     permissions: permissions.finish(callStatus(run, { aborted: opts.signal?.aborted })),
   } });
+  reportCommandChecks(checks, opts.onProgress);
   const error = run.isComplete ? undefined : (result?.status === 'error' && summary) ||
     run.stderrTail.trim() || (valid ? 'FreeHand did not return a final answer.' : 'FreeHand session or model not confirmed.');
   return { answer: run.answer, threadId: run.threadId ?? opts.threadId, commands: run.commands,

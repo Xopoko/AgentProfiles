@@ -1,6 +1,7 @@
 import { BLOCKED_INSTRUCTION } from '../core/task-access.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   HIDDEN_ENV,
   isFile,
@@ -152,11 +153,13 @@ export function sandboxLabel(readOnly, sandbox) {
  * @param {{ role?: string, readOnly?: boolean, economy?: boolean, task: string }} opts
  */
 export function wrapPrompt({ role = 'general-purpose', readOnly = false, economy = false, task }) {
+  const waits = !readOnly && 'Avoid fixed sleeps. Wait for child exit or use node "$AGENTPROFILES_WAIT" --pid PID or --file LOG --contains TEXT (optional --timeout-ms 60000). Check the actual result.';
   if (economy) {
     return [
       `Delegated ${role}. Work autonomously. Unless explicitly asked for more, return <=60 words: result, decisive evidence, checks and blockers. Cite only essential file:line references. Skip recaps, logs and reading lists. Follow requested format.`,
       BLOCKED_INSTRUCTION,
       readOnly && READ_ONLY_INSTRUCTION,
+      waits,
       'TASK:', task,
     ].filter(Boolean).join('\n');
   }
@@ -166,6 +169,7 @@ export function wrapPrompt({ role = 'general-purpose', readOnly = false, economy
   ];
   lines.push(BLOCKED_INSTRUCTION);
   if (readOnly) lines.push(READ_ONLY_INSTRUCTION);
+  if (waits) lines.push(waits);
   lines.push(
     'Your final message is returned verbatim to the orchestrator as your result: make it a complete, self-contained report (what you found or did, files changed, checks run and their results, anything unresolved).',
   );
@@ -396,7 +400,7 @@ export async function runStreamingProcess(ctx, spec, callbacks) {
   try {
     child = ctx.spawn(command, args, {
       cwd: spec.cwd,
-      env: spec.env,
+      env: { ...spec.env, AGENTPROFILES_WAIT: fileURLToPath(new URL('./wait-for.mjs', import.meta.url)) },
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });

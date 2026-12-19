@@ -7,8 +7,8 @@ export function economyTools(tools, mode) {
     agent_read: 'Inspect only. Pass id to continue a reader.',
     agent_start: 'Delegate across phases. Prefer jobs with existing IDs. Same name + new phase can reuse its owner.',
     agent_message: 'Send only changes to an existing session. Queues if busy.',
-    agent_wait: 'Wait for specified ids. Omit for pending results, [] for none. Use full with ids for complete answers.',
-    agent_list: 'Running and unread. Search history by ids, query (name/task/file) or status. 5 per page, use next_offset. context=true after restart. full adds details.',
+    agent_wait: 'Wait for pending ids (all/any). Omit for pending results, [] for none. full gives complete finished answers. Optional reviews for sampled replies.',
+    agent_list: 'Running and unread. Search history by ids, query (name/task/file) or status. 5 per page, use next_offset. checkpoint_only restores guidance, context adds team details. Use revision then since_revision for changes.',
     agent_stop: 'Cancel and discard queued messages.',
   };
   if (mode === 'smart') {
@@ -19,7 +19,7 @@ export function economyTools(tools, mode) {
     tool.description = descriptions[tool.name];
     const props = tool.inputSchema.properties;
     for (const [name, prop] of Object.entries(props)) {
-      if (!['effort', 'read_dirs', 'apple_build', 'checkpoint'].includes(name)) delete prop.description;
+      if (!['effort', 'read_dirs', 'apple_build', 'checkpoint', 'skip_if_running'].includes(name)) delete prop.description;
     }
     if (tool.name === 'agent_read' || tool.name === 'agent_start') {
       if (mode !== 'lead' && mode !== 'smart') {
@@ -36,7 +36,6 @@ export function economyTools(tools, mode) {
     if (['agent_read', 'agent_start', 'agent_message'].includes(tool.name)) {
       props.wait_sec = { type: 'number', minimum: 0, maximum: 3000, description: 'Wait inline for results.' };
     }
-    if (tool.name === 'agent_wait') props.full = { type: 'boolean' };
   }
 }
 
@@ -51,6 +50,15 @@ function preview(text, limit) {
   return head.slice(0, limit - tail).join('') + ' … ' + end;
 }
 
+// A caller waiting for full answers still only needs live status on unfinished jobs.
+export function trimRunning(result) {
+  return { ...result, agents: result.agents.map(item => {
+    if (item.status !== 'running') return item;
+    const { id, status, progress, phase, turns, elapsed_sec, queued_messages, notice, error, duplicate_of } = item;
+    return { id, status, progress, phase, turns, elapsed_sec, queued_messages, notice, error, duplicate_of };
+  }) };
+}
+
 export function compactResult(result, { list = false, jobs = false } = {}) {
   const count = result.agents?.filter(a => a.answer).length || 1;
   // Let two or three independent reports use the existing batch budget
@@ -62,6 +70,7 @@ export function compactResult(result, { list = false, jobs = false } = {}) {
     const out = { id, status, model, effort, substituted, queued, queued_messages, resumed, fallback, notice, error };
     if (list) out.name = preview(item.name, 64);
     if (item.phase) out.phase = item.phase;
+    if (item.duplicate_of) out.duplicate_of = item.duplicate_of;
     if (item.turns > 1) out.turns = item.turns;
     if (item.progress) out.progress = preview(item.progress, 120);
     if (id && error) {

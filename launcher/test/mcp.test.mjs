@@ -195,6 +195,8 @@ describe('MCP server stdio round-trip and recursion guard', () => {
     const more = await call('agent_message', { id: first.id, message: 'check', effort: 'low' });
     const { agents: [last] } = await call('agent_wait', { ids: [more.id], timeout_sec: 5 });
     assert.ok(last.feedback_requested && last.feedback_requested !== first.feedback_requested);
+    const unclaimed = await call('agent_read', { ...task, wait_sec: 0 });
+    await server.manager.agents.get(unclaimed.id).turnPromise;
     const before = await call('agent_models', { read_only: true });
     const reviews = [
       { ref: first.feedback_requested, correctness: 'correct', rework: 'minor', verification: 'inspection' },
@@ -203,10 +205,17 @@ describe('MCP server stdio round-trip and recursion guard', () => {
     await assert.rejects(call('agent_feedback', { reviews: [reviews[0], { ...reviews[1], text: 'private' }] }), /valid ratings/);
     const foreign = { 'x-codex-thread-id': '10000000-0000-0000-0000-000000000001' };
     assert.deepEqual(await call('agent_feedback', { reviews }, foreign), { saved: 0, ignored: 2 });
-    assert.deepEqual(await call('agent_feedback', { reviews }), { saved: 2 });
+    // Cached clients can rate prior answers without the newly discovered tool.
+    await assert.rejects(call('agent_wait', { ids: [''], reviews }), /agent IDs/);
+    const batch = await call('agent_wait', { reviews: [reviews[0]] });
+    assert.deepEqual(batch.feedback, { saved: 1 });
+    assert.deepEqual(batch.agents, []);
+    assert.deepEqual(await call('agent_feedback', { reviews }), { saved: 1, ignored: 1 });
     assert.deepEqual(await call('agent_feedback', { reviews }), { saved: 0, ignored: 2 });
     assert.deepEqual(await call('agent_models', { read_only: true }), before);
     scheme.subagents.feedback = false;
+    await assert.rejects(call('agent_wait', { ids: [], reviews }), /off/);
+    assert.equal((await call('agent_wait')).agents[0].id, unclaimed.id);
     assert.equal(await discovery(), undefined);
     await assert.rejects(call('agent_feedback', { reviews }), /off/);
     const { feedback } = await history({}, opts);

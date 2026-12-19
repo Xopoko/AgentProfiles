@@ -6,7 +6,9 @@ import { formatDurationMs as duration } from '../domain/format.js';
 import { formatTokens, fullTokenCount as number, phaseLabel } from './usageText.js';
 import './AnalyticsView.css';
 
-const sections = ['turns', 'sessions', 'cost', 'routing'];
+const sections = ['turns', 'sessions', 'cost', 'routing', 'verification'];
+const validation = (key, args) => t('validation.' + key, args);
+const sectionLabel = key => key === 'verification' ? validation(key) : label(key);
 const label = (key, args) => t('analytics.' + key, args);
 const ratio = (value, total) => total ? number(value) + ' / ' + number(total) : '—';
 const coverage = (value, total) => label('scopeProgress', { count: number(value), total: number(total) });
@@ -90,7 +92,7 @@ function Turns({ work, displayModel }) {
           options={[['', label('allPhases')], ...phases.map(r => [r.phase, name('phase', r.phase)])]} />}
       </div>
       <Table headings={[titles[group], label('turns'), t('runs.completed'), label('timing'), t('history.colMedian'),
-        'P90', label('active'), label('long'), label('checks')]}>
+        'P90', label('active'), label('long'), validation('scoped')]}>
         {[...rows].sort((a, b) => b.turns - a.turns).map(row => {
           const key = row.key ?? row[group];
           return (
@@ -177,6 +179,46 @@ function Resources({ resources, displayModel }) {
   );
 }
 
+function Verification({ rows = [], displayModel }) {
+  const recovered = rows.reduce((total, row) => total + row.recovered, 0);
+  const observedModels = rows.filter(r => r.observed);
+  const duplicates = rows.filter(row => row.duplicates);
+  return (
+    <>
+      {observedModels.length ? (
+        <div className="pa-heading">
+          <strong>{validation('observed')}</strong>
+          {observedModels.map(r => <span key={r.model}>{displayModel(r.model)} · {number(r.observed)}</span>)}
+        </div>
+      ) : <p>{validation('empty')}</p>}
+      {['build', 'test'].map(kind => {
+        const observed = rows.filter(row => Object.keys(row[kind]).length);
+        if (!observed.length) return null;
+        return (
+          <div className="pa-details" key={kind}>
+            <h3>{validation(kind === 'build' ? 'builds' : 'tests')}</h3>
+            <Table headings={[t('history.colModel'), validation('passed'), validation('failed'), validation('unknown')]}>
+              {observed.map(row => (
+                <tr key={row.model}>
+                  <th scope="row">{displayModel(row.model)}</th>
+                  {['passed', 'failed', 'unknown'].map(key => <td key={key}>{number(row[kind][key] || 0)}</td>)}
+                </tr>
+              ))}
+            </Table>
+          </div>
+        );
+      })}
+      <p className="pa-note">{validation('note')}</p>
+      {recovered > 0 && <p className="pa-note">{validation('historical', { count: number(recovered) })}</p>}
+      <div className="pa-details">
+        <h3>{validation('duplicate')} · {number(duplicates.reduce((n, r) => n + r.duplicates, 0))}</h3>
+        {duplicates.map(r => <p key={r.model}>{displayModel(r.model)} · {number(r.duplicates)}</p>)}
+        <p className="pa-note">{validation('duplicateNote')}</p>
+      </div>
+    </>
+  );
+}
+
 function Predictions({ predictions }) {
   if (!predictions.length) return <p>{label('noPredictions')}</p>;
   const methods = {
@@ -204,11 +246,13 @@ export function AnalyticsView({ catalog, snapshot, onBack }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
+  // Reading older local logs is optional and can be expensive on first use.
+  const includeLogs = section === 'verification';
   useEffect(() => {
     let current = true;
     setLoading(true);
     setError('');
-    window.api.analytics().then(result => {
+    window.api.analytics(includeLogs).then(result => {
       if (current) setData(result);
     }).catch(err => {
       if (current) setError(err.message || String(err));
@@ -216,7 +260,7 @@ export function AnalyticsView({ catalog, snapshot, onBack }) {
       if (current) setLoading(false);
     });
     return () => { current = false; };
-  }, [revision, snapshot]);
+  }, [revision, snapshot, includeLogs]);
 
   const dateRange = data?.from && new Intl.DateTimeFormat(locale(), { dateStyle: 'medium' })
     .formatRange(new Date(data.from), new Date(data.to));
@@ -248,15 +292,17 @@ export function AnalyticsView({ catalog, snapshot, onBack }) {
             <div className="pa-heading">
               <div role="group" aria-label={label('title')} className="ap-run-filters">
                 {sections.map(id => <button key={id} type="button" aria-pressed={section === id}
-                  onClick={() => setSection(id)}>{label(id)}</button>)}
+                  onClick={() => setSection(id)}>{sectionLabel(id)}</button>)}
               </div>
               <p className="pa-note">{label('scope')}</p>
             </div>
-            <section className="pa-content hv-card" aria-label={label(section)} aria-busy={loading}>
+            <section className="pa-content hv-card" aria-label={sectionLabel(section)} aria-busy={loading}>
               {section === 'turns' && <Turns work={data.work} displayModel={displayModel} />}
               {section === 'sessions' && <Sessions data={data} displayModel={displayModel} />}
               {section === 'cost' && <Resources resources={data.resources} displayModel={displayModel} />}
               {section === 'routing' && <Predictions predictions={data.predictions} />}
+              {includeLogs && (loading && !data.validation?.length ? <p role="status">{t('history.loading')}</p>
+                : <Verification rows={data.validation} displayModel={displayModel} />)}
             </section>
           </>
         ) : <p>{label('empty')}</p>)}

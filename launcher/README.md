@@ -32,7 +32,7 @@ node launcher/cli.mjs run --task "..." [--model M] [--effort E] [--profile P] [-
 | `analytics` | [All-time statistics](../app/README.md#all-time-analytics) for subagents, with no individual run details. |
 | `run` | Starts one subagent, waits up to 1800 seconds and prints its final report. |
 
-The commands in this table print JSON to stdout. `scheme`, `history` and `analytics` only read local files. The analytics command summarizes all available subagent reports, local measurements from older sessions and saved Decisions results. It omits tasks, answers, paths and session IDs. Without `scheme.json`, `scheme` prints the generated default scheme and does not write it. `status` probes every enabled account. It starts `codex app-server` for each ChatGPT profile and runs `agy usage` and `gh api copilot_internal/user`, so these probes reach provider servers. It also checks the Ollama, Strata and gateway health endpoints and may update the shared reserve snapshot in `ORCHESTRATION_HOME`. `catalog` runs each installed agent CLI with `--version`, runs `agy models` and checks the local Strata and Ollama endpoints. It never runs the `ollama` CLI. `run` launches a real agent and spends its usage.
+The commands in this table print JSON to stdout. `scheme`, `history` and `analytics` only read local files. The analytics command summarizes all available subagent reports, local measurements from older sessions and saved Decisions results. The `validation` rows count observed build and test commands by model, including failures and unknown outcomes. For older Claude Code sessions the reader looks for a unique match by project, time and session ID in local logs. The output omits tasks, answers, paths and session IDs. Without `scheme.json`, `scheme` prints the generated default scheme and does not write it. `status` probes every enabled account. It starts `codex app-server` for each ChatGPT profile and runs `agy usage` and `gh api copilot_internal/user`, so these probes reach provider servers. It also checks the Ollama, Strata and gateway health endpoints and may update the shared reserve snapshot in `ORCHESTRATION_HOME`. `catalog` runs each installed agent CLI with `--version`, runs `agy models` and checks the local Strata and Ollama endpoints. It never runs the `ollama` CLI. `run` launches a real agent and spends its usage.
 
 Options for `run` accept both `--flag value` and `--flag=value`. `--task` is required. `--read-only` (alias `--read_only`) starts a reader. `--cwd` defaults to the current directory. Without `--model` the current routing mode selects the model. A `run` without `--read-only` starts a writer with the access set in the scheme. The CLI passes no Codex sandbox ceiling, so the workspace check from [workspace-write](#automatic-launch-in-workspace-write) does not apply. Global Read-only access still turns every run into a reader.
 
@@ -107,7 +107,7 @@ The two `approval_mode` lines appear only with `--workspace-writers`. The app ad
 
 ### Changes in a running chat
 
-The server advertises `tools.listChanged` and sends `notifications/tools/list_changed` after a change to the published guidance. Clients that cache discovery also get `settings_changed` in the next tool result. Each field replaces its previous value for that chat. A profile edit can replace just `choices`. Large catalogs include a lookup hint. An explicit `agent_list(context=true)` can restore the updates after compaction.
+The server advertises `tools.listChanged` and sends `notifications/tools/list_changed` after a change to the published guidance. Clients that cache discovery also get `settings_changed` in the next tool result. Each field replaces its previous value for that chat. A profile edit can replace just `choices`. Large catalogs include a lookup hint. Use `agent_list(checkpoint_only=true)` to restore the current guidance and shared note after compaction.
 
 When a call includes new work chosen with stale guidance, the server replies with `started: false` before dispatching any part of it. Review the model and access, then resubmit the whole call, preserving explicit user choices. Concurrent calls may refer to an update another reply already delivered. A normal result with an update still counts as delivered. Never resubmit completed work. Wait, stop and follow-up operations keep their usual behavior.
 
@@ -147,6 +147,8 @@ On first delivery, about one in five completed nonempty replies is independently
 ```json
 {"reviews":[{"ref":"20261219.a1b2c3d4.2","correctness":"partial","usefulness":"high","rework":"minor","verification":"inspection","task_type":"review"}]}
 ```
+
+If the client cached a tool list without `agent_feedback`, send the same `reviews` array with `agent_wait`. With reviews, omitted or empty `ids` leave all pending results unread. Supply explicit IDs to wait for other jobs in the same call. Reconnect once if the server process predates this feature.
 
 Provide at least one of `correctness` (correct, partial, incorrect), `usefulness` (high, some, none) and `rework` (none, minor, major, redo). Omit dimensions you cannot judge. Optional `verification` records checks, inspection or unverified. Optional `task_type` records implementation, review, research, testing or other. A useful negative finding can earn full credit. Skip uncertain replies and avoid running extra work solely for a rating.
 
@@ -267,13 +269,20 @@ For a single follow-up use `agent_message`, or `agent_read` with a reader ID. Fo
 { "id": "abc12345", "message": "Also keep the old parser export for one release.", "effort": "low" }
 ```
 
+### Duplicate work and waiting
+
+New tasks and individual jobs can set `skip_if_running: true`. The server compares the exact task, phase, effective model, account, effort and execution settings in the same team and directory. A match returns `status: "skipped"` and `duplicate_of` with the active ID. By default independent runs start separately and report `duplicate_of` on a match.
+
+Prefer a blocking `agent_wait` to polling. Even with `full: true`, running tasks return progress only. Finished tasks retain the full answer. Writers can use `node "$AGENTPROFILES_WAIT" --pid PID` or `node "$AGENTPROFILES_WAIT" --file LOG --contains TEXT` and check the result when the wait ends. The default timeout is 60 seconds, configurable via `--timeout-ms`. A timeout exits with code 124.
+
 ### Finding a subagent and restoring context
 
 `agent_list()` shows running agents and undelivered results. `history_count` counts prior entries left out. Listing keeps results available for the next `agent_wait()`. If you know the ID, go straight to `agent_wait({"ids":["abc12345"]})` to get or repeat its latest answer. Omitting `ids` waits for active agents and unread results. Passing `ids: []` returns immediately with no answers. Repeated IDs return one answer each.
 
 - `agent_list({"query":"parser","limit":1})` searches IDs, names, tasks and files across the current team's history, ignoring case. Exact ID and name matches come first. Use `ids` for known IDs.
 - `agent_list({"status":"completed"})` lists completed tasks. Use `status: "all"` for all history, newest first. The default page has up to 5 entries or all requested IDs. Set `limit` from 1 to 64 and pass `next_offset` as `offset` with the same filters to continue. `full: true` adds metadata only for the selected page.
-- After context compaction, a resumed Codex chat or an MCP reconnect, call `agent_list({"context":true})`. The map prioritizes running agents and undelivered results (`unread: true`), followed by recent work. It includes phases, files, recent checks and short summaries. Continue with agents marked `reusable: true` and send only changes.
+- For a repeated query, add `revision: true` once. Pass its returned token as `since_revision` with the same filters and page. Apply changed rows, drop `removed_ids` from the page and use `order` when present. On `revision_reset: true`, replace the page. Tokens expire after eviction or a restart.
+- For the shared note and instructions alone, use `agent_list({"checkpoint_only":true})`. For the team map, use `agent_list({"context":true})`. The map prioritizes running agents and undelivered results (`unread: true`), followed by recent work. It includes phases, files, recent checks and short summaries. Continue with agents marked `reusable: true` and send only changes.
 
 `checkpoint` holds one shared note of up to 480 characters and each new value replaces the old one. The map is restored on the first call from the same Codex chat in the same folder. Opening it starts no models. If the client sends no valid chat ID, the map lives only in memory for the current connection.
 

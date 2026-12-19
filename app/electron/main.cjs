@@ -471,10 +471,10 @@ function registerIpc() {
   });
 
   let readAnalytics;
-  handle('analytics', async () => {
+  handle('analytics', async (includeLogs) => {
     const mod = await ensureCore();
     readAnalytics ??= mod.createAnalyticsReader();
-    return readAnalytics();
+    return readAnalytics({ includeLogs: includeLogs === true });
   });
 }
 
