@@ -186,6 +186,21 @@ export async function isFile(filePath) {
   }
 }
 
+// Bound simultaneous file reads and keep results in input order. Each worker
+// can reuse scratch space in its own slot.
+export async function mapLimit(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  const worker = async (_, slot) => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i], slot);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return out;
+}
+
 export const isBusy = (err) => ['EPERM', 'EACCES', 'EBUSY'].includes(err?.code);
 
 export async function retryBusy(operation) {

@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, it } from 'node:test';
+import { compactResult } from '../core/economy.mjs';
 import { parseJobs, PHASES } from '../core/jobs.mjs';
 import { history } from '../core/history.mjs';
 import { createMcpServer } from '../mcp.mjs';
@@ -158,6 +159,28 @@ describe('economy jobs batches', { timeout: 30_000 }, () => {
     assert.deepEqual(first.routingSelection, {
       mode: 'lead', requestedModel: TERRA, tags: ['search'], reason: 'Lookup',
     });
+  });
+
+  it('shares model data within a batch and checks it again on the next launch', async t => {
+    const { call, dir, scheme } = await harness(t);
+    scheme.sources[0].home = path.join(dir, 'codex');
+    scheme.rules.selection.mode = 'smart';
+    const jobs = [SOL, TERRA, SOL].map(model => ({ model, task: 'inspect', effort: 'low' }));
+    const read = t.mock.method(fs, 'readFile');
+    for (let n = 1; n <= 2; n++) {
+      const result = await call('agent_read', { jobs });
+      assert.deepEqual(result.agents.map(a => a.model), [SOL, TERRA, SOL]);
+      assert.equal(read.mock.calls.filter(({ arguments: [p] }) => path.basename(p) === 'models_cache.json').length, n);
+    }
+  });
+
+  it('compact answers keep complete Unicode code points at both ends of a long report', () => {
+    const edge = '🟢'.repeat(1000);
+    assert.equal(compactResult({ answer: edge }).answer, edge);
+    const long = { answer: edge + 'middle'.repeat(50000) + '🟣'.repeat(1000) };
+    const result = compactResult(long);
+    assert.equal(result.truncated, true);
+    assert.equal(result.answer, '🟢'.repeat(667) + ' … ' + '🟣'.repeat(333));
   });
 
   it('keeps completed results unread when an all-agents wait is cancelled', async t => {

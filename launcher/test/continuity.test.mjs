@@ -5,6 +5,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, it } from 'node:test';
 import { createMcpServer } from '../mcp.mjs';
+import { TeamStore } from '../core/team-store.mjs';
 
 const SOL = 'gpt-6.2-sol';
 const TERRA = 'gpt-6.1-terra';
@@ -474,5 +475,27 @@ describe('session continuity over MCP', { timeout: 30_000 }, () => {
     const { agents } = await call('agent_wait', { ids: [seen.id, seen.id, fresh.id], full: true });
     assert.deepEqual(agents.map(a => a.answer), [LONG + 'BUILD', LONG + 'PENDING']);
     assert.equal(turns.length, 2);
+  });
+
+  it('restores a large team in stable order without sharing session grants or identities', async t => {
+    const { dir, scheme, run, restart } = await harness(t, CHAT);
+    const { id } = await run('agent_start', { task: 'BUILD' });
+    await restart();
+    const ctx = { home: dir, codexHome: path.join(dir, '.codex'), orchestrationHome: path.join(dir, '.orchestration'),
+      orchestrationReportsDir: path.join(dir, 'reports') };
+    const store = await TeamStore.open(ctx, CHAT, dir);
+    const sample = JSON.parse(await fs.readFile(path.join(store.dir, id + '.json'), 'utf8'));
+    await fs.unlink(path.join(store.dir, id + '.json'));
+    const ids = Array.from({ length: 72 }, (_, i) => i.toString(16).padStart(8, '0'));
+    await Promise.all(ids.toReversed().map((key, index) => {
+      const record = { ...sample, id: key, threadId: 'session-' + key };
+      if (!index) record.identity = 'changed';
+      return fs.writeFile(path.join(store.dir, key + '.json'), JSON.stringify(record));
+    }));
+    await fs.writeFile(path.join(store.dir, 'bad00000.json'), '{');
+    const { agents } = await store.restore(scheme);
+    assert.deepEqual(agents.map(a => a.id), ids);
+    assert.ok(agents.slice(0, -1).every(a => !a.resumeError && a.threadId === 'session-' + a.id));
+    assert.match(agents.at(-1).resumeError, /changed/);
   });
 });

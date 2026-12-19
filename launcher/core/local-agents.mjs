@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { writeFileAtomic } from './paths.mjs';
 import { withLock } from './scheme.mjs';
-import { localStartEnabled, parallelLimit } from './parallel.mjs';
+import { localStartEnabled, MAX_PARALLEL, parallelLimit } from './parallel.mjs';
 
 export function loopbackStrata(source) {
   return source?.vendor === 'strata' &&
@@ -31,16 +31,62 @@ export async function localStartCommand(ctx) {
   }
 }
 
-// Serialize a batch in-process before taking the cross-process lock. Otherwise
-// 64 simultaneous starts would all retry the same file lock on each tick.
+// Keep one queue per shared lease file. A burst of launches takes the same
+// cross-process lock once and publishes one atomic write. Each job still has
+// its own live settings check, model limit, token and independent outcome.
 const pending = new Map();
-function serialize(file, operation) {
-  const next = (pending.get(file) ?? Promise.resolve()).then(operation);
-  const tail = next.catch(() => {}).finally(() => {
-    if (pending.get(file) === tail) pending.delete(file);
+
+async function flushLeases(file, batch) {
+  const ctx = batch[0].ctx;
+  await withLock(file + '.lock', ctx, async () => {
+    const text = await fs.readFile(file, 'utf8').catch(err => {
+      if (err.code === 'ENOENT') return '{}';
+      throw err;
+    });
+    const settings = await Promise.allSettled(batch.map(async job => job.readSettings?.()));
+    const now = ctx.now();
+    const active = Object.fromEntries(Object.entries(JSON.parse(text)).filter(([, expiry]) => expiry > now));
+    let changed = false;
+    for (const [i, job] of batch.entries()) {
+      if (settings[i].status === 'rejected') {
+        job.error = settings[i].reason;
+        continue;
+      }
+      const { op, key, token } = job;
+      if (op === 'acquire') {
+        const limit = parallelLimit(settings[i].value, key);
+        const prefix = key === null ? '' : encodeURIComponent(key) + ':';
+        const count = Object.keys(active).filter(id => id.startsWith(prefix)).length;
+        if (count >= limit) {
+          const pool = key === null ? 'локальных субагентов' : 'субагентов ' + key;
+          job.error = new Error(`Достигнут лимит ${pool} в настройках AgentProfiles (${limit}). Сейчас занято ${count}. Дождитесь завершения одной задачи и повторите запрос.`);
+          continue;
+        }
+      }
+      // A suspended machine can skip the entire TTL. A still-running turn
+      // must count again after wake. Its release is always last in this FIFO.
+      if (op === 'release') delete active[token];
+      else active[token] = now + 120_000;
+      changed = true;
+    }
+    if (changed) await writeFileAtomic(file, JSON.stringify(active));
   });
-  pending.set(file, tail);
-  return next;
+}
+
+async function drain(file, queue) {
+  while (queue.length) {
+    const batch = queue.splice(0, MAX_PARALLEL);
+    try {
+      await flushLeases(file, batch);
+      for (const job of batch) {
+        if ('error' in job) job.reject(job.error);
+        else job.resolve();
+      }
+    } catch (error) {
+      for (const job of batch) job.reject(error);
+    }
+  }
+  pending.delete(file);
 }
 
 // Shared with the Claude Code mod. Keep the existing local file for older
@@ -48,29 +94,23 @@ function serialize(file, operation) {
 export async function reserveAgent(ctx, key, readSettings) {
   const local = key === null;
   const file = path.join(ctx.orchestrationHome, local ? 'local-agents.json' : 'model-agents.json');
-  const prefix = local ? '' : encodeURIComponent(key) + ':';
-  const token = prefix + crypto.randomUUID();
-  const update = (op) => serialize(file, () => withLock(file + '.lock', ctx, async () => {
-    const text = await fs.readFile(file, 'utf8').catch(err => {
-      if (err.code === 'ENOENT') return '{}';
-      throw err;
-    });
-    const now = ctx.now();
-    const active = Object.fromEntries(Object.entries(JSON.parse(text)).filter(([, expiry]) => expiry > now));
-    if (op === 'acquire') {
-      const limit = parallelLimit(await readSettings(), key);
-      const count = Object.keys(active).filter(id => id.startsWith(prefix)).length;
-      if (count >= limit) {
-        const pool = local ? 'локальных субагентов' : 'субагентов ' + key;
-        throw new Error(`Достигнут лимит ${pool} в настройках AgentProfiles (${limit}). Сейчас занято ${count}. Дождитесь завершения одной задачи и повторите запрос.`);
-      }
+  const token = (local ? '' : encodeURIComponent(key) + ':') + crypto.randomUUID();
+  const update = op => new Promise((resolve, reject) => {
+    let queue = pending.get(file);
+    if (!queue) {
+      queue = [];
+      pending.set(file, queue);
+      queueMicrotask(() => drain(file, queue));
     }
-    if (op === 'release') delete active[token];
-    else if (op === 'acquire' || active[token]) active[token] = now + 120_000;
-    await writeFileAtomic(file, JSON.stringify(active));
-  }));
+    queue.push({ op, ctx, key, token, readSettings: op === 'acquire' ? readSettings : null, resolve, reject });
+  });
   await update('acquire');
-  const timer = setInterval(() => update('renew').catch(() => {}), 25_000);
+  let renewing = false;
+  const timer = setInterval(() => {
+    if (renewing) return;
+    renewing = true;
+    update('renew').catch(() => {}).finally(() => { renewing = false; });
+  }, 25_000);
   timer.unref();
   return async () => {
     clearInterval(timer);

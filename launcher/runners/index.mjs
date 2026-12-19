@@ -421,7 +421,7 @@ export class AgentManager {
    *   cwd?: string,
    * }} params
    */
-  async start(params, { signal, callerSandbox, parentThreadId, autoReuse = true } = {}) {
+  async start(params, { signal, callerSandbox, parentThreadId, autoReuse = true, planning = {} } = {}) {
     if (!params || typeof params.task !== 'string' || !params.task.trim()) {
       throw new Error('Parameter "task" is required and must be a non-empty string.');
     }
@@ -443,9 +443,9 @@ export class AgentManager {
         ? path.resolve(this.defaultCwd, params.cwd.trim())
         : this.defaultCwd;
 
-    // Re-read scheme before each agent_start so scheme changes apply to new agents
-    // while already-running agents keep their snapshot.
-    const scheme = await this._currentScheme();
+    // One initial snapshot per MCP call. Each job still checks its own access,
+    // reserves a slot against live limits and rechecks grants before dispatch.
+    const scheme = await (planning.scheme ??= this._currentScheme());
     if (orchestrationDisabled(scheme)) throw new Error(ORCHESTRATION_DISABLED_MESSAGE);
     // Codex can reveal a read-only turn only after caching a single launch
     // tool. Restrict new tasks before routing so writer-only cards stay out.
@@ -498,11 +498,11 @@ export class AgentManager {
     };
     signal?.throwIfAborted();
     if (!this.opts.skipPreRunProbe && !this.opts.customRunner) {
-      await liftStaleCodexMarks(this._routeOpts(scheme)).catch(() => {});
+      await (planning.probe ??= liftStaleCodexMarks(this._routeOpts(scheme)).catch(() => {}));
     }
     let availableProfiles;
     const route = await routeTask(routingTask, {
-      ...this._routeOpts(scheme), signal, observeSmart: read => { availableProfiles = read; },
+      ...this._routeOpts(scheme), signal, planning, observeSmart: read => { availableProfiles = read; },
     });
     signal?.throwIfAborted();
 

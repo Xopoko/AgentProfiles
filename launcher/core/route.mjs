@@ -1518,7 +1518,11 @@ export async function routeTask(task = {}, opts = {}) {
   const ctx = createContext(opts);
   const scheme = opts.scheme ?? (await loadScheme(ctx)).scheme;
   if (scheme.subagents?.enabled === false || orchestrationDisabled(scheme)) return planRoute(scheme, task);
-  const state = await planningState(scheme, ctx, opts);
+  // A batch shares only concurrent probes. A job arriving after a slow path
+  // check reads fresh usage. Local decisions can update their own clock and usage.
+  const planning = opts.planning ?? {};
+  planning.state ??= planningState(scheme, ctx, opts).finally(() => { planning.state = null; });
+  const state = { ...await planning.state };
   opts.signal?.throwIfAborted();
   const selection = scheme.rules?.selection;
   // Defer observation until dispatch, reusing this launch's existing probes.

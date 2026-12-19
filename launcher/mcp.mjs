@@ -311,11 +311,12 @@ async function delegate(manager, name, params, context) {
     // Never collapse independent jobs onto a single conversation. An explicit
     // id also reserves that owner even if a sibling happens to share its name.
     const named = batch.map(task => task.name?.trim() || manager.agents.get(task.id)?.owner);
+    const planning = {};
     launches = await Promise.all(batch.map(async task => {
       try {
         if (task.id) return await resume(task);
         const autoReuse = parts === undefined && named.filter(n => n === task.name?.trim()).length === 1;
-        return await manager.start(task, { ...context, autoReuse });
+        return await manager.start(task, { ...context, autoReuse, planning });
       } catch (error) {
         return { status: 'failed', error: error.message };
       }
@@ -333,12 +334,12 @@ async function delegate(manager, name, params, context) {
   return batch ? { agents: launches } : launches[0];
 }
 
-function okToolResult(payload, compact = false) {
+function okToolResult(payload) {
   return {
     content: [
       {
         type: 'text',
-        text: JSON.stringify(payload, null, compact ? 0 : 2),
+        text: JSON.stringify(payload),
       },
     ],
   };
@@ -530,13 +531,13 @@ export function createMcpServer(opts = {}) {
             const choices = await manager.selectionCatalog(args, {
               signal: controller.signal, callerSandbox: turn.sandbox_mode,
             });
-            sendResult(id, okToolResult(choices, true));
+            sendResult(id, okToolResult(choices));
             return;
           }
           if (toolName === 'agent_list') {
             const page = manager.list(args);
             const detailed = args.full === true || args.context === true;
-            sendResult(id, okToolResult(detailed ? page : compactResult(page, { list: true }), true));
+            sendResult(id, okToolResult(detailed ? page : compactResult(page, { list: true })));
             return;
           }
           const full = args.full === true && toolName === 'agent_wait';
@@ -545,7 +546,7 @@ export function createMcpServer(opts = {}) {
             const result = compact ? compactResult(payload, { jobs: Array.isArray(args.jobs) }) : payload;
             const next = manager.nextStep(payload.agents ?? [payload]);
             if (next) result.next = next;
-            sendResult(id, okToolResult(result, compact));
+            sendResult(id, okToolResult(result));
           };
           if (['agent_start', 'agent_read', 'agent_message'].includes(toolName)) {
             // Even after a tool approval the client sandbox remains an upper bound.

@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { readJsonFile, writeFileAtomic } from './paths.mjs';
+import { mapLimit, readJsonFile, writeFileAtomic } from './paths.mjs';
 import { effectiveSandbox } from './task-access.mjs';
 import { resumeCandidate } from './route.mjs';
 import { withLock } from './scheme.mjs';
@@ -46,13 +46,27 @@ export function snapshot(agent) {
   return { revision, serialized };
 }
 
-export function bindSession(ctx, agent, scheme) {
+// `shared` is an optional Map owned by one restore call. Every lookup is a pure
+// function of the same scheme, so agents on one card reuse a single route scan.
+function resumeCard(ctx, scheme, executorId, readOnly, shared) {
+  const compute = () => {
+    const candidate = resumeCandidate(scheme, executorId, readOnly);
+    return candidate && { candidate, identity: sessionIdentity(ctx, candidate.executor, candidate.source) };
+  };
+  if (!shared || typeof executorId !== 'string') return compute();
+  const key = (readOnly ? 'r:' : 'w:') + executorId;
+  if (!shared.has(key)) shared.set(key, compute());
+  return shared.get(key);
+}
+
+export function bindSession(ctx, agent, scheme, shared) {
   agent.schemeSnapshot = scheme;
   if (agent.previousPids?.some(alive)) return 'Previous MCP or CLI is still active. Check progress before reconnecting.';
   if (!agent.threadId) return 'No saved CLI session ID. Check the previous work before starting a new agent.';
-  const candidate = resumeCandidate(scheme, agent.route.executor, agent.readOnly);
+  const card = resumeCard(ctx, scheme, agent.route.executor, agent.readOnly, shared);
+  const candidate = card?.candidate;
   if (!candidate || candidate.executor.agent !== agent.route.agent || candidate.source.id !== agent.route.source
-    || sessionIdentity(ctx, candidate.executor, candidate.source) !== agent.identity) {
+    || card.identity !== agent.identity) {
     return 'Original executor, source or model is unavailable or changed. Check AgentProfiles settings.';
   }
   // The next call may have a lower ceiling. Never restore a wider session
@@ -78,6 +92,9 @@ function valid(data, id, parent) {
     && (!data.checks || (Array.isArray(data.checks) && data.checks.every(c => typeof c?.command === 'string')))
     && (!data.error || typeof data.error === 'string');
 }
+
+// Bounded so a large team does not exhaust file descriptors on reconnect.
+const RESTORE_READS = 32;
 
 function alive(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
@@ -112,12 +129,19 @@ export class TeamStore {
       if (err.code === 'ENOENT') return [];
       throw err;
     });
-    const note = await readJsonFile(path.join(this.dir, 'checkpoint.json'));
+    // Read records concurrently but bind them in name order: the result,
+    // including ties of the stable sort below, never depends on I/O timing.
+    const names = files.filter(f => /^[\da-f]{8}\.json$/.test(f)).sort();
+    const [note, records] = await Promise.all([
+      readJsonFile(path.join(this.dir, 'checkpoint.json')),
+      mapLimit(names, RESTORE_READS, file => readJsonFile(path.join(this.dir, file))),
+    ]);
     const checkpoint = note?.version === 1 && note.parent === this.parent && typeof note.text === 'string'
       ? note.text.slice(0, 480) : undefined;
     const agents = [];
-    for (const file of files.filter(f => /^[\da-f]{8}\.json$/.test(f))) {
-      const data = await readJsonFile(path.join(this.dir, file));
+    const shared = new Map();
+    for (const [i, file] of names.entries()) {
+      const data = records[i];
       if (!valid(data, file.slice(0, 8), this.parent)) continue;
       this.revisions.set(data.id, data.revision);
       const agent = {
@@ -133,7 +157,7 @@ export class TeamStore {
         agent.lastAnswer = '';
         agent.error = 'MCP disconnected during this turn. Check partial work before continuing. Queued messages were not replayed.';
       }
-      agent.resumeError = bindSession(this.ctx, agent, scheme);
+      agent.resumeError = bindSession(this.ctx, agent, scheme, shared);
       agents.push(agent);
     }
     agents.sort((a, b) => a.startedAt.localeCompare(b.startedAt) || a.ordinal - b.ordinal);

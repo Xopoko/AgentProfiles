@@ -3,6 +3,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { it } from 'node:test';
+import { reserveAgent } from '../core/local-agents.mjs';
+import { createContext } from '../core/paths.mjs';
 import { AgentManager } from '../runners/index.mjs';
 import { validateScheme } from '../core/scheme.mjs';
 import { routeTask } from '../core/route.mjs';
@@ -57,6 +59,38 @@ it('enforces one user limit across managers, aliases and read/write tasks; frees
     opts.scheme.subagents.localLimit = bad;
     assert.ok(validateScheme(opts.scheme).length);
   }
+});
+
+it('batches lease writes, counts each model separately and isolates refused grants', async t => {
+  const ctx = createContext(await fixture(t));
+  const file = path.join(ctx.orchestrationHome, 'model-agents.json');
+  const read = t.mock.method(fs, 'readFile');
+  const acquire = key => reserveAgent(ctx, key, () => ({ modelLimits: { alpha: 1, beta: 1 } }));
+  const jobs = await Promise.allSettled([
+    reserveAgent(ctx, 'alpha', () => { throw new Error('revoked'); }),
+    acquire('alpha'), acquire('alpha'), acquire('beta'),
+  ]);
+  assert.match(jobs[0].reason.message, /revoked/);
+  assert.match(jobs[2].reason.message, /alpha.*\(1\)/);
+  assert.equal(read.mock.calls.filter(({ arguments: [p] }) => p === file).length, 1);
+  assert.equal(Object.keys(JSON.parse(await fs.readFile(file, 'utf8'))).length, 2);
+  await Promise.all([jobs[1].value(), jobs[3].value()]);
+  assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')), {});
+});
+
+it('renews an active slot after sleep and cannot resurrect it after release', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  let now = Date.now();
+  const ctx = createContext({ ...await fixture(t), now: () => now });
+  const acquire = () => reserveAgent(ctx, null, () => ({ localLimit: 1 }));
+  const release = await acquire();
+  now += 180_000;
+  t.mock.timers.tick(25_000);
+  await assert.rejects(acquire(), /лимит.*\(1\)/);
+  t.mock.timers.tick(25_000);
+  await release();
+  t.mock.timers.tick(25_000);
+  await (await acquire())();
 });
 
 it('only runs a trusted local start hook on demand and releases capacity on startup failure', async t => {

@@ -41,10 +41,14 @@ export function economyTools(tools, mode) {
 }
 
 function preview(text, limit) {
-  const chars = Array.from(text);
-  if (chars.length <= limit) return text;
+  if (text.length <= limit) return text;
+  // A code point takes at most two UTF-16 units. Bound the work even for
+  // multi-megabyte answers and never split an emoji between surrogate halves.
+  const head = Array.from(text.slice(0, 2 * limit));
+  if (text.length <= 2 * limit && head.length <= limit) return text;
   const tail = Math.floor(limit / 3);
-  return chars.slice(0, limit - tail).join('') + ' … ' + chars.slice(-tail).join('');
+  const end = tail ? Array.from(text.slice(-2 * tail)).slice(-tail).join('') : '';
+  return head.slice(0, limit - tail).join('') + ' … ' + end;
 }
 
 export function compactResult(result, { list = false, jobs = false } = {}) {
