@@ -3,6 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { EFFORT_LEVELS, ORCHESTRATION_DISABLED_MESSAGE, orchestrationDisabled } from './core/route.mjs';
 import { compactResult, economyTools } from './core/economy.mjs';
+import { guidanceUpdates } from './core/guidance-updates.mjs';
 import { listProperties } from './core/agent-list.mjs';
 import { MAX_PARALLEL } from './core/parallel.mjs';
 import { defaultJobWait, describeJobs, parseJobs, PHASES } from './core/jobs.mjs';
@@ -311,7 +312,7 @@ async function delegate(manager, name, params, context) {
     // Never collapse independent jobs onto a single conversation. An explicit
     // id also reserves that owner even if a sibling happens to share its name.
     const named = batch.map(task => task.name?.trim() || manager.agents.get(task.id)?.owner);
-    const planning = {};
+    const planning = context.planning ?? {};
     launches = await Promise.all(batch.map(async task => {
       try {
         if (task.id) return await resume(task);
@@ -410,6 +411,10 @@ export function createMcpServer(opts = {}) {
     send({ jsonrpc: '2.0', id, result });
   };
 
+  const updates = guidanceUpdates(manager, () => {
+    send({ jsonrpc: '2.0', method: 'notifications/tools/list_changed' });
+  });
+
   const sendError = (id, code, message, data) => {
     send({
       jsonrpc: '2.0',
@@ -457,12 +462,15 @@ export function createMcpServer(opts = {}) {
           return;
         }
 
-        const guidance = await manager.loadGuidance({ callerSandbox: codexTurn(params?._meta).sandbox_mode });
+        const callerSandbox = codexTurn(params?._meta).sandbox_mode;
+        const guidance = await manager.loadGuidance({ callerSandbox });
+        updates.initialize(guidance.scheme, callerSandbox);
         sendResult(id, {
           protocolVersion,
-          capabilities: { tools: {} },
+          capabilities: { tools: { listChanged: true } },
           serverInfo: SERVER_INFO,
-          instructions: guidance.instructions,
+          instructions: orchestrationDisabled(guidance.scheme) ? guidance.instructions :
+            guidance.instructions + '\nEach settings_changed field replaces that part of cached AgentProfiles guidance. Retry only unstarted work. If a required tool is missing, use built-in tools within the same permissions.',
         });
         return;
       }
@@ -521,41 +529,73 @@ export function createMcpServer(opts = {}) {
           return;
         }
 
+        const turn = codexTurn(params._meta);
+        const sandbox = turn.sandbox_mode;
+        const launching = toolName === 'agent_start' || toolName === 'agent_read';
+        const parentThreadId = parentId(turn.thread_id ?? turn.threadId ?? params._meta?.['x-codex-thread-id']
+          ?? (opts.env ?? opts.managerOpts?.env ?? process.env).CODEX_THREAD_ID);
         try {
-          const turn = codexTurn(params._meta);
-          const parentThreadId = parentId(turn.thread_id ?? turn.threadId ?? params._meta?.['x-codex-thread-id']
-            ?? (opts.env ?? opts.managerOpts?.env ?? process.env).CODEX_THREAD_ID);
+          // Parallel launches were chosen using the same guidance, even if a
+          // sibling response delivers an update during the first await.
+          const before = updates.last(parentThreadId);
           const manager = await forThread(parentThreadId);
           if (closed) return;
+          // Check once for the whole call, before even the first job can start.
+          // A retry must never duplicate a sibling launch or a follow-up.
+          const planning = {};
+          if (launching && !args.id && (!Array.isArray(args.jobs) || args.jobs.some(job => !job?.id))) {
+            const scheme = await manager._currentScheme();
+            planning.scheme = scheme;
+            if (!orchestrationDisabled(scheme) && scheme.subagents?.enabled !== false) {
+              const changed = updates.take(parentThreadId, scheme, sandbox, { before });
+              if (changed) {
+                sendResult(id, okToolResult({
+                  started: false,
+                  settings_changed: changed,
+                  next: 'No jobs started. Apply the latest settings_changed, check model and access, then resubmit this call. Keep explicit user choices.',
+                }));
+                return;
+              }
+            }
+          }
+          // Collect changes even during a long wait. Never lose a completed
+          // answer just because the settings file is temporarily unreadable.
+          const reply = async (payload) => {
+            const scheme = await manager._currentScheme().catch(() => null);
+            const compactable = launching || toolName === 'agent_message' || toolName === 'agent_wait';
+            const full = toolName === 'agent_wait' && args.full === true;
+            const compact = compactable && !full && scheme?.subagents?.economy === true;
+            const result = compact ? compactResult(payload, { jobs: Array.isArray(args.jobs) }) : payload;
+            if (compactable) {
+              const next = manager.nextStep(payload.agents ?? [payload]);
+              if (next) result.next = next;
+            }
+            const recover = toolName === 'agent_list' && args.context === true;
+            const changed = scheme && updates.take(parentThreadId, scheme, sandbox, { recover });
+            if (changed) result.settings_changed = changed;
+            sendResult(id, okToolResult(result));
+          };
           if (toolName === 'agent_models') {
             const choices = await manager.selectionCatalog(args, {
               signal: controller.signal, callerSandbox: turn.sandbox_mode,
             });
-            sendResult(id, okToolResult(choices));
+            await reply(choices);
             return;
           }
           if (toolName === 'agent_list') {
             const page = manager.list(args);
             const detailed = args.full === true || args.context === true;
-            sendResult(id, okToolResult(detailed ? page : compactResult(page, { list: true })));
+            await reply(detailed ? page : compactResult(page, { list: true }));
             return;
           }
-          const full = args.full === true && toolName === 'agent_wait';
-          const compact = !full && toolName !== 'agent_stop' && await manager.economyEnabled();
-          const reply = payload => {
-            const result = compact ? compactResult(payload, { jobs: Array.isArray(args.jobs) }) : payload;
-            const next = manager.nextStep(payload.agents ?? [payload]);
-            if (next) result.next = next;
-            sendResult(id, okToolResult(result));
-          };
-          if (['agent_start', 'agent_read', 'agent_message'].includes(toolName)) {
+          if (launching || toolName === 'agent_message') {
             // Even after a tool approval the client sandbox remains an upper bound.
             const callerSandbox = turn.sandbox_mode ?? 'unknown';
-            reply(await delegate(manager, toolName, args, { signal: controller.signal, callerSandbox, parentThreadId }));
+            await reply(await delegate(manager, toolName, args, { signal: controller.signal, callerSandbox, parentThreadId, planning }));
             return;
           }
           if (toolName === 'agent_wait') {
-            reply(await manager.wait({
+            await reply(await manager.wait({
               ids: args.ids,
               mode: args.mode,
               timeout_sec: args.timeout_sec,
@@ -565,14 +605,18 @@ export function createMcpServer(opts = {}) {
           }
           if (toolName === 'agent_stop') {
             const res = await manager.stop(args.id);
-            sendResult(id, okToolResult(res));
+            await reply(res);
             return;
           }
 
           sendError(id, -32602, `Unknown tool: ${toolName}`);
           return;
         } catch (err) {
-          sendResult(id, errorToolResult(err instanceof Error ? err.message : String(err)));
+          const result = errorToolResult(err instanceof Error ? err.message : String(err));
+          const update = await manager._currentScheme()
+            .then(scheme => updates.take(parentThreadId, scheme, sandbox)).catch(() => null);
+          if (update) result.content.push({ type: 'text', text: JSON.stringify({ settings_changed: update }) });
+          sendResult(id, result);
           return;
         }
       }
@@ -625,6 +669,7 @@ export function createMcpServer(opts = {}) {
   const shutdown = () => {
     if (shutdownPromise) return shutdownPromise;
     closed = true;
+    updates.close();
     for (const ctrl of inFlightRequests.values()) ctrl.abort();
     inFlightRequests.clear();
     input.off?.('data', onData);

@@ -103,9 +103,15 @@ tools.agent_message.approval_mode = "approve"
 
 The two `approval_mode` lines appear only with `--workspace-writers`. The app adds `--orchestration-home` when it knows the state directory. When the app itself runs as the Node runtime, the block sets `ELECTRON_RUN_AS_NODE=1` (on macOS through `/usr/bin/env`). Turning the toggle off removes the block. If `config.toml` already has a hand-written `[mcp_servers.orchestration]` table, the app does not duplicate it and reports an error. Remove that table to let the app manage the server.
 
+### Changes in a running chat
+
+The server advertises `tools.listChanged` and sends `notifications/tools/list_changed` after a change to the published guidance. Clients that cache discovery also get `settings_changed` in the next tool result. Each field replaces its previous value for that chat. A profile edit can replace just `choices`. Large catalogs include a lookup hint. An explicit `agent_list(context=true)` can restore the updates after compaction.
+
+When a call includes new work chosen with stale guidance, the server replies with `started: false` before dispatching any part of it. Review the model and access, then resubmit the whole call, preserving explicit user choices. Concurrent calls may refer to an update another reply already delivered. A normal result with an update still counts as delivered. Never resubmit completed work. Wait, stop and follow-up operations keep their usual behavior.
+
 ### Tools
 
-**Full access.** MCP shows a single launch tool, `agent_start`, only when every active card has full access. A disabled card or source does not count. An active read-only card keeps the reader available. Reconnect MCP after changes if your client caches tool descriptions.
+**Full access.** MCP shows a single launch tool, `agent_start`, only when every active card has full access. A disabled card or source does not count. An active read-only card keeps the reader available. Reconnect if the client cannot expose a newly required tool.
 
 In a mixed queue, use `agent_start` without `read_only` for the full-access cards, even for inspections. For other cards, choose read or write access as usual. The reader catalog, read-only jobs and their fallbacks exclude full-access cards. A pinned request for a full-access model through `agent_read` fails if no ordinary card offers it. The server checks the actual sandbox at each launch and follow-up. In `agent_list(context=true)`, `access` reports `read`, `write` or `full-access`.
 
@@ -167,7 +173,7 @@ Select Smart under Subagents (`rules.selection.mode = "smart"`). The primary age
 
 Codex chooses `effort` on every turn. Omit `model` to accept the configured default. To recommend a better fit, send `model` with `allow_model_fallback: true` (the default inside `jobs`). Pin a user request with `false`. A follow-up only needs the ID, the change to the task and a fresh effort. A local model through Claude Code has a fixed effort.
 
-- The launch tools show model IDs and tags for their access level. Use `agent_models({"read_only":true})` or `agent_models({})` for notes, history, benchmarks and availability. Reconnect MCP after changes if your client caches tools. Older clients can still send tags, a reason and alternative models.
+- The launch tools show model IDs and tags for their access level. Use `agent_models({"read_only":true})` or `agent_models({})` for notes, history, benchmarks and availability. Older clients can still send tags, a reason and alternative models.
 - After dispatch, two local classifiers independently read the first 6,000 characters of each new Smart assignment. They recognize English and Russian instructions and use the profiles assigned for the requested access. Neither changes the route, calls a model or makes a network request. Reconnect existing MCP clients to start collecting pairs.
 - [v1](core/classifier.mjs) counts distinct matching tags before availability checks. [v2](core/classifier-v2.mjs) identifies the intended result first, then looks for matching profiles and checks their availability using the launcher's existing snapshot. For example, `translation` covers translation and editing, while `translation editing` is more specific. v2 distinguishes a request to prove a theorem from a request to verify a result by running tests or building the project. A missing specialty, unavailable profiles, an unclear task and a tie have separate explanations. Earlier verified checks on the same team, access level and provider route can break a tie when evidence is strong.
 - **History** compares each prediction with the original recommendation or configured default before substitutions. The two rows use only runs with both measurements. Agreement counts matches among predictions. The separate non-default figure counts matches across **all** assignments where the primary chose a different model family from the configured default, including abstentions. Hover for the implicit default subset. Open a run for the individual predictions and reasons. Agreement alone cannot establish execution quality.

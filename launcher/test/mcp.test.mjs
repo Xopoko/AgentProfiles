@@ -13,7 +13,7 @@ import { createMcpServer } from '../mcp.mjs';
 const LAUNCHER_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MCP_PATH = path.join(LAUNCHER_DIR, 'mcp.mjs');
 
-function createRpcClient(child) {
+function createRpcClient(child, onNotification = () => {}) {
   let nextId = 1;
   let buf = '';
   const pending = new Map();
@@ -26,6 +26,7 @@ function createRpcClient(child) {
       buf = buf.slice(nl + 1);
       if (!line) continue;
       const msg = JSON.parse(line);
+      if (msg.id === undefined) onNotification(msg);
       if (msg.id !== undefined && pending.has(msg.id)) {
         const { resolve } = pending.get(msg.id);
         pending.delete(msg.id);
@@ -87,6 +88,57 @@ async function writeFakeCli(dir, name, scriptBody) {
 }
 
 describe('MCP server stdio round-trip and recursion guard', () => {
+  it('announces atomic replacements and keeps cached instructions current even after tools/list', async t => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-notify-'));
+    const input = new PassThrough();
+    const output = new PassThrough();
+    const server = createMcpServer({ input, output, env: {}, managerOpts: { home, env: { USERPROFILE: home } } });
+    t.after(async () => {
+      await server.shutdown();
+      await fs.rm(home, { recursive: true, force: true });
+    });
+    const file = server.manager.ctx.schemePath;
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    const scheme = {
+      version: 2,
+      sources: [{ id: 's', kind: 'subscription', vendor: 'openai', name: 'Test' }],
+      subagents: { economy: true, levels: [{ id: 'one', executors: [
+        { id: 'a', source: 's', agent: 'codex', model: 'gpt-6.3-astra' },
+      ] }] },
+      rules: { selection: { mode: 'smart', models: [{ model: 'gpt-6.3-astra', tags: [] }] } },
+    };
+    async function save() {
+      await fs.writeFile(file + '.new', JSON.stringify(scheme));
+      await fs.rename(file + '.new', file);
+    }
+    await save();
+    server.start();
+    const events = [];
+    let notice;
+    const rpc = createRpcClient({ stdin: input, stdout: output }, msg => {
+      events.push(msg.method);
+      notice?.resolve();
+    });
+    const init = await rpc.request('initialize', { protocolVersion: '2025-11-25' });
+    assert.equal(init.result.capabilities.tools.listChanged, true);
+    rpc.notify('notifications/initialized', {});
+    await rpc.request('tools/list', {});
+    for (const [i, tag] of ['code review', 'debugging'].entries()) {
+      notice = Promise.withResolvers();
+      scheme.rules.selection.models[0].tags = [tag];
+      await save();
+      await save();
+      const deadline = setTimeout(() => notice.reject(new Error('Missing tools/list_changed')), 4000);
+      await notice.promise.finally(() => clearTimeout(deadline));
+      assert.equal(events[i], 'notifications/tools/list_changed');
+      const { tools } = (await rpc.request('tools/list', {})).result;
+      assert.ok(tools.find(t => t.name === 'agent_start').description.includes(tag));
+      const page = await rpc.request('tools/call', { name: 'agent_list' });
+      assert.deepEqual(JSON.parse(page.result.content[0].text).settings_changed.choices.profiles[0].tags, [tag]);
+    }
+    assert.equal(events.length, 2);
+  });
+
   it('preserves UTF-8 characters split across incoming chunks', async () => {
     const input = new PassThrough();
     const output = new PassThrough();
@@ -274,7 +326,11 @@ if (args[0] === 'features' && args[1] === 'list') {
       const choices = await rpc.request('tools/call', {
         name: 'agent_models', arguments: { read_only: true },
       });
-      assert.deepEqual(JSON.parse(choices.result.content[0].text), {
+      const { settings_changed, ...catalog } = JSON.parse(choices.result.content[0].text);
+      assert.equal(settings_changed.mode, 'lead');
+      assert.match(settings_changed.instructions, /matched_tags/);
+      assert.deepEqual(settings_changed.choices.agent_read, ['gpt-6.2-sol']);
+      assert.deepEqual(catalog, {
         enabled: true, mode: 'lead',
         parallel_limits: { models: { 'gpt-6.2-sol': 32, 'gpt-6.1-terra': 32 }, default_per_model: 32 },
         models: [{ model: 'gpt-6.2-sol', tags: ['код'], strong: 'Поиск по проекту', avoid: 'Длинные сводки' }],

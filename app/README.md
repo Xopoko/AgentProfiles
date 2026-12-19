@@ -65,6 +65,12 @@ In the tag and smart modes, a lower subagent can get a task first when it fits b
 
 Click the tags under a model to edit them. Paste a list separated by commas or new lines. `Enter` adds, `Esc` cancels. A model can have up to 32 tags. Tags, **Strengths** and **Limitations** are shared by all subagents of that model. **Consider strengths and limitations** turns notes on or off for every model.
 
+### Changes in an open Codex chat
+
+After you save, the Primary Agent gets updated instructions on its next call to AgentProfiles. You can change models, tags, notes, selection mode and parallel limits without restarting Codex. If the first call would start new work, the agent receives the changes first and can revise the entire batch. Running tasks keep their sessions.
+
+An MCP process started before this feature was installed needs to reconnect once. A client that caches the tool list may still need a reconnect to expose a newly added tool or apply new client approvals.
+
 ## Manage accounts
 
 Click **Accounts** in **Subagents**. A searchable list of accounts and agents opens on the right. Click an account to open its settings. The arrow returns to the list and the cross closes the panel. `Escape` steps back by clearing the search, returning to the list or closing the panel.

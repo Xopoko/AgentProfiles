@@ -9,6 +9,7 @@ import {
   ORCHESTRATION_DISABLED_MESSAGE,
   agentPool,
   assignedSelectionModels,
+  assignedGuidance,
   launchAccess,
   parallelLimits,
   primaryChooses,
@@ -338,10 +339,6 @@ export class AgentManager {
     };
   }
 
-  async economyEnabled() {
-    return (await this._currentScheme()).subagents?.economy === true;
-  }
-
   async _currentScheme() {
     return this.opts.scheme ?? (await loadScheme(this.ctx)).scheme;
   }
@@ -366,18 +363,7 @@ export class AgentManager {
     }
     // Keep the tool prefix stable across turns. agent_models fetches fresh evidence.
     if (includeChoices && primaryChooses(scheme.rules?.selection?.mode) && scheme.subagents?.enabled !== false) {
-      const guidance = buildOrchestratorGuidance(scheme, {}, callerSandbox);
-      const choices = readOnly => assignedSelectionModels(scheme, {
-        readOnly, excludeFullAccess: readOnly && guidance.mixedAccess,
-      }).map(({ routes, ...profile }) => profile);
-      return {
-        scheme,
-        ...guidance,
-        choices: {
-          ...(!guidance.unifiedLaunch && { agent_read: choices(true) }),
-          agent_start: choices(false),
-        },
-      };
+      return assignedGuidance(scheme, callerSandbox);
     }
     const modelData = await loadRoutingModelData(scheme, this.ctx, {
       ...this.opts,

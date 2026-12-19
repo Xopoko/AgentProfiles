@@ -249,6 +249,102 @@ describe('economy jobs batches', { timeout: 30_000 }, () => {
     assert.equal(turns.at(-1).threadId, 'first');
   });
 
+  it('updates Smart choices once per chat before launching any part of a stale batch', async t => {
+    const { call, request, scheme, turns } = await harness(t);
+    const selection = scheme.rules.selection;
+    selection.mode = 'smart';
+    const meta = n => ({ 'x-codex-turn-metadata': {
+      thread_id: 'aaaaaaaa-bbbb-cccc-dddd-' + String(n).padStart(12, '0'), sandbox_mode: 'danger-full-access',
+    } });
+    const first = meta(1);
+    const other = meta(2);
+    const job = { task: 'Inspect the queue', effort: 'low' };
+    const { instructions } = await request('initialize');
+    assert.match(instructions, /settings_changed/);
+    const owner = await call('agent_read', { ...job, wait_sec: 5 }, first);
+    scheme.sources[0].name = 'Private display name';
+    assert.ok(!(await call('agent_list', {}, first)).settings_changed);
+
+    const change = { tags: ['review'], strong: 'Check edge cases.' };
+    Object.assign(selection.models[0], change);
+    scheme.subagents.levels[0].executors[0].bypassPermissions = true;
+    const mixed = { jobs: [{ ...job, id: owner.id }, { ...job, model: TERRA }] };
+    const update = await call('agent_read', mixed, first);
+    assert.equal(update.started, false);
+    assert.equal(turns.length, 1);
+    assert.match(update.settings_changed.instructions, /Full access cards/);
+    const choices = update.settings_changed.choices;
+    assert.deepEqual(choices.agent_read, [TERRA]);
+    assert.deepEqual(choices.agent_start, [SOL, TERRA]);
+    assert.deepEqual(choices.profiles[0], { model: SOL, ...change });
+    assert.doesNotMatch(JSON.stringify(update), /Private display name|"benchmarks"|"recent"/);
+    const retry = await call('agent_read', mixed, first);
+    assert.equal(retry.agents[0].id, owner.id);
+    assert.equal(retry.agents[1].model, TERRA);
+    assert.equal(turns.length, 3);
+    assert.ok(!retry.settings_changed);
+    assert.deepEqual((await call('agent_list', {}, other)).settings_changed, update.settings_changed);
+    assert.ok(!(await call('agent_list', {}, other)).settings_changed);
+    assert.ok((await call('agent_list', { context: true }, first)).settings_changed);
+  });
+
+  it('keeps a pending result and delivers edits made during the wait, including a return to the initial settings', async t => {
+    const gate = Promise.withResolvers();
+    const waiting = Promise.withResolvers();
+    const { manager, call, request, scheme, turns } = await harness(t, { runner: () => gate.promise });
+    const initial = structuredClone(scheme);
+    await request('initialize');
+    const { id } = await call('agent_read', { task: 'Inspect', effort: 'low' });
+    const wait = manager.wait.bind(manager);
+    manager.wait = (...args) => { waiting.resolve(); return wait(...args); };
+    const reply = call('agent_wait', { ids: [id], timeout_sec: 5 });
+    await waiting.promise;
+    scheme.rules.guide = 'Updated guidance';
+    scheme.subagents.sandbox = 'full-access';
+    gate.resolve();
+    const result = await reply;
+    assert.equal(result.agents[0].answer, 'done Inspect');
+    assert.equal(turns.length, 1);
+    assert.match(result.settings_changed.instructions, /Updated guidance/);
+    assert.doesNotMatch(JSON.stringify(result.settings_changed), /agent_read|read_only/);
+    assert.ok(!(await call('agent_list')).settings_changed);
+    manager.opts.scheme = initial;
+    const reverted = (await call('agent_list')).settings_changed;
+    assert.match(reverted.instructions, /agent_read/);
+    assert.doesNotMatch(reverted.instructions, /Updated guidance/);
+  });
+
+  it('ignores inactive notes and bounds large profile updates without silently hiding the lookup', async t => {
+    const { call, request, scheme } = await harness(t);
+    const selection = scheme.rules.selection;
+    selection.useNotes = false;
+    await request('initialize');
+    selection.models[0].strong = 'hidden';
+    assert.ok(!(await call('agent_list')).settings_changed);
+    for (const p of selection.models) p.tags = Array.from({ length: 32 }, (_, i) => String(i) + 'x'.repeat(60));
+    const { choices } = (await call('agent_list')).settings_changed;
+    assert.match(choices.lookup, /agent_models/);
+    assert.ok(JSON.stringify(choices).length < 3200);
+    assert.ok(!JSON.stringify(choices).includes('hidden'));
+    assert.ok(!(await call('agent_wait', { ids: [] })).settings_changed);
+  });
+
+  it('stops simultaneous stale launches even if another reply delivered the change first', async t => {
+    const { call, request, scheme, turns } = await harness(t);
+    await request('initialize');
+    scheme.rules.selection.models[0].tags = ['analysis'];
+    const task = { task: 'Review', effort: 'low', wait_sec: 5 };
+    const [page, a, b] = await Promise.all([
+      call('agent_list'), call('agent_read', task), call('agent_start', task),
+    ]);
+    assert.equal(turns.length, 0);
+    assert.deepEqual([a.started, b.started], [false, false]);
+    assert.equal([page, a, b].filter(r => r.settings_changed?.choices).length, 1);
+    assert.equal(a.settings_changed.instructions, undefined);
+    assert.equal((await call('agent_read', task)).status, 'completed');
+    assert.equal(turns.length, 1);
+  });
+
   it('keeps the smart prefix stable and counts a continued reader once per applied effort', async t => {
     const { scheme, manager, call, request } = await harness(t);
     scheme.rules.selection.mode = 'smart';

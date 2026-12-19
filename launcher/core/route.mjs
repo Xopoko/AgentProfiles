@@ -1642,6 +1642,25 @@ export function launchAccess(scheme, callerSandbox) {
   return { unifiedLaunch, mixedAccess: !unifiedLaunch, fullAccessModels };
 }
 
+// Project the configured profiles without probing accounts, quotas or provider CLIs.
+// Discovery and updates must agree on which models each launch tool can select.
+export function assignedGuidance(scheme, callerSandbox) {
+  const guidance = buildOrchestratorGuidance(scheme, {}, callerSandbox);
+  if (!primaryChooses(scheme.rules?.selection?.mode) || orchestrationDisabled(scheme) ||
+      scheme.subagents?.enabled === false) return { scheme, ...guidance };
+  const choices = readOnly => assignedSelectionModels(scheme, {
+    readOnly, excludeFullAccess: readOnly && guidance.mixedAccess,
+  }).map(({ routes, ...profile }) => profile);
+  return {
+    scheme,
+    ...guidance,
+    choices: {
+      ...(!guidance.unifiedLaunch && { agent_read: choices(true) }),
+      agent_start: choices(false),
+    },
+  };
+}
+
 /**
  * Build the orchestrator instructions and concise `agent_start` tool description
  * from the active v2 scheme: MCP tool syntax, `rules.guide`, and filtered `rules.models`.
