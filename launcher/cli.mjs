@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { catalog, history, loadScheme, status } from './core/index.mjs';
+import { catalog, createAnalyticsReader, history, loadScheme, status } from './core/index.mjs';
 import { AgentManager } from './runners/index.mjs';
 
 function usage(help = false) {
@@ -10,6 +10,7 @@ function usage(help = false) {
       '  node cli.mjs status',
       '  node cli.mjs catalog',
       '  node cli.mjs history [--days N]',
+      '  node cli.mjs analytics',
       '  node cli.mjs run --task "..." [--model M] [--effort E] [--profile P] [--name N] [--read-only] [--cwd DIR]',
       '',
     ].join('\n'),
@@ -132,6 +133,9 @@ async function main() {
       }
     }
     output = await history({ days });
+  } else if (command === 'analytics') {
+    const readAnalytics = createAnalyticsReader();
+    output = await readAnalytics();
   } else {
     process.stderr.write(`Unknown command: ${command}\n`);
     usage();

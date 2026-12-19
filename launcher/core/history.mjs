@@ -69,7 +69,7 @@ export async function readReportHeader(fh, buf, limit = 4 * 1024 * 1024) {
   return { headerText: Buffer.concat(chunks).toString('utf8'), bytesRead };
 }
 
-const comparisonKey = model => parallelKey(model, resolveModelAlias);
+export const comparisonKey = model => parallelKey(model, resolveModelAlias);
 const abstentions = new Set(['unknown', 'unsupported', 'unavailable', 'tie']);
 
 function parseComparison(raw, selection, version) {
@@ -510,7 +510,7 @@ export async function reportHeaders(ctx, modifiedSince) {
   return headers.filter(Boolean);
 }
 
-async function periodReports(ctx, now, cutoffMs) {
+export async function periodReports(ctx, now, cutoffMs) {
   // Leave one day of tolerance for clock skew between metadata and report times.
   const headers = await reportHeaders(ctx, cutoffMs === null ? -Infinity : cutoffMs - DAY);
   const records = [];

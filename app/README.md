@@ -162,6 +162,15 @@ Press `Cmd+F` on macOS or `Ctrl+F` elsewhere to search the entire period, includ
 
 A silent run shows **No updates for N min** after 3 minutes and **Seems to have stopped** after 30. It leaves the running list after 2 hours and appears as **Interrupted** after 6 hours of silence.
 
+### All-time analytics
+
+Open **History → Analytics** to include every available subagent report from both the Codex and Claude archives. The app reads local data on opening and refresh. It makes no model calls, assigns no ratings and leaves model selection unchanged.
+
+- **Turns** compares models, phases, applied effort and session reuse. Choose a phase when comparing models, or select both a model and a phase when comparing effort. The table counts turns with a recorded outcome. Time, median and P90 use completed turns with measured durations. Parallel work adds up. The percentage for turns lasting at least ten minutes is their share of total active time.
+- **Sessions** groups reports by final model, including older reports without turn logs. The two medians use the same completed multi-turn sessions with full timing. Session span includes pauses between assignments. Only follow-ups explicitly tagged `fix` count as fixes. Switches require two recorded assignments to different models in one session.
+- **Tokens and access** counts cumulative usage once per session and model. A session can contribute to multiple models. Check coverage before comparing totals. Blank measurements appear as dashes.
+- **Model selection** compares the two classifiers on paired reports. OpenAI Decisions and the default choice share the subset with valid saved Decisions results. Abstentions count in the denominator. Agreement with the primary does not establish answer quality.
+
 ## Saving and undo
 
 The window saves edits on its own and shows **Saving…** then **Saved**.

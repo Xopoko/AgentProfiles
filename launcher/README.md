@@ -29,14 +29,16 @@ node launcher/cli.mjs run --task "..." [--model M] [--effort E] [--profile P] [-
 | `status` | Usage, resets, services and running agents. |
 | `catalog` | Installed agents and their models. |
 | `history` | Report statistics for the last 7 days. `--days 0` covers all reports. |
+| `analytics` | [All-time statistics](../app/README.md#all-time-analytics) for subagents, with no individual run details. |
 | `run` | Starts one subagent, waits up to 1800 seconds and prints its final report. |
 
-The commands in this table print JSON to stdout. `scheme` and `history` only read local files. Without `scheme.json`, `scheme` prints the generated default scheme and does not write it. `status` probes every enabled account. It starts `codex app-server` for each ChatGPT profile and runs `agy usage` and `gh api copilot_internal/user`, so these probes reach provider servers. It also checks the Ollama, Strata and gateway health endpoints and may update the shared reserve snapshot in `ORCHESTRATION_HOME`. `catalog` runs each installed agent CLI with `--version`, runs `agy models` and checks the local Strata and Ollama endpoints. It never runs the `ollama` CLI. `run` launches a real agent and spends its usage.
+The commands in this table print JSON to stdout. `scheme`, `history` and `analytics` only read local files. The analytics command summarizes all available subagent reports, local measurements from older sessions and saved Decisions results. It omits tasks, answers, paths and session IDs. Without `scheme.json`, `scheme` prints the generated default scheme and does not write it. `status` probes every enabled account. It starts `codex app-server` for each ChatGPT profile and runs `agy usage` and `gh api copilot_internal/user`, so these probes reach provider servers. It also checks the Ollama, Strata and gateway health endpoints and may update the shared reserve snapshot in `ORCHESTRATION_HOME`. `catalog` runs each installed agent CLI with `--version`, runs `agy models` and checks the local Strata and Ollama endpoints. It never runs the `ollama` CLI. `run` launches a real agent and spends its usage.
 
 Options for `run` accept both `--flag value` and `--flag=value`. `--task` is required. `--read-only` (alias `--read_only`) starts a reader. `--cwd` defaults to the current directory. Without `--model` the current routing mode selects the model. A `run` without `--read-only` starts a writer with the access set in the scheme. The CLI passes no Codex sandbox ceiling, so the workspace check from [workspace-write](#automatic-launch-in-workspace-write) does not apply. Global Read-only access still turns every run into a reader.
 
 ```sh
 node launcher/cli.mjs history --days 30
+node launcher/cli.mjs analytics
 node launcher/cli.mjs run --task "Find the test script in launcher/package.json. Do not run it." --effort low --read-only
 node launcher/cli.mjs run --task="List the exported functions in core/route.mjs" --effort=low --read-only --cwd=launcher
 ```

@@ -116,6 +116,15 @@ function teamOf(team, records, projectOf) {
   };
 }
 
+// Reuse the same cached CLI measurements without loading primary conversations
+// or resolving projects when only subagent totals are needed.
+export async function enrichWorkers(ctx, records) {
+  let index = 0;
+  await Promise.all(Array.from({ length: Math.min(3, records.length) }, async () => {
+    while (index < records.length) await enrich(ctx, records[index++]);
+  }));
+}
+
 export async function enrichHistory(ctx, records, projectOf) {
   if (!records.length) return [];
   const candidates = records.filter(r => r.orchestrator === 'codex');
@@ -123,10 +132,7 @@ export async function enrichHistory(ctx, records, projectOf) {
     id: r.id, orchestrator: r.orchestrator, cwd: r.cwd, parentThreadId: r.parentThreadId,
     startedAt: new Date(r.timestampMs).toISOString(),
   }))).catch(() => ({ teams: [], parents: {} }));
-  let index = 0;
-  await Promise.all(Array.from({ length: Math.min(3, records.length) }, async () => {
-    while (index < records.length) await enrich(ctx, records[index++]);
-  }));
+  await enrichWorkers(ctx, records);
   const { teams, parents } = await lookup;
   const directory = new Map(teams.map(t => [t.id, t]));
   const groups = new Map();

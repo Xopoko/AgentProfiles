@@ -31,6 +31,7 @@ contextBridge.exposeInMainWorld(
     updateAgent: (agentId) => ipcRenderer.invoke('orch:agent:update', agentId),
     status: (opts) => ipcRenderer.invoke('orch:status', opts),
     activity: () => ipcRenderer.invoke('orch:activity'),
+    analytics: () => ipcRenderer.invoke('orch:analytics'),
     // Days alone, or a page of runs: { days, offset, limit }.
     history: (opts) => ipcRenderer.invoke(
       'orch:history',

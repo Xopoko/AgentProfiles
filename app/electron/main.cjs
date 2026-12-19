@@ -469,6 +469,13 @@ function registerIpc() {
     readHistory ??= mod.createHistoryReader();
     return readHistory(query);
   });
+
+  let readAnalytics;
+  handle('analytics', async () => {
+    const mod = await ensureCore();
+    readAnalytics ??= mod.createAnalyticsReader();
+    return readAnalytics();
+  });
 }
 
 function createWindow() {

@@ -1,10 +1,11 @@
-import React, { useMemo, useRef } from 'react';
-import { Activity, AlertTriangle, RefreshCw } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Activity, AlertTriangle, ChartColumn, RefreshCw } from 'lucide-react';
 import { navigationKey, t } from '../i18n/index.js';
 import { RunsView } from './RunsView.jsx';
 import { HistoryBreakdown, HistoryOverview } from './HistorySections.jsx';
 import { TeamUsage } from './TeamUsage.jsx';
 import { FeedbackHistory } from './FeedbackHistory.jsx';
+import { AnalyticsView } from './AnalyticsView.jsx';
 import './HistoryView.css';
 
 const PERIODS = [7, 30];
@@ -40,6 +41,8 @@ export default function HistoryView({
   days, onChangeDays, history, loading, error, onRefresh, onLoadMore,
 }) {
   const periodRefs = useRef([]);
+  const [analytics, setAnalytics] = useState(false);
+  useEffect(() => { setAnalytics(false); }, [findRuns, runId]);
   const recent = history?.recentRuns;
   const activeIds = history?.activeIds;
   const known = useMemo(() => {
@@ -64,8 +67,19 @@ export default function HistoryView({
     periodRefs.current[next]?.focus();
   }
 
+  if (analytics) {
+    return <AnalyticsView catalog={catalog} snapshot={history?.snapshot} onBack={() => setAnalytics(false)} />;
+  }
+
   const actions = (
     <>
+      {window.api?.analytics && (
+        <button type="button" className="ap-button" data-testid="open-analytics"
+          onClick={() => setAnalytics(true)}>
+          <ChartColumn size={16} aria-hidden="true" />
+          {t('analytics.title')}
+        </button>
+      )}
       <div className="ap-run-filters" role="radiogroup" aria-label={t('history.period')} onKeyDown={onPeriodKey}>
         {PERIODS.map((period, i) => (
           <button key={period} type="button" role="radio" aria-checked={days === period}

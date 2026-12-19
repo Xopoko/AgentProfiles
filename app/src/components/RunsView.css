@@ -58,7 +58,7 @@
 .ap-run-id bdi { font-family: ui-monospace, monospace; overflow-wrap: anywhere; user-select: text; }
 .ap-run-id:hover { background: var(--inset); color: var(--accent); }
 .ap-run-id span:empty { display: none; }
-.ap-run-actions { display: flex; align-items: center; gap: 10px; max-width: 100%; }
+.ap-run-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; max-width: 100%; }
 .ap-run-actions .ap-button { min-width: 0; white-space: normal; overflow-wrap: anywhere; padding-block: 5px; }
 
 .ap-run-filters {
