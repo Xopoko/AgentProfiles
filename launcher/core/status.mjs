@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { localStartCommand } from './local-agents.mjs';
-import { parseReportHeader, readReportHeader, reportRun, REPORT_HEADER_BYTES } from './history.mjs';
+import { reportHeaders, reportRun } from './history.mjs';
 import { binaryLookup, claudeLimitKey, missingAgentIds, SUPPORTED_AGENTS } from './route.mjs';
 import { resolveAgentBinary } from './catalog.mjs';
 import {
@@ -32,9 +32,12 @@ const RUNNING_STALE_MS = 120 * 60_000;
 
 /** @type {Map<string, { at: number, value: any }>} */
 const probeCache = new Map();
+/** @type {Map<string, Promise<any>>} Probes still running, shared by callers of the same key. */
+const probeInFlight = new Map();
 
 export function clearStatusCache() {
   probeCache.clear();
+  probeInFlight.clear();
 }
 
 function clampPct(val) {
@@ -449,20 +452,27 @@ async function fetchJson(ctx, url, timeoutMs = PROBE_TIMEOUT_MS) {
   }
 }
 
-async function cachedProbe(ctx, key, fn, valid = () => true) {
+export async function cachedProbe(ctx, key, fn, valid = () => true) {
   const useCache = !ctx.isCustom && !ctx.bypassCache;
+  if (!useCache) return fn();
   const now = ctx.now();
-  if (useCache) {
-    const hit = probeCache.get(key);
-    if (hit && now - hit.at < PROBE_CACHE_MS && valid(hit.value, now)) {
-      return hit.value;
-    }
+  const hit = probeCache.get(key);
+  if (hit && now - hit.at < PROBE_CACHE_MS && valid(hit.value, now)) {
+    return hit.value;
   }
-  const value = await fn();
-  if (useCache) {
-    probeCache.set(key, { at: now, value });
+  const pending = probeInFlight.get(key);
+  if (pending) return pending;
+
+  const promise = Promise.resolve(fn());
+  probeInFlight.set(key, promise);
+  try {
+    const value = await promise;
+    // A forced refresh can invalidate this request before it completes.
+    if (probeInFlight.get(key) === promise) probeCache.set(key, { at: now, value });
+    return value;
+  } finally {
+    if (probeInFlight.get(key) === promise) probeInFlight.delete(key);
   }
-  return value;
 }
 
 async function quotaProbe(ctx, key, fn) {
@@ -535,66 +545,15 @@ async function probeCopilotQuota(ctx) {
  * @param {number} now
  */
 async function findRunningAgents(ctx, now) {
-  const dirs = [
-    { dir: ctx.claudeReportsDir, defaultOrch: 'claude' },
-    { dir: ctx.orchestrationReportsDir, defaultOrch: 'codex' },
-  ];
-
-  const files = [];
-  for (const { dir, defaultOrch } of dirs) {
-    let names;
-    try {
-      names = await fs.readdir(dir);
-    } catch {
-      continue;
-    }
-    for (const name of names) {
-      if (name.endsWith('.md')) {
-        files.push({ filePath: path.join(dir, name), id: name.slice(0, -3), defaultOrch });
-      }
-    }
-  }
-
+  const reports = await reportHeaders(ctx, now - RUNNING_STALE_MS - 5 * 60_000);
   const running = [];
-  const CONCURRENCY = 64;
-  let cursor = 0;
-
-  async function worker() {
-    const buf = Buffer.alloc(REPORT_HEADER_BYTES);
-    while (cursor < files.length) {
-      const item = files[cursor++];
-      let fh;
-      try {
-        const st = await fs.stat(item.filePath);
-        if (now - st.mtimeMs > RUNNING_STALE_MS + 5 * 60_000) continue;
-
-        fh = await fs.open(item.filePath, 'r');
-        const { headerText: header } = await readReportHeader(fh, buf);
-        if (!/^- Status:\s*running\s*$/im.test(header)) continue;
-
-        const rec = parseReportHeader(header, {
-          id: item.id,
-          defaultOrch: item.defaultOrch,
-          birthtimeMs: st.birthtimeMs,
-          mtimeMs: st.mtimeMs,
-        });
-        if (rec.status !== 'running' || !Number.isFinite(rec.reportedUpdatedMs)) continue;
-        if (now - rec.reportedUpdatedMs > RUNNING_STALE_MS) continue;
-        running.push({ ...reportRun(rec), quietMs: Math.max(0, now - rec.reportedUpdatedMs), cwd: rec.cwd || '' });
-      } catch {
-        // Skip unreadable or vanished files.
-      } finally {
-        await fh?.close().catch(() => {});
-      }
-    }
+  for (const { rec } of reports) {
+    if (rec.status !== 'running' || !Number.isFinite(rec.reportedUpdatedMs)) continue;
+    if (now - rec.reportedUpdatedMs > RUNNING_STALE_MS) continue;
+    running.push({ ...reportRun(rec), quietMs: Math.max(0, now - rec.reportedUpdatedMs), cwd: rec.cwd || '' });
   }
-
-  await Promise.all(
-    Array.from({ length: Math.min(CONCURRENCY, files.length) }, () => worker()),
-  );
-
   running.sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt));
-  return running;
+  return structuredClone(running);
 }
 
 async function probeOpenAiSource(ctx, codexBin, home, now, identity) {

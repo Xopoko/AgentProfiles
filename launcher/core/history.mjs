@@ -1,11 +1,13 @@
 import { blockedReason } from './task-access.mjs';
 import fs from 'node:fs/promises';
+import { isDeepStrictEqual } from 'node:util';
 import path from 'node:path';
-import { createContext } from './paths.mjs';
+import { createContext, mapLimit } from './paths.mjs';
 import { slugify } from './seed.mjs';
 import { enrichHistory, parseMetrics } from './team-metrics.mjs';
 import { PHASES } from './jobs.mjs';
 import { resolveModelAlias } from './route.mjs';
+import { isIssue, runMatcher } from './run-search.mjs';
 import { parallelKey } from './parallel.mjs';
 
 const MAX_SANE_DURATION_MS = 24 * 60 * 60_000;
@@ -292,19 +294,25 @@ export function parseReportHeader(headerText, meta) {
 }
 
 // Report headers use historical harness names for native and local launches.
-export function reportRun(rec) {
+function reportIdentity(rec) {
   let agent = rec.agent;
   if (agent === 'native' || agent === 'claude') agent = 'claude-code';
   else if (agent === 'local') agent = 'copilot';
 
   return {
-    id: rec.id,
-    task: rec.task,
-    orchestrator: rec.orchestrator,
     executor: rec.explicitExecutor || (agent === 'claude-code' ? 'claude' : rec.executor),
     agent,
     model: rec.model === 'unknown' ? null : rec.model,
     source: rec.source,
+  };
+}
+
+export function reportRun(rec) {
+  return {
+    id: rec.id,
+    task: rec.task,
+    orchestrator: rec.orchestrator,
+    ...reportIdentity(rec),
     account: rec.account,
     startedAt: toIso(rec.startedMs ?? rec.timestampMs),
     finishedAt: toIso(rec.finishedMs),
@@ -428,6 +436,134 @@ function excerpt(text, rec, classifyLegacy = false) {
   rec.summary = reportText(partial, 600);
 }
 
+const inventories = new Map();
+const DAY = 86_400_000;
+
+// Only overlap simultaneous scans. The next poll always checks for new files,
+// removals and in-place updates, even when directory mtimes have not changed.
+async function inventory(ctx, key) {
+  const files = [];
+  for (const [dir, defaultOrch] of [[ctx.claudeReportsDir, 'claude'], [ctx.orchestrationReportsDir, 'codex']]) {
+    const names = await fs.readdir(dir).catch(() => []);
+    for (const name of names) {
+      if (name.endsWith('.md')) files.push({ filePath: path.join(dir, name), id: name.slice(0, -3), defaultOrch });
+    }
+  }
+  const scanned = await mapLimit(files, 64, async item => {
+    const st = await fs.stat(item.filePath).catch(() => null);
+    return st?.isFile() ? { ...item, st } : null;
+  });
+  const entries = scanned.filter(Boolean);
+  // Pick a stable working set *before* opening anything. Inserting a scan of
+  // 10,001 files one at a time into a 10,000-entry FIFO would evict every hit.
+  const hot = entries.length <= CACHE_LIMIT ? entries
+    : [...entries].sort((a, b) => b.st.mtimeMs - a.st.mtimeMs).slice(0, CACHE_LIMIT);
+  const keep = new Set(hot.map(entry => entry.filePath));
+  for (const [file, cached] of reportCache) {
+    if (cached.key === key && !keep.has(file)) reportCache.delete(file);
+  }
+  return { entries, keep };
+}
+
+const versionOf = st => [st.ino, st.size, st.mtimeMs, st.ctimeMs].join(':');
+
+async function readHeader({ filePath, id, defaultOrch, st }, buffer) {
+  const fh = await fs.open(filePath, 'r');
+  try {
+    const { bytesRead, headerText } = await readReportHeader(fh, buffer);
+    const rec = parseReportHeader(headerText, { id, defaultOrch, birthtimeMs: st.birthtimeMs, mtimeMs: st.mtimeMs });
+    const more = st.size > bytesRead;
+    if (!more && rec.status !== 'running') excerpt(headerText, rec, true);
+    return { filePath, rec, more, version: versionOf(st) };
+  } finally {
+    await fh.close();
+  }
+}
+
+// Live status, queue activity and history use the same immutable header. Cache
+// the read itself so overlapping requests also open a new report only once.
+export async function reportHeaders(ctx, modifiedSince) {
+  const key = JSON.stringify([ctx.claudeReportsDir, ctx.orchestrationReportsDir]);
+  if (!inventories.has(key)) inventories.set(key, inventory(ctx, key).finally(() => inventories.delete(key)));
+  const { entries, keep } = await inventories.get(key);
+  const files = entries.filter(item => item.st.mtimeMs >= modifiedSince);
+  const buffers = [];
+  const headers = await mapLimit(files, 64, (item, slot) => {
+    const { st, defaultOrch, filePath } = item;
+    const version = defaultOrch + ':' + versionOf(st);
+    if (item.pending) return item.pending;
+    const hit = reportCache.get(filePath);
+    if (hit?.version === version) return hit.header;
+    const header = readHeader(item, buffers[slot] ??= Buffer.alloc(REPORT_HEADER_BYTES)).catch(() => {
+      // Unreadable or removed between listing and opening. Retry on the next poll.
+      if (reportCache.get(filePath)?.header === header) reportCache.delete(filePath);
+      return null;
+    });
+    item.pending = header;
+    if (keep.has(filePath)) {
+      if (!hit && reportCache.size >= CACHE_LIMIT) reportCache.delete(reportCache.keys().next().value);
+      reportCache.set(filePath, { key, version, header });
+    }
+    return header;
+  });
+  return headers.filter(Boolean);
+}
+
+async function periodReports(ctx, now, cutoffMs) {
+  // Leave one day of tolerance for clock skew between metadata and report times.
+  const headers = await reportHeaders(ctx, cutoffMs === null ? -Infinity : cutoffMs - DAY);
+  const records = [];
+  for (const cached of headers) {
+    const { filePath, rec } = cached;
+    if (cutoffMs !== null && (!Number.isFinite(rec.timestampMs) || rec.timestampMs < cutoffMs)) continue;
+    const abandoned = rec.status === 'running' && now - rec.updatedMs > ABANDONED_MS;
+    records.push({ ...rec, status: abandoned ? 'abandoned' : rec.status, filePath, cached });
+  }
+  return records;
+}
+
+const newestFirst = (a, b) =>
+  (b.timestampMs || 0) - (a.timestampMs || 0) ||
+  (b.updatedMs || 0) - (a.updatedMs || 0) ||
+  a.orchestrator.localeCompare(b.orchestrator) ||
+  a.id.localeCompare(b.id) || a.filePath.localeCompare(b.filePath);
+
+function resetEntries(rec) {
+  // Entries without a suffix predate the explicit outcome field.
+  if (!rec.usageResets) return [];
+  const events = [];
+  for (const detail of rec.usageResets.split(',').map(s => s.trim()).filter(Boolean)) {
+    const outcome = /\(([^)]*)\)\s*$/.exec(detail)?.[1].trim();
+    if (outcome === undefined || outcome === 'reset') events.push({ at: toIso(rec.updatedMs), id: rec.id, detail });
+  }
+  return events;
+}
+
+// The queue needs recent choices and one day of events, never full answers,
+// team transcripts, project discovery or two sets of period statistics.
+export async function activity(envOpts) {
+  const ctx = createContext(envOpts);
+  const now = ctx.now();
+  const records = await periodReports(ctx, now, now - 7 * DAY);
+  const today = now - DAY;
+  const events = records.filter(record => record.timestampMs >= today && record.usageResets)
+    .flatMap(resetEntries).sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 12);
+  const recentRuns = records.sort(newestFirst).slice(0, RECENT_RUN_LIMIT).flatMap(rec => {
+    const current = rec.timestampMs >= today;
+    const routed = current && (rec.fallback || rec.events.some(e => e.kind === 'fallback' || e.kind === 'skipped'));
+    const choice = rec.status !== 'running' && ['lead', 'smart'].includes(rec.selection?.mode)
+      && (rec.selection.reason || rec.selection.tags?.length || rec.comparison);
+    if (!routed && !choice) return [];
+    return [{
+      id: rec.id, status: rec.status, startedAt: toIso(rec.timestampMs),
+      ...reportIdentity(rec),
+      ...(choice && { task: rec.task, selection: rec.selection, comparison: rec.comparison }),
+      ...(routed && { events: rec.events, fallback: rec.fallback }),
+    }];
+  });
+  return structuredClone({ recentRuns, resets: { events } });
+}
+
 /**
  * Aggregate statistics from subagent reports in both
  * `~/.claude/codex-subagents/reports` and `~/.orchestration/reports`.
@@ -438,83 +574,103 @@ function excerpt(text, rec, classifyLegacy = false) {
  * @param {import('./paths.mjs').CoreContextOptions} [envOpts]
  */
 export async function history(options = {}, envOpts) {
+  const { summary, records } = await readPeriod(options, envOpts);
+  return { ...summary, ...await readPage(records, options) };
+}
+
+// Locate the last loaded run in the new order. A poll can keep older rows
+// only if everything from the page boundary to that run is unchanged.
+function refreshThrough(records, previous, id, start) {
+  const end = records.findIndex(r => r.id === id) + 1;
+  if (!previous || end <= start) return end;
+  const oldEnd = previous.findIndex(r => r.id === id) + 1;
+  const shift = oldEnd - end;
+  if (!start || previous[start - 1 + shift]?.id !== records[start - 1].id) return end;
+  for (let i = start; i < end; i++) {
+    const a = previous[i + shift];
+    const b = records[i];
+    if (a.cached !== b.cached || a.status !== b.status || a.parentThreadId !== b.parentThreadId
+      || !isDeepStrictEqual(a.metrics, b.metrics)) return end;
+  }
+  return start;
+}
+
+// Each window owns its two latest snapshots. A refresh always takes a fresh
+// reading. Paging and filtering use the same ordering as the displayed totals,
+// even if a worker finishes concurrently. No report paths cross the bridge.
+export function createHistoryReader(envOpts) {
+  let sequence = 0;
+  const snapshots = new Map();
+  return async (options = {}) => {
+    const { snapshot, filter, days = 7 } = options;
+    const known = snapshots.get(snapshot);
+    // Expired pages cannot be joined to the current ordering. Let the client
+    // refresh once, without evicting another snapshot for each stale request.
+    if (snapshot && !known) return { days, expired: true };
+    if (known && known.days === days) {
+      return { snapshot, days, ...await readPage(known.records, options) };
+    }
+    const { summary, records } = await readPeriod({ days }, envOpts);
+    const page = await readPage(records, options);
+    if (options.through && !filter && !page.runsOffset) {
+      const prior = snapshots.get(options.reuse);
+      page.refreshThrough = refreshThrough(records, prior?.days === days && prior.records, options.through, page.recentRuns.length);
+    }
+    const id = ++sequence;
+    if (snapshots.size >= 2) snapshots.delete(snapshots.keys().next().value);
+    snapshots.set(id, { days, records });
+    return { ...(filter ? { days } : summary), snapshot: id, ...page };
+  };
+}
+
+async function readPage(records, { offset, limit, filter }) {
+  const runsOffset = Number.isSafeInteger(offset) ? Math.max(0, offset) : 0;
+  const runsLimit = Number.isSafeInteger(limit) ? Math.min(500, Math.max(1, limit)) : RECENT_RUN_LIMIT;
+  let matches = records;
+  let counts;
+  if (filter) {
+    // Live rows from the status probe are newer than their on-disk reports.
+    const live = new Set(filter.liveIds);
+    const match = runMatcher(filter, rec => ({
+      ...reportIdentity(rec), status: rec.status === 'running' ? 'stale' : rec.status,
+    }));
+    const all = records.filter(rec => !live.has(rec.id) && match(rec));
+    const issues = all.filter(isIssue);
+    counts = { all: all.length, issues: issues.length };
+    matches = filter.issues ? issues : all;
+  }
+  const page = matches.slice(runsOffset, runsOffset + runsLimit);
+  const recentRuns = await mapLimit(page, 4, async rec => {
+    // Read large answers only for this page, and only from the file version
+    // whose metadata is shown. A later update belongs to the next snapshot.
+    const cached = rec.cached;
+    if (cached.more && TERMINAL_STATUSES.has(rec.status)) {
+      let file;
+      try {
+        file = await fs.open(rec.filePath, 'r');
+        const st = await file.stat();
+        if (cached.version === versionOf(st)) {
+          excerpt(await file.readFile('utf8'), cached.rec);
+          cached.more = false;
+        }
+      } catch {
+        // A report may disappear between listing and paging.
+      } finally {
+        await file?.close().catch(() => {});
+      }
+    }
+    return structuredClone(reportRun({ ...rec, summary: cached.rec.summary }));
+  });
+  return { runsOffset, runsLimit, total: matches.length, recentRuns, ...(counts && { counts }) };
+}
+
+async function readPeriod(options, envOpts) {
   const ctx = createContext(envOpts ?? options);
   const days = options?.days === undefined ? 7 : options.days;
-  const runsOffset = Number.isSafeInteger(options.offset) ? Math.max(0, options.offset) : 0;
-  const runsLimit = Number.isSafeInteger(options.limit) ? Math.min(500, Math.max(1, options.limit)) : RECENT_RUN_LIMIT;
   const now = ctx.now();
-  const cutoffMs = typeof days === 'number' && days > 0 ? now - days * 86_400_000 : null;
+  const cutoffMs = typeof days === 'number' && days > 0 ? now - days * DAY : null;
 
-  const dirs = [
-    { dir: ctx.claudeReportsDir, defaultOrch: 'claude' },
-    { dir: ctx.orchestrationReportsDir, defaultOrch: 'codex' },
-  ];
-
-  /** @type {Array<{ filePath: string, id: string, defaultOrch: string }>} */
-  const files = [];
-  for (const { dir, defaultOrch } of dirs) {
-    let names;
-    try {
-      names = await fs.readdir(dir);
-    } catch {
-      continue;
-    }
-    for (const name of names) {
-      if (name.endsWith('.md')) {
-        files.push({ filePath: path.join(dir, name), id: name.slice(0, -3), defaultOrch });
-      }
-    }
-  }
-
-  /** @type {ReturnType<typeof parseReportHeader>[]} */
-  const records = [];
-  const CONCURRENCY = 64;
-  let cursor = 0;
-
-  async function worker() {
-    const buf = Buffer.alloc(REPORT_HEADER_BYTES);
-    while (cursor < files.length) {
-      const item = files[cursor++];
-      let fh;
-      try {
-        const st = await fs.stat(item.filePath);
-        // Fast skip if file mtime is far older than cutoff (with 1-day cushion for clock skew)
-        if (cutoffMs !== null && st.mtimeMs < cutoffMs - 86_400_000) continue;
-
-        const version = [item.defaultOrch, st.ino, st.size, st.mtimeMs, st.ctimeMs].join(':');
-        let cached = reportCache.get(item.filePath);
-        if (cached?.version !== version) {
-          fh = await fs.open(item.filePath, 'r');
-          const { bytesRead, headerText } = await readReportHeader(fh, buf);
-          const rec = parseReportHeader(headerText, {
-            id: item.id,
-            defaultOrch: item.defaultOrch,
-            birthtimeMs: st.birthtimeMs,
-            mtimeMs: st.mtimeMs,
-          });
-          const more = st.size > bytesRead;
-          if (!more) excerpt(headerText, rec, true);
-          cached = { version, rec, more };
-          if (reportCache.size >= CACHE_LIMIT) reportCache.delete(reportCache.keys().next().value);
-          reportCache.set(item.filePath, cached);
-        }
-        const rec = cached.rec;
-        if (cutoffMs !== null && (!Number.isFinite(rec.timestampMs) || rec.timestampMs < cutoffMs)) {
-          continue;
-        }
-        const abandoned = rec.status === 'running' && now - rec.updatedMs > ABANDONED_MS;
-        records.push({ ...rec, status: abandoned ? 'abandoned' : rec.status, filePath: item.filePath, cached });
-      } catch {
-        // Skip unreadable or vanished files.
-      } finally {
-        await fh?.close().catch(() => {});
-      }
-    }
-  }
-
-  await Promise.all(
-    Array.from({ length: Math.min(CONCURRENCY, files.length) }, () => worker()),
-  );
+  const records = await periodReports(ctx, now, cutoffMs);
 
   const byStatus = { completed: 0, failed: 0, blocked: 0, cutOff: 0, running: 0, abandoned: 0, native: 0 };
   const activeIds = [];
@@ -569,22 +725,11 @@ export async function history(options = {}, envOpts) {
       fallbackByReason[rec.fallback] = (fallbackByReason[rec.fallback] || 0) + 1;
     }
 
-    let reportResetCount = 0;
-    if (rec.usageResets) {
-      // Format: "Second (reset)" or comma-separated entries. Only a confirmed reset counts:
-      // "unknown", "alreadyRedeemed" and errors left the limit as it was.
-      for (const part of rec.usageResets.split(',').map((s) => s.trim()).filter(Boolean)) {
-        const outcome = /\(([^)]*)\)\s*$/.exec(part)?.[1].trim();
-        if (outcome !== undefined && outcome !== 'reset') continue;
-        reportResetCount++;
-        const accName = part.replace(/\s*\([^)]*\)\s*$/, '').trim() || part;
-        resetsByAccount[accName] = (resetsByAccount[accName] || 0) + 1;
-        resetEvents.push({
-          at: Number.isFinite(rec.updatedMs) ? new Date(rec.updatedMs).toISOString() : null,
-          id: rec.id,
-          detail: part,
-        });
-      }
+    const confirmed = resetEntries(rec);
+    for (const event of confirmed) {
+      const account = event.detail.replace(/\s*\([^)]*\)\s*$/, '').trim() || event.detail;
+      resetsByAccount[account] = (resetsByAccount[account] || 0) + 1;
+      resetEvents.push(event);
     }
 
     const dayKey = Number.isFinite(rec.timestampMs) ? localDate(rec.timestampMs) : 'unknown';
@@ -618,7 +763,7 @@ export async function history(options = {}, envOpts) {
     else if (rec.status === 'abandoned') day.abandoned++;
     else if (rec.status === 'native') day.native++;
     if (rec.fallback) day.fallbacks++;
-    day.resets += reportResetCount;
+    day.resets += confirmed.length;
 
     // Claude may write a run before there is an executor, including when
     // every candidate was rejected. Count the run in the day's series as
@@ -644,32 +789,12 @@ export async function history(options = {}, envOpts) {
 
   const byDay = [...dayMap.values()].sort((a, b) => a.date.localeCompare(b.date));
   resetEvents.sort((a, b) => String(b.at ?? '').localeCompare(String(a.at ?? '')));
-  const page = records.sort((a, b) =>
-    (b.timestampMs || 0) - (a.timestampMs || 0) ||
-    (b.updatedMs || 0) - (a.updatedMs || 0) ||
-    a.orchestrator.localeCompare(b.orchestrator) ||
-    a.id.localeCompare(b.id) || a.filePath.localeCompare(b.filePath)
-  ).slice(runsOffset, runsOffset + runsLimit);
-
-  // Only the requested page needs answers beyond the header buffer.
-  for (const rec of page) {
-    if (!rec.cached.more || !TERMINAL_STATUSES.has(rec.status)) continue;
-    try {
-      excerpt(await fs.readFile(rec.filePath, 'utf8'), rec.cached.rec);
-      rec.cached.more = false;
-      rec.summary = rec.cached.rec.summary;
-    } catch {
-      // The report may disappear between listing and paging.
-    }
-  }
+  records.sort(newestFirst);
   const teams = await enrichHistory(ctx, records, projectOf);
-  const recentRuns = page.map((rec) => structuredClone(reportRun(rec)));
-
-  return {
+  const summary = {
     days: days ?? null,
     from: cutoffMs !== null ? new Date(cutoffMs).toISOString() : null,
     to: new Date(now).toISOString(),
-    total: records.length,
     byStatus,
     ...(comparisons && { comparisons }),
     ...(pairedComparisons && { pairedComparisons }),
@@ -688,12 +813,10 @@ export async function history(options = {}, envOpts) {
     byAgent: finalizeBuckets(agentMap),
     byModel: finalizeBuckets(modelMap),
     byProject: [...projectMap.values()].sort((a, b) => b.total - a.total || a.project.localeCompare(b.project)),
-    runsOffset,
-    runsLimit,
     activeIds,
     teams,
-    recentRuns,
   };
+  return { records, summary };
 }
 
 // A report's folder grouped by its project: the nearest folder with .git, with

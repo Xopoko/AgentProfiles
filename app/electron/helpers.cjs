@@ -21,7 +21,19 @@ function clampInt(value, min, max, fallback) {
 // The window asks for history by days alone or by a page of runs.
 function historyQuery(request) {
   const raw = request !== null && typeof request === 'object' ? request : { days: request };
+  const filter = raw.filter;
+  const labels = (value) => Object.fromEntries(Object.entries(value || {})
+    .filter(([, label]) => typeof label === 'string').map(([id, label]) => [id, label.slice(0, 256)]));
   return {
+    ...(typeof raw.through === 'string' && raw.through && { through: raw.through.slice(0, 256) }),
+    ...(Number.isSafeInteger(raw.reuse) && { reuse: raw.reuse }),
+    ...(Number.isSafeInteger(raw.snapshot) && { snapshot: raw.snapshot }),
+    ...(filter && typeof filter === 'object' && { filter: {
+      query: typeof filter.query === 'string' ? filter.query.slice(0, 256) : '',
+      issues: filter.issues === true,
+      liveIds: Array.isArray(filter.liveIds) ? filter.liveIds.filter(id => typeof id === 'string') : [],
+      sources: labels(filter.sources), models: labels(filter.models),
+    } }),
     days: clampInt(raw.days, 1, 365, 7),
     offset: clampInt(raw.offset, 0, Number.MAX_SAFE_INTEGER, 0),
     limit: clampInt(raw.limit, 1, 500, 100),

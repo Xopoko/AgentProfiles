@@ -7,6 +7,8 @@ import { PassThrough, Writable } from 'node:stream';
 import { describe, it } from 'node:test';
 import { claudeLimitKey } from '../core/route.mjs';
 import {
+  cachedProbe,
+  clearStatusCache,
   exhaustionLifted,
   liftStaleCodexMarks,
   mapCodexRateLimits,
@@ -632,5 +634,62 @@ describe('codex limits probe', () => {
     });
     assert.equal(st.sources['openai-second'].ok, false);
     assert.match(st.sources['openai-second'].error, /EPIPE/);
+  });
+});
+
+describe('shared probe cache', () => {
+  const cacheCtx = (extra = {}) => ({ isCustom: false, bypassCache: false, now: () => 1_000, ...extra });
+
+  it('shares one in-flight probe, drops failures and ignores results from before a clear', async (t) => {
+    clearStatusCache();
+    t.after(clearStatusCache);
+    const ctx = cacheCtx();
+    let calls = 0;
+
+    const first = Promise.withResolvers();
+    const slow = () => { calls++; return first.promise; };
+    const joined = [cachedProbe(ctx, 'k', slow), cachedProbe(ctx, 'k', slow)];
+    assert.equal(calls, 1);
+    first.resolve('one');
+    assert.deepEqual(await Promise.all(joined), ['one', 'one']);
+    assert.equal(await cachedProbe(ctx, 'k', slow), 'one');
+    assert.equal(calls, 1);
+
+    // A failed probe rejects every waiter and is not cached.
+    const failing = Promise.withResolvers();
+    const fail = () => { calls++; return failing.promise; };
+    const rejected = [cachedProbe(ctx, 'bad', fail), cachedProbe(ctx, 'bad', fail)];
+    failing.reject(new Error('boom'));
+    for (const p of rejected) await assert.rejects(p, /boom/);
+    assert.equal(await cachedProbe(ctx, 'bad', async () => { calls++; return 'ok'; }), 'ok');
+    assert.equal(calls, 3);
+
+    // A probe started before clearStatusCache cannot overwrite the newer result.
+    clearStatusCache();
+    const old = Promise.withResolvers();
+    const oldRead = cachedProbe(ctx, 'k', () => old.promise);
+    clearStatusCache();
+    assert.equal(await cachedProbe(ctx, 'k', async () => 'new'), 'new');
+    old.resolve('old');
+    assert.equal(await oldRead, 'old');
+    assert.equal(await cachedProbe(ctx, 'k', async () => 'unexpected'), 'new');
+  });
+
+  it('keeps bypass and custom contexts out of the shared cache and honors validity', async (t) => {
+    clearStatusCache();
+    t.after(clearStatusCache);
+    const ctx = cacheCtx();
+    const pending = Promise.withResolvers();
+    const shared = cachedProbe(ctx, 'q', () => pending.promise);
+    assert.equal(await cachedProbe(cacheCtx({ bypassCache: true }), 'q', async () => 'bypass'), 'bypass');
+    assert.equal(await cachedProbe(cacheCtx({ isCustom: true }), 'q', async () => 'custom'), 'custom');
+    pending.resolve('cached');
+    assert.equal(await shared, 'cached');
+    assert.equal(await cachedProbe(ctx, 'q', async () => 'again'), 'cached');
+
+    // A cached value that is no longer valid (for example a quota window reset) is probed again.
+    const invalid = () => false;
+    assert.equal(await cachedProbe(ctx, 'q', async () => 'renewed', invalid), 'renewed');
+    assert.equal(await cachedProbe(ctx, 'q', async () => 'later'), 'renewed');
   });
 });

@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
-import { history, parseReportHeader } from '../core/history.mjs';
+import { activity, createHistoryReader, history, parseReportHeader } from '../core/history.mjs';
 
 const selection = {
   mode: 'lead',
@@ -34,6 +34,44 @@ const events = [
 ];
 
 describe('history aggregation over sample reports', () => {
+  it('shares reads with the activity panel and sees changed, added and deleted reports on the next poll', async t => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-activity-'));
+    t.after(() => fs.rm(home, { recursive: true, force: true }));
+    const ctx = { home, env: {} };
+    const dir = path.join(home, '.orchestration', 'reports');
+    await fs.mkdir(dir, { recursive: true });
+    const write = (id, age, status) => fs.writeFile(path.join(dir, id + '.md'), [
+      '- Status: ' + status, '- Task: ' + id, '- Model: local',
+      '- Started: ' + new Date(Date.now() - age * 3600000).toISOString(),
+      '- Usage resets: Main (reset), Second (unknown)',
+      '- Routing: ' + JSON.stringify({ selection, events }),
+      '## Task', 'details', '## Report', 'Long result',
+    ].join('\n'));
+    await write('today', 2, 'running');
+    await write('older', 72, 'completed');
+    const open = t.mock.method(fs, 'open');
+    const [feed, stats] = await Promise.all([activity(ctx), history({}, ctx)]);
+    assert.equal(open.mock.calls.filter(({ arguments: [file] }) => file.endsWith('.md')).length, 2);
+    assert.deepEqual(feed.recentRuns.map(r => [r.id, r.events?.length]), [['today', 2], ['older', undefined]]);
+    assert.deepEqual(feed.resets.events.map(e => e.id), ['today']);
+    assert.ok(!JSON.stringify(feed).includes('Long result'));
+    assert.equal(stats.recentRuns[1].summary, 'Long result');
+    feed.recentRuns[1].selection.reason = 'edited';
+    open.mock.resetCalls();
+    assert.equal((await activity(ctx)).recentRuns[1].selection.reason, selection.reason);
+    assert.equal(open.mock.callCount(), 0);
+
+    await write('today', 2, 'completed');
+    await fs.unlink(path.join(dir, 'older.md'));
+    await write('new', 1, 'running');
+    assert.deepEqual((await activity(ctx)).recentRuns.map(r => [r.id, r.status]), [['new', 'running'], ['today', 'completed']]);
+    assert.equal(open.mock.callCount(), 2);
+    await fs.writeFile(path.join(dir, 'fallback.md'), '- Status: completed\n- Executor: worker\n- Fallback: timeout');
+    const fallback = (await activity(ctx)).recentRuns.find(run => run.id === 'fallback');
+    assert.equal(fallback.executor, 'worker');
+    assert.equal(fallback.fallback, 'timeout');
+  });
+
   it('compares the original model family and ignores broken or misplaced predictions', () => {
     const requestedModel = 'gemini-4-neon-high';
     const prediction = { version: 1, model: 'gemini-4-neon-medium', defaulted: false };
@@ -138,6 +176,39 @@ describe('history aggregation over sample reports', () => {
     const run = result.recentRuns.find(r => r.status === 'blocked');
     assert.equal(run.error, 'No access to app.');
     assert.equal(run.summary, 'Checked the repo.');
+  });
+
+  it('filters a whole period without rescanning or mixing pages from a newer report set', async t => {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'orch-pages-'));
+    t.after(() => fs.rm(home, { recursive: true, force: true }));
+    const dir = path.join(home, '.orchestration', 'reports');
+    await fs.mkdir(dir, { recursive: true });
+    const read = createHistoryReader({ home, env: { USERPROFILE: home } });
+    const base = Date.now();
+    const add = (id, seconds, status) => fs.writeFile(path.join(dir, id + '.md'), [
+      '- Status: ' + status, '- Started: ' + new Date(base - seconds * 1000).toISOString(),
+      '- Task: Проверка таблицы', '- Source: primary', '- Model: m1', '## Answer', 'private answer',
+    ].join('\n'));
+    await Promise.all([add('a1', 1, 'running'), add('b2', 2, 'completed'), add('c3', 3, 'failed'), add('old', 8 * 86400, 'blocked')]);
+    const { snapshot, total, recentRuns } = await read({ days: 7, limit: 1 });
+    assert.equal(total, 3);
+    assert.deepEqual(recentRuns.map(run => run.id), ['a1']);
+    await add('new', 0, 'failed');
+    const scan = t.mock.method(fs, 'readdir');
+    const filter = { query: 'demo SOL ТАБЛИЦЫ', liveIds: ['a1'], sources: { primary: 'Demo' }, models: { m1: 'Sol' } };
+    const results = await read({ snapshot, limit: 1, offset: 1, filter });
+    assert.deepEqual(results.counts, { all: 2, issues: 1 });
+    assert.deepEqual(results.recentRuns.map(run => run.id), ['c3']);
+    assert.equal(results.byDay, undefined);
+    const issues = await read({ snapshot, filter: { ...filter, issues: true, query: 'C3' } });
+    assert.equal(issues.total, 1);
+    assert.equal((await read({ snapshot, filter: { query: 'private answer' } })).total, 0);
+    // Without a matching live row, a running report is stale in the renderer.
+    assert.equal((await read({ snapshot, filter: { query: 'running' } })).total, 0);
+    assert.equal((await read({ snapshot, filter: { query: 'stale' } })).total, 1);
+    assert.equal(scan.mock.callCount(), 0);
+    assert.equal((await read({ days: 7 })).total, 4);
+    assert.equal((await read({ days: 30, snapshot })).total, 5);
   });
 
   it('pages runs, refreshes changed reports and ages cached running entries', async (t) => {

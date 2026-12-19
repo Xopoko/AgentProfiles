@@ -14,7 +14,7 @@ export {
   readCopilotProviders,
   resolveAgentBinary,
 } from './catalog.mjs';
-export { history, parseReportHeader } from './history.mjs';
+export { activity, createHistoryReader, history, parseReportHeader } from './history.mjs';
 export { accountModels } from './account-models.mjs';
 export { loginProvider } from './login.mjs';
 export { previewRoutes } from './preview.mjs';

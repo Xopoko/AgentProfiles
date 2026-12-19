@@ -1,5 +1,12 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+let visible = true;
+const visibilityListeners = new Set();
+ipcRenderer.on('orch:visibility', (_event, shown) => {
+  visible = shown;
+  for (const listener of visibilityListeners) listener(shown);
+});
+
 contextBridge.exposeInMainWorld(
   'api',
   Object.freeze({
@@ -23,12 +30,22 @@ contextBridge.exposeInMainWorld(
     updates: (opts) => ipcRenderer.invoke('orch:updates', opts),
     updateAgent: (agentId) => ipcRenderer.invoke('orch:agent:update', agentId),
     status: (opts) => ipcRenderer.invoke('orch:status', opts),
+    activity: () => ipcRenderer.invoke('orch:activity'),
     // Days alone, or a page of runs: { days, offset, limit }.
     history: (opts) => ipcRenderer.invoke(
       'orch:history',
-      opts !== null && typeof opts === 'object' ? { days: opts.days, offset: opts.offset, limit: opts.limit } : opts
+      opts !== null && typeof opts === 'object' ? {
+        days: opts.days, offset: opts.offset, limit: opts.limit, snapshot: opts.snapshot, filter: opts.filter,
+        through: opts.through, reuse: opts.reuse,
+      } : opts
     ),
     routePreview: (scheme) => ipcRenderer.invoke('orch:route:preview', scheme),
+    onVisibilityChanged: (callback) => {
+      if (typeof callback !== 'function') return () => {};
+      visibilityListeners.add(callback);
+      callback(visible);
+      return () => visibilityListeners.delete(callback);
+    },
     onSchemeChanged: (callback) => {
       if (typeof callback !== 'function') return () => {};
       const listener = () => callback();

@@ -9,7 +9,7 @@ if (process.platform === 'darwin' && process.argv[1]?.endsWith('/mcp.mjs') &&
   process.execve(process.execPath, process.argv, { ...process.env, ELECTRON_RUN_AS_NODE: '1' });
 }
 
-const { app, BrowserWindow, dialog, ipcMain, Menu, session, nativeTheme, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Menu, session, nativeTheme, shell, systemPreferences } = require('electron');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const { pathToFileURL } = require('node:url');
@@ -53,7 +53,6 @@ const updatingAgents = new Set();
 let activeLogin = null;
 let statusTimer = null;
 let statusInFlight = null;
-let statusInFlightForced = false;
 let lastStatus = null;
 let lastStatusAt = 0;
 let schemeWatcher = null;
@@ -273,43 +272,42 @@ function withTimeout(promise, ms, message) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-async function fetchStatus({ bypassAppCache = false, clearCoreCache = false } = {}) {
+async function fetchStatus({ force = false, poll = false, scheme } = {}) {
   const mod = await ensureCore();
   if (typeof mod.status !== 'function') {
     return { at: new Date().toISOString(), sources: {}, services: {}, running: [] };
   }
-  const fresh = !bypassAppCache && lastStatus && Date.now() - lastStatusAt < STATUS_POLL_MS - 1000;
-  if (fresh) return lastStatus;
+  if (!force && !poll && lastStatus && Date.now() - lastStatusAt < STATUS_POLL_MS - 1000) return lastStatus;
   if (statusInFlight) {
-    if (!clearCoreCache || statusInFlightForced) return statusInFlight;
-    // A forced refresh must not get probes a running poll took from the cache: wait for it, then ask again.
-    await statusInFlight.catch(() => {});
-    return fetchStatus({ bypassAppCache: true, clearCoreCache: true });
+    if (!force || statusInFlight.force) {
+      // The window already gets this result through the IPC reply.
+      if (!poll) statusInFlight.push = false;
+      return statusInFlight.promise;
+    }
+    // A forced refresh must not inherit probes a running poll took from the cache.
+    await statusInFlight.promise.catch(() => {});
+    return fetchStatus({ force: true });
   }
-  if (clearCoreCache && typeof mod.clearStatusCache === 'function') {
-    mod.clearStatusCache();
-  }
-  statusInFlightForced = clearCoreCache;
-  statusInFlight = withTimeout(Promise.resolve().then(() => mod.status()), STATUS_TIMEOUT_MS, t('native.timeout'))
+  if (force) mod.clearStatusCache?.();
+  const flight = { force, push: poll };
+  statusInFlight = flight;
+  flight.promise = withTimeout(Promise.resolve().then(() => mod.status({ scheme })), STATUS_TIMEOUT_MS, t('native.timeout'))
     .then((result) => {
       lastStatus = result;
       lastStatusAt = Date.now();
-      if (win && !win.isDestroyed()) {
+      if (flight.push && win && !win.isDestroyed()) {
         win.webContents.send('orch:status:updated', result);
       }
       return result;
     })
-    .finally(() => {
-      statusInFlight = null;
-      statusInFlightForced = false;
-    });
-  return statusInFlight;
+    .finally(() => { statusInFlight = null; });
+  return flight.promise;
 }
 
 async function pollStatus() {
   const mod = await ensureCore();
   const loaded = await mod.loadScheme();
-  if (!loaded.scheme?.disabled) await fetchStatus({ bypassAppCache: true });
+  if (!loaded.scheme?.disabled) await fetchStatus({ poll: true, scheme: loaded.scheme });
 }
 
 function startStatusPolling() {
@@ -453,7 +451,7 @@ function registerIpc() {
 
   handle('status', async (opts) => {
     const force = Boolean(opts && opts.force);
-    return await fetchStatus({ bypassAppCache: force, clearCoreCache: force });
+    return await fetchStatus({ force });
   });
 
   // The route of the next task for the scheme the window shows, saved or not.
@@ -463,11 +461,13 @@ function registerIpc() {
     return await mod.previewRoutes(scheme, { status: lastStatus });
   });
 
+  let readHistory;
+  handle('activity', async () => (await ensureCore()).activity());
   handle('history', async (request) => {
     const mod = await ensureCore();
     const query = historyQuery(request);
-    if (typeof mod.history !== 'function') return { days: query.days, byDay: [], byModel: [], byProject: [], events: [] };
-    return await mod.history(query);
+    readHistory ??= mod.createHistoryReader();
+    return readHistory(query);
   });
 }
 
@@ -515,10 +515,29 @@ function createWindow() {
     attachSchemeWatcher();
   });
 
-  win.on('minimize', stopStatusPolling);
-  win.on('hide', stopStatusPolling);
-  win.on('restore', resumeStatusPolling);
-  win.on('show', resumeStatusPolling);
+  // macOS may keep document.visibilityState at "visible" after a native hide.
+  // Stop the renderer's fallback polls and live counters at the same time.
+  let lastVisible;
+  const visibility = (shown) => {
+    if (!win || win.isDestroyed()) return;
+    const visible = shown && win.isVisible() && !win.isMinimized();
+    if (visible === lastVisible) return;
+    lastVisible = visible;
+    win.webContents.send('orch:visibility', visible);
+    if (visible) resumeStatusPolling();
+    else stopStatusPolling();
+  };
+  win.on('minimize', () => visibility(false));
+  win.on('hide', () => visibility(false));
+  win.on('restore', () => visibility(true));
+  win.on('show', () => visibility(true));
+  if (process.platform === 'darwin') {
+    // Unhiding the app in the background does not emit a window show or focus.
+    for (const [event, shown] of [['NSApplicationDidHideNotification', false], ['NSApplicationDidUnhideNotification', true]]) {
+      const id = systemPreferences.subscribeLocalNotification(event, () => visibility(shown));
+      win.once('closed', () => systemPreferences.unsubscribeLocalNotification(id));
+    }
+  }
 
   win.on('close', (event) => {
     activeLogin?.abort();
@@ -577,6 +596,7 @@ async function loadUi() {
 app.on('second-instance', () => {
   if (!win) return;
   if (win.isMinimized()) win.restore();
+  if (!win.isVisible()) win.show();
   win.focus();
 });
 
