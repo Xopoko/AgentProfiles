@@ -1622,12 +1622,18 @@ export function launchAccess(scheme, callerSandbox) {
   const full = eligible.filter(({ executor }) => effectiveSandbox(scheme, executor, false, mode) === 'full-access');
   if (!full.length) return separate;
   // The writer query skipped active read-only cards. They still need agent_read.
-  const unifiedLaunch = full.length === eligible.length && !skipped.some(item => item.reason === 'tasks-mismatch');
+  const hasReaders = skipped.some(item => item.reason === 'tasks-mismatch');
+  const unifiedLaunch = full.length === eligible.length && !hasReaders;
   // The same model can be assigned to more than one account. Only label
   // models exclusive to full-access cards. Routing always checks the card.
   const models = cards => uniqueModels(cards.flatMap(({ executor }) =>
     [executor.model, ...(executor.models ?? [])]).map(model => resolveModelAlias(model)));
-  const ordinary = new Set(models(eligible.filter(card => !full.includes(card))).map(modelKey));
+  const ordinaryCards = eligible.filter(card => !full.includes(card));
+  if (hasReaders) {
+    const readers = collectRouteCandidates(scheme, { readOnly: true }, { gatewayUp: true });
+    ordinaryCards.push(...readers.eligible.filter(card => card.executor.tasks === 'read-only'));
+  }
+  const ordinary = new Set(models(ordinaryCards).map(modelKey));
   const fullAccessModels = unifiedLaunch ? [] : models(full).filter(model => !ordinary.has(modelKey(model)));
   return { unifiedLaunch, mixedAccess: !unifiedLaunch, fullAccessModels };
 }

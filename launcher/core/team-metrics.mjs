@@ -56,10 +56,10 @@ async function claudeSession(file, status) {
     const lines = createInterface({ input: createReadStream(file), crlfDelay: Infinity });
     for await (const line of lines) {
       // Request blobs replay previous tool results and may include large media.
-      if (!/"type"\s*:\s*"(?:user|assistant|cost-state)"/.test(line.slice(0, 1500))) continue;
+      if (!/"type"\s*:\s*"(?:user|assistant|cost-state|result)"/.test(line.slice(0, 1500))) continue;
       let event;
       try { event = JSON.parse(line); } catch { continue; }
-      if (['user', 'assistant', 'cost-state'].includes(event.type)) parser.push(event);
+      if (['user', 'assistant', 'cost-state', 'result'].includes(event.type)) parser.push(event);
     }
     return parser.finish(status);
   })();

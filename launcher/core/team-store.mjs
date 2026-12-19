@@ -81,7 +81,13 @@ function valid(data, id, parent) {
 
 function alive(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; } catch { return false; }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // Lack of permission to signal a process does not free its session.
+    return err.code === 'EPERM';
+  }
 }
 
 // Each agent is an independent atomic record. Parallel completions cannot

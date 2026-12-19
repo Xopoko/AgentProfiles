@@ -57,7 +57,9 @@ function absorb(state, record) {
   const addUsage = (entry) => {
     if (entry?.thread_id !== state.id || !entry.response_id || !entry.usage) return;
     state.records.set(entry.response_id, entry.usage);
-    if (!(size(state.thread) > size(entry.thread_token_usage))) state.thread = entry.thread_token_usage;
+    // Compaction records can carry a response without a cumulative total.
+    const total = entry.thread_token_usage;
+    if (Number.isFinite(size(total)) && (!state.thread || size(total) >= size(state.thread))) state.thread = total;
   };
   if (record.type === 'session_meta') {
     if (p.id !== state.id) return;

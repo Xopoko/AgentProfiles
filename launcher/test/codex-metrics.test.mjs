@@ -118,7 +118,10 @@ describe('codexMetrics', () => {
   it('uses the running total when an earlier file of the chat is gone', async (t) => {
     const { ctx, write } = await setup(t);
     const id = uuid(0);
-    await write(`${id}_${uuid(1)}`, [meta(id), usage(id, 'r2', raw(10, 5, 1), raw(110, 65, 11))]);
+    await write(`${id}_${uuid(1)}`, [
+      meta(id), usage(id, 'r2', raw(10, 5, 1), raw(110, 65, 11)),
+      line('compacted', { latest_token_usage_record: { thread_id: id, response_id: 'c2', usage: raw(50, 0, 5) } }),
+    ]);
     const { teams } = await codexMetrics(ctx, [run('a', { parentThreadId: id })]);
     assert.deepEqual(teams[0].usage, { fresh: 45, cached: 65, output: 11 });
   });

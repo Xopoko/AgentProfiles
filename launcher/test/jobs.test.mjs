@@ -160,6 +160,26 @@ describe('economy jobs batches', { timeout: 30_000 }, () => {
     });
   });
 
+  it('keeps completed results unread when an all-agents wait is cancelled', async t => {
+    const gate = Promise.withResolvers();
+    const { call, manager } = await harness(t, { runner: opts => opts.prompt === 'hold' ? gate.promise : undefined });
+    const controller = new AbortController();
+    try {
+      const [done, pending] = (await call('agent_read', {
+        jobs: ['done', 'hold'].map(task => ({ task, effort: 'low' })), wait_sec: 0,
+      })).agents;
+      await manager.agents.get(done.id).turnPromise;
+      const wait = manager.wait({ signal: controller.signal });
+      controller.abort();
+      await assert.rejects(wait, { name: 'AbortError' });
+      assert.deepEqual((await call('agent_list')).agents.map(a => a.id), [pending.id, done.id]);
+      gate.resolve();
+      assert.equal((await call('agent_wait')).agents.length, 2);
+    } finally {
+      gate.resolve();
+    }
+  });
+
   it('authorizes 64 concurrent jobs, refuses overflow across calls and keeps a refused session reusable', async t => {
     const gate = Promise.withResolvers();
     const { scheme, manager, request, call, raw, turns } = await harness(t, {
@@ -422,6 +442,14 @@ describe('economy jobs batches', { timeout: 30_000 }, () => {
     const full = await call('agent_start', task, meta);
     assert.equal(full.model, SOL);
     assert.equal(turns.at(-1).sandbox, 'full-access');
+
+    // A read-only account may offer the same model as a full-access writer.
+    scheme.subagents.levels[0].executors.push({
+      id: 'reader', source: 'openai', agent: 'codex', model: SOL, tasks: 'read-only',
+    });
+    const { instructions } = await request('initialize');
+    assert.doesNotMatch(instructions, /Full access cards \[.*gpt-6\.2-sol/);
+    assert.equal((await call('agent_read', { ...task, model: SOL }, meta)).model, SOL);
   });
 
   it('applies the selected card’s access to reviews and batches while honoring explicit restrictions', async t => {

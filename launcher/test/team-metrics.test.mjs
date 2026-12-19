@@ -76,6 +76,7 @@ it('reads exact legacy session metrics without counting replay blobs or using a 
   const rows = [
     { type: 'assistant', message: { content: [{ type: 'tool_use', id: 't', name: 'Bash', input: { command: 'sed -i' } }] } },
     event, { ...event, type: 'api-request-blob' },
+    { type: 'result', usage: { input_tokens: 3, cache_read_input_tokens: 10, output_tokens: 47 } },
     { type: 'cost-state', modelUsage: { worker: { outputTokens: 51, inputTokens: 2, cacheCreationInputTokens: 5, cacheReadInputTokens: 20 } } },
   ];
   await fs.writeFile(path.join(dir, threadId + '.jsonl'), rows.map(r => JSON.stringify(r)).join('\n'));
@@ -84,4 +85,9 @@ it('reads exact legacy session metrics without counting replay blobs or using a 
   assert.deepEqual(run.usage, { fresh: 7, cached: 20, output: 51 });
   assert.equal(run.permissions.denied, 1);
   assert.equal(run.status, 'completed');
+
+  // A transcript without a cost snapshot still has the final CLI result.
+  await fs.writeFile(path.join(dir, threadId + '.jsonl'), rows.slice(0, -1).map(r => JSON.stringify(r)).join('\n'));
+  const [legacy] = (await history({}, ctx)).recentRuns;
+  assert.deepEqual(legacy.usage, { fresh: 3, cached: 10, output: 47 });
 });

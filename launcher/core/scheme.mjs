@@ -554,10 +554,10 @@ export async function saveScheme(scheme, etag, envOpts, opts = {}) {
 
     // Preserve any unknown top-level keys from the existing file while keeping all
     // unknown keys already present on the incoming scheme object and its children.
-    const preservedUnknowns = {};
+    const preservedUnknowns = Object.create(null);
     if (isPlainObject(disk?.parsed)) {
       for (const [key, value] of Object.entries(disk.parsed)) {
-        if (!KNOWN_TOP_KEYS.has(key) && !(key in scheme)) {
+        if (!KNOWN_TOP_KEYS.has(key) && !Object.hasOwn(scheme, key)) {
           preservedUnknowns[key] = value;
         }
       }

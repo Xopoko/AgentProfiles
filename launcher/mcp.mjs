@@ -112,7 +112,7 @@ function buildToolDefinitions({ startToolDescription, unifiedLaunch, mixedAccess
             type: 'array',
             items: { type: 'string' },
             description:
-              'Optional list of agent IDs to wait for. If omitted, targets active and undelivered agents.',
+              'Wait for these IDs only. Omit for active and undelivered agents. An empty list targets none.',
           },
           mode: {
             type: 'string',

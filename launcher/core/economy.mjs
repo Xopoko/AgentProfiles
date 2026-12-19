@@ -7,7 +7,7 @@ export function economyTools(tools, mode) {
     agent_read: 'Inspect only. Pass id to continue a reader.',
     agent_start: 'Delegate across phases. Prefer jobs with existing IDs. Same name + new phase can reuse its owner.',
     agent_message: 'Send only changes to an existing session. Queues if busy.',
-    agent_wait: 'Wait for pending results or specified ids. Use full with ids for unabridged reports.',
+    agent_wait: 'Wait for specified ids. Omit for pending results, [] for none. Use full with ids for complete answers.',
     agent_list: 'Running and unread. Search history by ids, query (name/task/file) or status. 5 per page, use next_offset. context=true after restart. full adds details.',
     agent_stop: 'Cancel and discard queued messages.',
   };

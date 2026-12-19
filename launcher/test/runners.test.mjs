@@ -1241,7 +1241,8 @@ describe('runner results and agent turns', () => {
       const { id } = await manager.start({ task: 'A' });
       assert.equal((await manager.message({ id, message: 'B' })).status, 'queued');
       gate.resolve();
-      assert.equal((await manager.wait({ ids: [id], timeout_sec: 2 })).agents[0].status, 'failed');
+      const [failed] = (await manager.wait({ ids: [id], timeout_sec: 2 })).agents;
+      assert.deepEqual([failed.status, failed.queued_messages], ['failed', 1]);
       assert.equal((await manager.message({ id, message: 'C' })).queued, 1);
       const { agents: [run] } = await manager.wait({ ids: [id], timeout_sec: 2 });
       assert.deepEqual(prompts, ['A', 'B', 'C']);

@@ -1162,14 +1162,16 @@ export class AgentManager {
     const clampedSec = Math.max(0, Math.min(3000, rawTimeout));
     const timeoutMs = clampedSec * 1000;
 
-    const explicitIds = Array.isArray(ids) && ids.length > 0;
     const unknownIds = [];
     /** @type {any[]} */
     let targets;
 
-    if (explicitIds) {
+    if (ids !== undefined) {
+      if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string' || !id.trim())) {
+        throw new Error('Supply an array of nonempty agent IDs.');
+      }
       targets = [];
-      for (const id of ids) {
+      for (const id of new Set(ids)) {
         const found = this.agents.get(id);
         if (found) targets.push(found);
         else unknownIds.push(id);
@@ -1227,6 +1229,8 @@ export class AgentManager {
       timedOut = true;
     }
 
+    // A cancelled wait cannot acknowledge the completed part of a batch.
+    signal?.throwIfAborted();
     const nowMs = this.ctx.now();
     const receipts = [];
     const results = targets.map((a) => {
@@ -1274,6 +1278,7 @@ export class AgentManager {
       phase: agent.effortTurns.at(-1)?.phase,
       turns: agent.effortTurns.length,
       report: agent.reportPath,
+      ...(agent.queue.length > 0 ? { queued_messages: agent.queue.length } : {}),
       ...(agent.routingSelection ? { selection: agent.routingSelection } : {}),
     };
 
@@ -1281,7 +1286,6 @@ export class AgentManager {
       return {
         ...base,
         progress: formatProgressNote(agent, nowMs),
-        ...(agent.queue.length > 0 ? { queued_messages: agent.queue.length } : {}),
       };
     }
 

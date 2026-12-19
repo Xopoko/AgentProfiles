@@ -162,11 +162,15 @@ describe('route preview', () => {
         ({ id: model, agent: 'antigravity', source: 'google', model })) });
       const until = NOW + 1000;
       const result = await previewRoutes(config, {
-        ...opts, status: { missingAgents: ['codex'] },
+        ...opts, status: { missingAgents: ['codex'], sources: { google: {
+          problem: 'stale', windows: [],
+          quotaGroups: { gemini: { windows: [{ resetsAt: new Date(until).toISOString() }] } },
+        } } },
         usage: { models: { 'claude-sonnet-5-5': { exhaustedUntil: until, estimated: true } } },
       });
       assert.equal(result.writers.executor, 'gemini');
       assert.equal(result.writers.next.executor, 'gpt');
+      assert.equal(result.writers.next.takerResetsAt, undefined);
       assert.equal(result.writers.skipped[0].reason, 'agent-missing');
       const skip = result.writers.skipped.find((s) => s.reason === 'model-exhausted');
       assert.equal(skip.estimated, true);

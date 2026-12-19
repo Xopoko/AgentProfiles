@@ -101,6 +101,7 @@ describe('scheme load, validate, save, and usage locking', () => {
       const schemeFile = path.join(tmp.home, '.orchestration', 'scheme.json');
       const raw = JSON.parse(await fs.readFile(schemeFile, 'utf8'));
       raw.externalUiState = { zoom: 1.25 };
+      raw.constructor = { label: 'custom' };
       await fs.writeFile(schemeFile, JSON.stringify(raw, null, 2) + '\n', 'utf8');
 
       // Saving with the old etag returns 409 and the fresh file
@@ -113,6 +114,7 @@ describe('scheme load, validate, save, and usage locking', () => {
       const second = await saveScheme(validScheme(tmp.home), conflict.etag, tmp);
       assert.equal(second.status, 200);
       assert.deepEqual(second.scheme.externalUiState, { zoom: 1.25 });
+      assert.deepEqual(second.scheme.constructor, raw.constructor);
 
       // Ensure no leftover .tmp files remain in ~/.orchestration
       const files = await fs.readdir(path.join(tmp.home, '.orchestration'));

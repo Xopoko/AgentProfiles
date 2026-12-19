@@ -108,9 +108,10 @@ function liveUsage(usage, scheme, status, now) {
 
 function nextPlan(scheme, task, state, plan, status) {
   const { usage, now } = state;
-  const reading = status?.sources?.[plan.source];
+  const source = status?.sources?.[plan.source];
+  const reading = source?.problem === 'stale' ? null : source;
   const group = plan.agent === 'antigravity' ? antigravityQuotaGroup(plan.model) : null;
-  const windows = reading?.problem !== 'stale' && Array.isArray(reading?.windows) ? reading.windows : [];
+  const windows = Array.isArray(reading?.windows) ? reading.windows : [];
   const relevant = group
     ? reading?.quotaGroups?.[group]?.windows ?? antigravityQuotaWindows(windows, group)
     : windows.filter((w) => w && !w.group);

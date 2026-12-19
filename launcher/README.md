@@ -244,7 +244,7 @@ For a single follow-up use `agent_message`, or `agent_read` with a reader ID. Fo
 
 ### Finding a subagent and restoring context
 
-`agent_list()` shows running agents and undelivered results. `history_count` counts prior entries left out. Listing keeps results available for the next `agent_wait()`. If you know the ID, go straight to `agent_wait({"ids":["abc12345"]})` to get or repeat its latest answer. Without IDs, every mode skips answers already delivered.
+`agent_list()` shows running agents and undelivered results. `history_count` counts prior entries left out. Listing keeps results available for the next `agent_wait()`. If you know the ID, go straight to `agent_wait({"ids":["abc12345"]})` to get or repeat its latest answer. Omitting `ids` waits for active agents and unread results. Passing `ids: []` returns immediately with no answers. Repeated IDs return one answer each.
 
 - `agent_list({"query":"parser","limit":1})` searches IDs, names, tasks and files across the current team's history, ignoring case. Exact ID and name matches come first. Use `ids` for known IDs.
 - `agent_list({"status":"completed"})` lists completed tasks. Use `status: "all"` for all history, newest first. The default page has up to 5 entries or all requested IDs. Set `limit` from 1 to 64 and pass `next_offset` as `offset` with the same filters to continue. `full: true` adds metadata only for the selected page.

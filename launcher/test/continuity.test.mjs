@@ -337,6 +337,15 @@ describe('session continuity over MCP', { timeout: 30_000 }, () => {
     await restart();
     assert.deepEqual(await reusable(call), [[id, false]]);
     await assert.rejects(run('agent_message', { id, message: 'DUPLICATE' }), /still active/);
+    const denied = t.mock.method(process, 'kill', () => {
+      throw Object.assign(new Error('Cannot signal process'), { code: 'EPERM' });
+    });
+    try {
+      await restart();
+      assert.deepEqual(await reusable(call), [[id, false]]);
+    } finally {
+      denied.mock.restore();
+    }
     await fs.writeFile(file, JSON.stringify(interrupted));
     await restart();
     const { agents } = await call('agent_wait', { timeout_sec: 0 });
@@ -455,10 +464,14 @@ describe('session continuity over MCP', { timeout: 30_000 }, () => {
     await restart();
     assert.deepEqual((await call('agent_list')).agents.map(a => a.id), [fresh.id]);
     assert.deepEqual((await call('agent_list', { context: true, limit: 1 })).agents.map(a => a.id), [fresh.id]);
+    for (const ids of [seen.id, null, [' ']]) {
+      await assert.rejects(call('agent_wait', { ids, timeout_sec: 0 }), /IDs/);
+    }
+    assert.deepEqual((await call('agent_wait', { ids: [], timeout_sec: 0 })).agents, []);
     assert.deepEqual(await waitIds(), [fresh.id]);
     await restart();
     assert.deepEqual(await waitIds(), []);
-    const { agents } = await call('agent_wait', { ids: [seen.id, fresh.id], full: true });
+    const { agents } = await call('agent_wait', { ids: [seen.id, seen.id, fresh.id], full: true });
     assert.deepEqual(agents.map(a => a.answer), [LONG + 'BUILD', LONG + 'PENDING']);
     assert.equal(turns.length, 2);
   });
