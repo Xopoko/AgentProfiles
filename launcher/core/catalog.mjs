@@ -79,7 +79,7 @@ export function humanModelName(slug) {
     return `${prettyName} ${ver}`;
   }
 
-  // claude-fable-5-2 -> "Fable 5.2", claude-opus-5-5-high -> "Opus 5.5 (High)"
+  // claude-fable-5-2 -> "Fable 5.2", claude-opus-5-6-high -> "Opus 5.6 (High)"
   const claudeMatch = /^claude-([a-z]+)-(\d+)-(\d+)(?:-(low|medium|high|xhigh))?$/i.exec(bare);
   if (claudeMatch) {
     const [, family, major, minor, effort] = claudeMatch;

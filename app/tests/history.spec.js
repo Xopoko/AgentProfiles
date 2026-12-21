@@ -435,7 +435,7 @@ test('a choice by tags shows its basis and a replaced model in the row and the d
     run(0, { selection: lead({ tags, reason: 'Починить фильтр' }) }),
     run(1, { model: 'gpt-6.1-terra', selection: lead({ tags: ['код'] }), events: [skipped] }),
     run(2, { model: 'gpt-6.1-terra', selection: lead({ tags: ['код'] }), events: [moved] }),
-    run(3, { model: 'claude-opus-5-5', agent: 'claude-code', selection: lead({ requestedModel: 'opus' }) }),
+    run(3, { model: 'claude-opus-5-6', agent: 'claude-code', selection: lead({ requestedModel: 'opus' }) }),
     run(4, { selection: { mode: 'local', tags: ['код'] } }), run(5),
     run(6, { agent: 'antigravity', model: 'gemini-4-neon-low', selection: lead({ requestedModel: 'gemini-4-neon-high', tags: ['ревью'] }) }),
   ] });
@@ -578,7 +578,7 @@ test('fallback lines written by the runners read as plain reasons', () => {
 
 test('background comparisons: period summary and the choice in run details', async ({ page }) => {
   const recentRuns = [
-    run(0, { model: 'gpt-6.2-sol', comparison: { primary: 'claude-opus-5-5', model: 'claude-opus-5-5', defaulted: false, outcome: 'match' } }),
+    run(0, { model: 'gpt-6.2-sol', comparison: { primary: 'claude-opus-5-6', model: 'claude-opus-5-6', defaulted: false, outcome: 'match' } }),
     run(1, { comparison: { primary: 'gpt-6.2-sol', model: 'claude-sonnet-5-5', defaulted: true, outcome: 'different' } }),
     run(2, { comparison: { primary: 'gpt-6.2-sol', model: null, defaulted: false, outcome: 'abstain' } }),
     run(3),
@@ -620,7 +620,7 @@ test('paired comparisons: one row per classifier version instead of the legacy s
   const primary = 'gpt-6.2-sol';
   const recentRuns = [run(0, {
     model: primary, selection: { mode: 'smart', requestedModel: primary },
-    comparison: { primary, defaulted: true, outcome: 'abstain', reason: 'tie', leaders: [primary, 'claude-opus-5-5'] },
+    comparison: { primary, defaulted: true, outcome: 'abstain', reason: 'tie', leaders: [primary, 'claude-opus-5-6'] },
     comparisonV2: { primary, defaulted: true, outcome: 'abstain', reason: 'unsupported', signals: ['translationEditing'] },
   })];
   await openHistory(page, { ...fixture.history, total: 10, recentRuns, comparisons, pairedComparisons });

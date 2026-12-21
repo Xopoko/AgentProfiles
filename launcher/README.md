@@ -180,7 +180,7 @@ If a list exceeds 1500 characters of JSON, the description asks the client to ca
 {
   "task": "Fix the off-by-one in the date range parser and run its tests.",
   "effort": "medium",
-  "model": "claude-opus-5-5",
+  "model": "claude-opus-5-6",
   "allow_model_fallback": true,
   "matched_tags": ["debugging"],
   "selection_reason": "Small fix with an existing test suite.",

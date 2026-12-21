@@ -52,7 +52,7 @@ Example for an external server on a forwarded port, with no local fallback:
 
 ```json
 {
-  "claudeChain": ["claude-fable-5-2", "claude-opus-5-5"],
+  "claudeChain": ["claude-fable-5-2", "claude-opus-5-6"],
   "local": { "port": 8081, "requiredAlias": "qwen4-35b-a3b" }
 }
 ```

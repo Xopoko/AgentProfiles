@@ -131,7 +131,7 @@ test('Claude Code and Copilot replies survive being split inside a character', a
     if (message.type === 'control_request') {
       const response = {
         account: { subscriptionType },
-        models: [{ value: 'default', displayName: 'Default' }, { value: 'opus', resolvedModel: 'claude-opus-5-5', displayName: 'Opusé' }],
+        models: [{ value: 'default', displayName: 'Default' }, { value: 'opus', resolvedModel: 'claude-opus-5-6', displayName: 'Opusé' }],
       };
       return split('{"type":"system"}\n' + JSON.stringify({ type: 'control_response', response: { request_id: '1', response } }) + '\n');
     }
@@ -143,7 +143,7 @@ test('Claude Code and Copilot replies survive being split inside a character', a
   });
   const anthropic = { id: 'anthropic', kind: 'subscription', vendor: 'anthropic' };
   assert.deepEqual(await accountModels(anthropic, opts), {
-    programs: [{ agent: 'claude-code', models: [{ id: 'claude-opus-5-5', name: 'Opusé' }] }],
+    programs: [{ agent: 'claude-code', models: [{ id: 'claude-opus-5-6', name: 'Opusé' }] }],
   });
   assert.deepEqual(await accountModels({ id: 'github', kind: 'subscription', vendor: 'github' }, opts), {
     programs: [{ agent: 'copilot', models: [{ id: 'auto', name: 'Auto' }, { id: 'gpt-6.2-sol', name: 'Solé' }] }],

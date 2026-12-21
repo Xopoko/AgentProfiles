@@ -60,7 +60,7 @@ CONFIG = pathlib.Path(tempfile.mkdtemp()) / 'config.json'
 CONFIG.write_text(json.dumps({
     'listen': '127.0.0.1:0',
     'upstream': f'http://127.0.0.1:{ANTHROPIC.server_address[1]}',
-    'claudeChain': ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5'],
+    'claudeChain': ['claude-fable-5-2', 'claude-opus-5-6', 'claude-sonnet-5-5'],
     'localFallback': True,
     'log': str(CONFIG.parent / 'gateway.log'),
 }), encoding='utf-8')
@@ -118,9 +118,9 @@ class GatewayTest(unittest.TestCase):
         Fake.limited.add('claude-fable-5-2')
         status, text = post('claude-fable-5-2')
         self.assertEqual(status, 200)
-        self.assertIn('claude-opus-5-5', text)
+        self.assertIn('claude-opus-5-6', text)
         post('claude-fable-5-2')
-        self.assertEqual([b['model'] for b in Fake.seen], ['claude-fable-5-2', 'claude-opus-5-5', 'claude-opus-5-5'])
+        self.assertEqual([b['model'] for b in Fake.seen], ['claude-fable-5-2', 'claude-opus-5-6', 'claude-opus-5-6'])
 
     def test_codex_lead_ignores_cached_limits_for_existing_terminals_but_keeps_local(self):
         scheme = CONFIG.parent / 'scheme.json'
@@ -146,7 +146,7 @@ class GatewayTest(unittest.TestCase):
         self.assertEqual(LocalFake.seen, [])
         self.assertEqual(gateway.EXHAUSTION.until, {})
         scheme.write_text('{}', encoding='utf-8')
-        self.assertIn('claude-opus-5-5', post(model)[1])
+        self.assertIn('claude-opus-5-6', post(model)[1])
 
     def test_scheme_integration_can_be_switched_off(self):
         scheme = CONFIG.parent / 'scheme.json'
@@ -162,10 +162,10 @@ class GatewayTest(unittest.TestCase):
             self.assertFalse(gateway.bypass_claude_routing())
 
     def test_goes_local_when_every_claude_model_is_out(self):
-        Fake.limited.update({'claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5'})
+        Fake.limited.update({'claude-fable-5-2', 'claude-opus-5-6', 'claude-sonnet-5-5'})
         thinking = {'role': 'assistant', 'content': [{'type': 'thinking', 'thinking': 'x', 'signature': 's'},
                                                      {'type': 'text', 'text': 'done'}]}
-        status, text = post('claude-opus-5-5', thinking={'type': 'enabled', 'budget_tokens': 10},
+        status, text = post('claude-opus-5-6', thinking={'type': 'enabled', 'budget_tokens': 10},
                             messages=[{'role': 'user', 'content': 'hi'}, thinking],
                             tools=[{'name': 'Bash', 'input_schema': {'type': 'object'}},
                                    {'type': 'web_search_20250305', 'name': 'web_search'}])
@@ -175,10 +175,10 @@ class GatewayTest(unittest.TestCase):
         self.assertNotIn('thinking', sent)
         self.assertEqual(sent['messages'][1]['content'], [{'type': 'text', 'text': 'done'}])
         self.assertEqual([t['name'] for t in sent['tools']], ['Bash'])
-        self.assertEqual([b['model'] for b in Fake.seen], ['claude-opus-5-5', 'claude-sonnet-5-5'])
+        self.assertEqual([b['model'] for b in Fake.seen], ['claude-opus-5-6', 'claude-sonnet-5-5'])
 
     def test_explicit_local_only_returns_limits_even_when_already_exhausted(self):
-        chain = ['claude-fable-5-2', 'claude-opus-5-5']
+        chain = ['claude-fable-5-2', 'claude-opus-5-6']
         Fake.limited.update(chain)
         with patch.dict(gateway.CONFIG, claudeChain=chain, localFallback=False):
             for _ in range(2):

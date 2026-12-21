@@ -32,7 +32,7 @@ test('the list shows what the routers try first and keeps a switched-off card in
   const lead = scheme({ mode: 'lead', fallback: 'opus', models: [{ model: 'opus' }, { model: 'astra' }, { model: 'gemini' }] });
   expect(ids(queueOrder(lead))).toEqual(['opus', 'second', 'main', 'agy']);
   expect(ids(queueOrder(scheme()))).toEqual(['second', 'main', 'agy', 'opus']);
-  const canonical = scheme({ mode: 'lead', fallback: 'claude-opus-5-5', models: [{ model: 'claude-opus-5-5' }, { model: 'astra' }] });
+  const canonical = scheme({ mode: 'lead', fallback: 'claude-opus-5-6', models: [{ model: 'claude-opus-5-6' }, { model: 'astra' }] });
   expect(ids(queueOrder(canonical))).toEqual(['opus', 'second', 'main', 'agy']);
 
   applyQueueOrder(lead, ids(queueOrder(lead)));
@@ -60,14 +60,14 @@ test('writing an order puts one card per level and repeats it in the model prior
 test('editing the queue merges alias preferences even while profiles are inactive', () => {
   const file = scheme({ mode: 'smart', models: [
     { model: 'opus', tags: ['Review'], strong: 'API' },
-    { model: 'CLAUDE-OPUS-5-5', tags: ['review', 'Tests'], avoid: 'UI' },
+    { model: 'CLAUDE-OPUS-5-6', tags: ['review', 'Tests'], avoid: 'UI' },
   ] });
   setRouteMode(file, 'priority');
   setCardOff(file, 'agy', true);
   setRouteMode(file, 'smart');
   const { models } = updateSelection(file);
   expect(models).toHaveLength(3);
-  expect(models[0]).toMatchObject({ model: 'claude-opus-5-5', tags: ['Review', 'Tests'], strong: 'API', avoid: 'UI' });
+  expect(models[0]).toMatchObject({ model: 'claude-opus-5-6', tags: ['Review', 'Tests'], strong: 'API', avoid: 'UI' });
 });
 
 test('accounts of one model move inside their group, the whole group moves outside it', () => {
@@ -111,7 +111,7 @@ test('smart mode shares the tag profiles and the fallback and stays on after edi
   applyQueueOrder(file, ['opus', 'second', 'main', 'agy']);
   updateSelection(file);
   expect(routeMode(file)).toBe('smart');
-  expect(file.rules.selection.fallback).toBe('claude-opus-5-5');
+  expect(file.rules.selection.fallback).toBe('claude-opus-5-6');
   const tags = Object.fromEntries(file.rules.selection.models.map((profile) => [profile.model, profile.tags]));
   expect(tags).toMatchObject({ astra: ['код'], gemini: ['поиск'] });
   setRouteMode(file, 'lead');

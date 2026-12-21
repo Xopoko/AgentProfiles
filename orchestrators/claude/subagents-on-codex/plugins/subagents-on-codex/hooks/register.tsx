@@ -35,7 +35,7 @@ const LOCAL_MODEL = 'strata/qwen4'
 const CLAUDE_MODEL_TAG = /^(?:sonnet|opus|haiku|fable|claude-[a-z0-9.-]+)$/i
 const CLAUDE_ALIAS_DEFAULTS: Record<string, string> = {
   fable: 'claude-fable-5-2',
-  opus: 'claude-opus-5-5',
+  opus: 'claude-opus-5-6',
   sonnet: 'claude-sonnet-5-5',
   haiku: 'claude-haiku-5-5',
 }
@@ -3029,7 +3029,7 @@ function routingHeader(routing: RoutingRecord) {
   return '- Routing: ' + encoded
 }
 
-// A Claude alias names its catalog model, as in the core router: `opus` and `claude-opus-5-5` are one model.
+// A Claude alias names its catalog model, as in the core router: `opus` and `claude-opus-5-6` are one model.
 function canonicalModel(value: string) {
   const trimmed = value.trim()
   const lower = trimmed.toLowerCase()
@@ -4375,7 +4375,7 @@ function parseSchemeFile($: EngineInterface, path: string, text: string | undefi
       }
       const models: ModelPreference[] = []
       for (const entry of parsed.models) {
-        // Any id the core accepts (qwen3:32b, claude-opus-5-5[1m]); a malformed entry is skipped alone.
+        // Any id the core accepts (qwen3:32b, claude-opus-5-6[1m]); a malformed entry is skipped alone.
         const tags: unknown = isSettingsObject(entry) ? entry.tags ?? [] : undefined
         if (!isSettingsObject(entry) || !isNonEmptyString(entry.model) || hasLineBreak(entry.model) ||
             !Array.isArray(tags) || !tags.every(tag => isNonEmptyString(tag) && !hasLineBreak(tag)) ||

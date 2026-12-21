@@ -34,7 +34,7 @@ test('a copy, another agent, account or model loses the permission', () => {
     dropMovedAccess(executor, before);
     return executor.bypassPermissions;
   };
-  expect(after({ model: 'claude-opus-5-5' })).toBe(true);
+  expect(after({ model: 'claude-opus-5-6' })).toBe(true);
   for (const patch of [{ agent: 'codex' }, { source: 'other' }, { model: 'sonnet' }]) expect(after(patch)).toBeUndefined();
 });
 

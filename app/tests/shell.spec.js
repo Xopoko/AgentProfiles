@@ -228,7 +228,7 @@ test('a section that fails to render shows why and opens again after a re-read',
   page.on('pageerror', (error) => errors.push(error.message));
   const data = structuredClone(fixture);
   // A hand-edited file may hold one object where a list belongs.
-  data.scheme.orchestrators[0].models = { model: 'claude-opus-5-5' };
+  data.scheme.orchestrators[0].models = { model: 'claude-opus-5-6' };
   await installFakeApi(page, data);
   await page.addInitScript(() => {
     const load = window.api.scheme.load;

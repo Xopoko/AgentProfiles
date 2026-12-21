@@ -383,7 +383,7 @@ describe('routing algorithm (core/route.mjs)', () => {
     assert.equal(tagged.text, 'Check file X');
     // Ollama ids and context suffixes read the same way as in the mod.
     assert.equal(readRoutingTags('[model: qwen3:32b] Sum up').model, 'qwen3:32b');
-    assert.equal(readRoutingTags('[model: claude-opus-5-5[1m]] Plan').model, 'claude-opus-5-5[1m]');
+    assert.equal(readRoutingTags('[model: claude-opus-5-6[1m]] Plan').model, 'claude-opus-5-6[1m]');
 
     assert.equal(fitEffort('ultra', ['low', 'medium', 'high']), 'high');
     assert.equal(fitEffort('none', ['low', 'medium']), 'low');
@@ -483,7 +483,7 @@ describe('model preferences and source order', () => {
 
   it('lets an explicit model use a compatible executor when it has no assignment', () => {
     const scheme = taggedScheme();
-    const opus = 'claude-opus-5-5';
+    const opus = 'claude-opus-5-6';
     scheme.rules.selection.models.push({ model: opus, tags: ['длинные тексты'] });
     const state = { ...makeModelData(), now: 1_000_000 };
 
@@ -505,7 +505,7 @@ describe('model preferences and source order', () => {
     const scheme = taggedScheme('priority');
     const sonnet = scheme.subagents.levels[3].executors[0];
     sonnet.model = 'sonnet';
-    sonnet.models = ['claude-opus-5-5'];
+    sonnet.models = ['claude-opus-5-6'];
     scheme.rules.selection.models.shift();
     const state = { ...makeModelData(), now: 1_000_000 };
 
@@ -518,7 +518,7 @@ describe('model preferences and source order', () => {
     assert.equal(lead.executor, sonnet.id);
     assert.equal(lead.model, 'claude-sonnet-5-5');
     assert.equal(planRoute(scheme, { model: 'sonnet' }, state).reason, 'model-not-offered');
-    assert.equal(planRoute(scheme, { model: 'opus' }, state).model, 'claude-opus-5-5');
+    assert.equal(planRoute(scheme, { model: 'opus' }, state).model, 'claude-opus-5-6');
 
     const strata = scheme.subagents.levels[2].executors[0];
     strata.model = 'strata/qwen4';
@@ -684,11 +684,11 @@ describe('rules shared by both routers', () => {
       const route = planRoute(scheme([pinned]), { model, allowModelFallback: false }, state);
       assert.equal(route.model, 'local');
     }
-    const stale = card('claude-local', 'claude-code', 'strata', 'local', { models: ['claude-opus-5-5'] });
+    const stale = card('claude-local', 'claude-code', 'strata', 'local', { models: ['claude-opus-5-6'] });
     const named = planRoute(scheme([stale]), { model: 'opus', allowModelFallback: false }, state);
     assert.equal(named.ok, false);
     assert.equal(named.reason, 'model-not-offered');
-    const auto = planRoute(scheme([card('claude-local', 'claude-code', 'strata', 'claude-opus-5-5')]), {}, state);
+    const auto = planRoute(scheme([card('claude-local', 'claude-code', 'strata', 'claude-opus-5-6')]), {}, state);
     assert.equal(auto.model, 'local');
 
     const codexApi = card('codex-api', 'codex', 'router', 'gpt-6.2-sol');
@@ -722,7 +722,7 @@ describe('rules shared by both routers', () => {
   });
 
   it('shares Claude marks across context sizes, preferring the current key', () => {
-    const base = 'claude-opus-5-5';
+    const base = 'claude-opus-5-6';
     for (const [model, key] of [[base, base + '[1m]'], ['opus[1m]', base]]) {
       const config = scheme([card('opus', 'claude-code', 'anthropic', model)]);
       const models = { [key]: { exhaustedUntil: 5000, estimated: true } };
@@ -813,7 +813,7 @@ describe('rules shared by both routers', () => {
       card('opus', 'claude-code', 'anthropic', 'opus'),
       card('agy', 'antigravity', 'google', 'gemini-4-neon-high'),
     ], { selection: { mode: 'priority', models: [{ model: 'opus' }, { model: 'gemini-4-neon-high' }] } });
-    const state = { ...makeModelData(), now: 10_000, gatewayExhausted: { 'claude-opus-5-5': 15 } };
+    const state = { ...makeModelData(), now: 10_000, gatewayExhausted: { 'claude-opus-5-6': 15 } };
     const route = planRoute(config, {}, state);
     assert.equal(route.executor, 'agy');
     assert.equal(route.routingSkipped[0].resetsAt, 15_000);
@@ -826,7 +826,7 @@ describe('rules shared by both routers', () => {
       card('opus', 'claude-code', 'anthropic', 'opus'),
       card('agy', 'antigravity', 'google', 'gemini-4-neon-high'),
     ];
-    const usage = { sources: {}, models: { 'claude-opus-5-5': { exhaustedUntil: now + 60_000 } } };
+    const usage = { sources: {}, models: { 'claude-opus-5-6': { exhaustedUntil: now + 60_000 } } };
     const legacy = planRoute(scheme(executors), {}, { ...makeModelData(), now, usage });
     assert.equal(legacy.executor, 'agy');
     assert.equal(legacy.skipped[0].reason, 'model-exhausted');
@@ -836,7 +836,7 @@ describe('rules shared by both routers', () => {
       models: [
         { model: 'opus', tags: ['сюжет'] },
         { model: 'gemini-4-neon-high', tags: ['поиск'] },
-        { model: 'claude-opus-5-5', tags: ['режиссура', 'Сюжет'], strong: 'Диалоги' },
+        { model: 'claude-opus-5-6', tags: ['режиссура', 'Сюжет'], strong: 'Диалоги' },
       ],
     };
     const opts = { ...makeModelData(), scheme: scheme(executors, { selection }), usage: {}, skipPreRunProbe: true };
@@ -844,7 +844,7 @@ describe('rules shared by both routers', () => {
     assert.equal(catalog.executor, 'opus');
     const { models } = await readSelectionCatalog({}, opts);
     assert.deepEqual(models, [
-      { model: 'claude-opus-5-5', tags: ['сюжет', 'режиссура'], strong: 'Диалоги' },
+      { model: 'claude-opus-5-6', tags: ['сюжет', 'режиссура'], strong: 'Диалоги' },
       { model: 'gemini-4-neon-high', tags: ['поиск'] },
     ]);
   });

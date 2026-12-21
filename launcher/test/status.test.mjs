@@ -148,7 +148,7 @@ describe('status probes, mapping, and running agents', () => {
       );
       await fs.writeFile(
         path.join(dir, '.claude', 'codex-subagents', 'claude-limits.json'),
-        JSON.stringify({ 'claude-opus-5-5': now + 600_000 }),
+        JSON.stringify({ 'claude-opus-5-6': now + 600_000 }),
         'utf8',
       );
 
@@ -305,7 +305,7 @@ describe('status probes, mapping, and running agents', () => {
 
       assert.equal(st.sources.anthropic.ok, false);
       assert.equal(st.sources.anthropic.error, 'нет данных');
-      assert.ok(st.sources.anthropic.models['claude-opus-5-5']);
+      assert.ok(st.sources.anthropic.models['claude-opus-5-6']);
 
       assert.equal(st.sources.strata.ok, true);
       assert.equal(st.sources.strata.model, 'custom-model-35b');

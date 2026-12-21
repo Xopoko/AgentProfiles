@@ -40,7 +40,7 @@ describe('applyOrchestrators edits only its keys and managed block', () => {
             source: 'anthropic',
             models: [
               { model: 'claude-fable-5-2', off: true },
-              { model: 'claude-opus-5-5' },
+              { model: 'claude-opus-5-6' },
               { model: 'claude-sonnet-5-5' },
             ],
           },
@@ -49,10 +49,10 @@ describe('applyOrchestrators edits only its keys and managed block', () => {
 
       const res1 = await applyOrchestrators(scheme, { home: dir, env: { USERPROFILE: dir }, userEnv: {} });
       assert.equal(res1.changed.length, 1);
-      assert.deepEqual(res1.changed[0].changes, ['model=claude-opus-5-5']);
+      assert.deepEqual(res1.changed[0].changes, ['model=claude-opus-5-6']);
 
       const updated = JSON.parse(await fs.readFile(settingsPath, 'utf8'));
-      assert.equal(updated.model, 'claude-opus-5-5');
+      assert.equal(updated.model, 'claude-opus-5-6');
       assert.deepEqual(updated.env, { CODEX_SUBAGENTS_SANDBOX: 'full-access' });
       assert.deepEqual(updated.permissions, { allow: ['Read'] });
 
@@ -240,11 +240,11 @@ describe('saveScheme applies only orchestrator changes', () => {
       const changed = structuredClone(first.scheme);
       const claude = changed.orchestrators.find((o) => o.agent === 'claude-code');
       claude.off = false;
-      claude.models = [{ model: 'claude-opus-5-5' }, ...claude.models.filter((m) => m.model !== 'claude-opus-5-5')];
+      claude.models = [{ model: 'claude-opus-5-6' }, ...claude.models.filter((m) => m.model !== 'claude-opus-5-6')];
       const second = await saveScheme(changed, first.etag, ctx);
       assert.equal(second.status, 200);
       const settings = JSON.parse(await fs.readFile(settingsPath, 'utf8'));
-      assert.equal(settings.model, 'claude-opus-5-5');
+      assert.equal(settings.model, 'claude-opus-5-6');
       assert.equal(settings.theme, 'dark');
     } finally {
       await fs.rm(dir, { recursive: true, force: true });

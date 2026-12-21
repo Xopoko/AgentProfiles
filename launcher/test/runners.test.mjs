@@ -1087,7 +1087,7 @@ describe('runner results and agent turns', () => {
         sources: [{ id: 'anthropic', kind: 'subscription', vendor: 'anthropic', name: 'Claude' }],
         subagents: { enabled: true, sandbox: 'full-access', levels: [{ id: 'l1', executors: [
           { id: 'sonnet', agent: 'claude-code', source: 'anthropic', model: 'sonnet' },
-          { id: 'opus', agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-5' },
+          { id: 'opus', agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-6' },
         ] }] },
       };
       const opts = { home: dir, env: { USERPROFILE: dir }, userEnv: {}, now: () => now, scheme, defaultCwd: dir, skipPreRunProbe: true };
@@ -1159,7 +1159,7 @@ describe('runner results and agent turns', () => {
         sources: [{ id: 'anthropic', kind: 'subscription', vendor: 'anthropic', name: 'Claude' }],
         subagents: { enabled: true, levels: [{ id: 'l1', executors: [
           { id: 'first', agent: 'claude-code', source: 'anthropic', model: 'sonnet' },
-          { id: 'second', agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-5[1m]', bypassPermissions: true },
+          { id: 'second', agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-6[1m]', bypassPermissions: true },
         ] }] },
       },
       customRunner: async ({ executor }, opts) => {
@@ -1181,7 +1181,7 @@ describe('runner results and agent turns', () => {
       ['second', 'full-access'], ['first', 'workspace-write'],
     ]);
     assert.deepEqual((await readUsage(opts)).models, {
-      'claude-opus-5-5': { estimated: true, exhaustedUntil: opts.now() + 1_800_000 },
+      'claude-opus-5-6': { estimated: true, exhaustedUntil: opts.now() + 1_800_000 },
     });
   });
 

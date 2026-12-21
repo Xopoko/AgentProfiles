@@ -20,7 +20,7 @@ const catalog = {
   agents: ['codex', 'claude-code', 'antigravity', 'copilot', 'opencode'].map((id) => ({ id, name: id, installed: true })),
   models: [
     { id: 'gpt-6.3-astra', label: 'Astra 6.3', vendor: 'openai', efforts: ['low', 'medium', 'high', 'xhigh'] },
-    { id: 'claude-opus-5-5', label: 'Opus 5.5', vendor: 'anthropic', efforts: ['low', 'medium', 'high', 'max'] },
+    { id: 'claude-opus-5-6', label: 'Opus 5.6', vendor: 'anthropic', efforts: ['low', 'medium', 'high', 'max'] },
     { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon', vendor: 'google', efforts: ['low', 'high'] },
     { id: 'qwen4', label: 'Qwen 4', vendor: 'local', efforts: [] },
   ],
@@ -89,7 +89,7 @@ test('a paused model keeps its fallback role and an off source is not picked as 
   const draft = scheme([
     { id: 'a', agent: 'codex', source: 'openai-second', model: 'gpt-6.3-astra', off: true },
     { id: 'g', agent: 'antigravity', source: 'google', model: 'gemini-4-neon-high' },
-    { id: 'o', agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-5' },
+    { id: 'o', agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-6' },
   ], { mode: 'lead', fallback: 'gpt-6.3-astra', models: [] });
   expect(updateSelection(draft).fallback).toBe('gpt-6.3-astra');
 
@@ -97,28 +97,28 @@ test('a paused model keeps its fallback role and an off source is not picked as 
   draft.subagents.levels[0].executors.shift();
   const profiles = buildProfiles(draft);
   expect(profiles.find((p) => p.model === 'gemini-4-neon-high')).toMatchObject({ enabled: true, available: false });
-  expect(updateSelection(draft).fallback).toBe('claude-opus-5-5');
+  expect(updateSelection(draft).fallback).toBe('claude-opus-5-6');
 });
 
 test('an alias profile merges into its catalog model and keeps the first position', () => {
   const draft = scheme([
-    { id: 'o', agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-5' },
+    { id: 'o', agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-6' },
     { id: 'a', agent: 'codex', source: 'openai-second', model: 'gpt-6.3-astra' },
   ], {
     mode: 'priority',
     models: [
       { model: 'opus', tags: ['сюжет'], strong: 'Диалоги' },
       { model: 'gpt-6.3-astra', tags: ['код'] },
-      { model: 'claude-opus-5-5', tags: ['Сюжет', 'режиссура'] },
+      { model: 'claude-opus-5-6', tags: ['Сюжет', 'режиссура'] },
     ],
   });
   const { models } = updateSelection(draft);
-  expect(models.map((m) => m.model)).toEqual(['claude-opus-5-5', 'gpt-6.3-astra']);
+  expect(models.map((m) => m.model)).toEqual(['claude-opus-5-6', 'gpt-6.3-astra']);
   expect(models[0]).toMatchObject({ tags: ['сюжет', 'режиссура'], strong: 'Диалоги' });
 
   const long = scheme([], {
     mode: 'priority',
-    models: [{ model: 'opus', strong: 'а'.repeat(1500) }, { model: 'claude-opus-5-5', strong: 'б'.repeat(1500) }],
+    models: [{ model: 'opus', strong: 'а'.repeat(1500) }, { model: 'claude-opus-5-6', strong: 'б'.repeat(1500) }],
   });
   expect(updateSelection(long).models[0].strong).toHaveLength(2000);
 });
@@ -130,7 +130,7 @@ test('profiles skip broken executor entries', () => {
 });
 
 test('a source change drops allowed models and effort the new source cannot run', () => {
-  const ex = { id: 'o', agent: 'claude-code', source: 'strata', model: 'claude-opus-5-5', effort: 'max', models: ['claude-opus-5-5'] };
+  const ex = { id: 'o', agent: 'claude-code', source: 'strata', model: 'claude-opus-5-6', effort: 'max', models: ['claude-opus-5-6'] };
   fitExecutor(ex, sources[3], catalog);
   expect(ex).toMatchObject({ model: 'local', models: ['local'] });
   expect(ex.effort).toBeUndefined();
@@ -139,12 +139,12 @@ test('a source change drops allowed models and effort the new source cannot run'
 test('picking a model the card cannot run moves it to a pairing that can', () => {
   const draft = scheme([
     { id: 'codex-second', agent: 'codex', source: 'openai-second', model: 'gpt-6.3-astra', effort: 'xhigh', clean: true, models: ['gpt-6.3-astra'] },
-    { id: 'opus', agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-5', off: true },
+    { id: 'opus', agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-6', off: true },
   ]);
-  const result = retargetExecutor(draft, 'codex-second', 'claude-opus-5-5', catalog);
-  expect(result).toEqual({ agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-5', switched: true, ok: true });
+  const result = retargetExecutor(draft, 'codex-second', 'claude-opus-5-6', catalog);
+  expect(result).toEqual({ agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-6', switched: true, ok: true });
   const ex = draft.subagents.levels[0].executors[0];
-  expect(ex).toMatchObject({ agent: 'claude-code', source: 'anthropic', effort: 'high', models: ['claude-opus-5-5'] });
+  expect(ex).toMatchObject({ agent: 'claude-code', source: 'anthropic', effort: 'high', models: ['claude-opus-5-6'] });
   expect(ex.clean).toBeUndefined();
 
   expect(retargetExecutor(draft, 'codex-second', 'gemini-4-neon-high', catalog)).toMatchObject({
@@ -170,10 +170,10 @@ test('retarget planner previews every route without mutating the scheme and agre
         'openai-off': [{ id: 'gpt-6.2-sol', efforts: ['high'] }],
       },
       'claude-code': {
-        anthropic: [{ id: 'claude-opus-5-5', efforts: ['high', 'max'] }, { id: 'claude-sonnet-5-5', efforts: ['high'] }],
+        anthropic: [{ id: 'claude-opus-5-6', efforts: ['high', 'max'] }, { id: 'claude-sonnet-5-5', efforts: ['high'] }],
         strata: [{ id: 'local' }],
       },
-      antigravity: { google: [{ id: 'gemini-4-neon-high' }, { id: 'claude-opus-5-5' }] },
+      antigravity: { google: [{ id: 'gemini-4-neon-high' }, { id: 'claude-opus-5-6' }] },
       copilot: { strata: [{ id: 'qwen4' }, { id: 'hidden-local', hidden: true }] },
       freehand: { strata: [{ id: 'qwen4-35b-a3b' }] },
     },
@@ -183,8 +183,8 @@ test('retarget planner previews every route without mutating the scheme and agre
       id: 'codex-second', agent: 'codex', source: 'openai-second', model: 'gpt-6.3-astra',
       effort: 'xhigh', clean: true, bypassPermissions: true, models: ['gpt-6.3-astra'],
     },
-    { id: 'opus-off', agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-5', off: true },
-    { id: 'opus-active', agent: 'antigravity', source: 'google', model: 'claude-opus-5-5' },
+    { id: 'opus-off', agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-6', off: true },
+    { id: 'opus-active', agent: 'antigravity', source: 'google', model: 'claude-opus-5-6' },
     { id: 'sonnet-alias', agent: 'claude-code', source: 'anthropic', model: 'sonnet', off: true },
   ]);
   draft.sources.push({ id: 'openai-off', kind: 'subscription', vendor: 'openai', name: 'Off', off: true });
@@ -194,7 +194,7 @@ test('retarget planner previews every route without mutating the scheme and agre
   for (const [model, agent, source] of [
     ['gpt-6.3-astra', 'codex', 'openai-second'],
     ['gpt-7-mini', 'codex', 'openai-second'],
-    ['claude-opus-5-5', 'antigravity', 'google'],
+    ['claude-opus-5-6', 'antigravity', 'google'],
     ['claude-sonnet-5-5', 'claude-code', 'anthropic'],
     ['gpt-6.2-sol', 'codex', 'openai-off'],
     ['gemini-4-neon-high', 'antigravity', 'google'],
@@ -222,8 +222,8 @@ test('retarget planner previews every route without mutating the scheme and agre
 test('a new card offers the model on its own vendor agent first', () => {
   const sorted = { ...catalog, agents: [...catalog.agents].sort((a, b) => a.id.localeCompare(b.id)) };
   const pairs = (model) => availableBindings(model, scheme([]), sorted).map((p) => p.agent + ':' + p.source.id);
-  expect(pairs('claude-opus-5-5')[0]).toBe('claude-code:anthropic');
-  expect(pairs('claude-opus-5-5')).toContain('antigravity:google');
+  expect(pairs('claude-opus-5-6')[0]).toBe('claude-code:anthropic');
+  expect(pairs('claude-opus-5-6')).toContain('antigravity:google');
   expect(pairs('gpt-6.3-astra')[0]).toBe('codex:openai-second');
 });
 
@@ -231,7 +231,7 @@ test.describe('Codex models stay with their account', () => {
   const fresh = { id: 'openai-fresh', kind: 'subscription', vendor: 'openai', name: 'Fresh', home: '/fresh' };
   const nested = (codex, rest = {}) => normalizeCatalog({
     agents: Object.fromEntries(['codex', 'claude-code', 'antigravity', 'copilot'].map((id) => [id, { id, installed: true }])),
-    models: { codex, 'claude-code': { anthropic: [{ id: 'claude-opus-5-5' }] }, copilot: { github: [{ id: 'auto' }] }, ...rest },
+    models: { codex, 'claude-code': { anthropic: [{ id: 'claude-opus-5-6' }] }, copilot: { github: [{ id: 'auto' }] }, ...rest },
   });
   const pairs = (model, cat, source = fresh) => availableBindings(model, { ...scheme([]), sources: [source] }, cat)
     .map((p) => p.agent + ':' + p.source.id);
@@ -284,9 +284,9 @@ test.describe('Codex models stay with their account', () => {
   });
 
   test('a card moved to an account without models never gets an empty model', () => {
-    const ex = { id: 'o', agent: 'codex', source: fresh.id, model: 'claude-opus-5-5' };
+    const ex = { id: 'o', agent: 'codex', source: fresh.id, model: 'claude-opus-5-6' };
     fitExecutor(ex, fresh, nested({ 'openai-fresh': [], 'openai-second': [{ id: 'gpt-6.2-sol' }] }));
-    expect(ex.model).toBe('claude-opus-5-5');
+    expect(ex.model).toBe('claude-opus-5-6');
   });
 
   test('a missing home, a filled list and other accounts keep the strict rule', () => {

@@ -5,7 +5,7 @@ import { selectLocally } from '../core/local-selector.mjs';
 
 const candidates = [
   { model: 'gpt-6.3-astra', tags: ['код', 'тесты'], strong: 'Отладка', avoid: 'Пересказ' },
-  { model: 'claude-opus-5-5', tags: ['режиссура'] },
+  { model: 'claude-opus-5-6', tags: ['режиссура'] },
 ];
 function example() {
   return {

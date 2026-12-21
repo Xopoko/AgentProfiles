@@ -314,7 +314,7 @@ describe('personal reserve', () => {
         sources: {}, models: { 'antigravity:claude-gpt': { exhaustedUntil: future } },
       }));
       await fs.mkdir(path.dirname(ctx.legacyClaudeLimitsPath), { recursive: true });
-      await fs.writeFile(ctx.legacyClaudeLimitsPath, JSON.stringify({ 'claude-opus-5-5': future }));
+      await fs.writeFile(ctx.legacyClaudeLimitsPath, JSON.stringify({ 'claude-opus-5-6': future }));
       const live = await status({ ...ctx, scheme });
       assert.equal(live.sources.google.quotaGroups.gemini.reserve.blocked, false);
       assert.equal(live.sources.google.quotaGroups['claude-gpt'].exhaustedUntil, new Date(future).toISOString());

@@ -20,7 +20,7 @@ function run(i, extra = {}) {
 }
 
 const team = (extra = {}) => ({
-  id: 'chat', model: 'claude-opus-5-5', startedAt: iso(AT - 3600_000), project: 'AgentProfiles', cwd: 'D:\\Examples\\AgentProfiles',
+  id: 'chat', model: 'claude-opus-5-6', startedAt: iso(AT - 3600_000), project: 'AgentProfiles', cwd: 'D:\\Examples\\AgentProfiles',
   usage: { fresh: 100_000, cached: 2_000_000, output: 20_000 }, compactions: 2,
   compactionUsage: { fresh: 30_000, cached: 0, output: 5_000 },
   workers: [
@@ -48,7 +48,7 @@ test('a chat shows its spend by performer, reuse, phases and denials', async ({ 
   const chat = card(page);
   await expect(chat.locator('.tu-total')).toHaveText(/^400\sтыс\. новых токенов2,5\sмлн из кэша$/);
   const legend = chat.getByRole('list', { name: 'Расход по исполнителям' }).getByRole('listitem');
-  await expect(legend).toHaveText([/Opus 5\.5Primary Agent120\sтыс\.$/, /Sol 6\.2×3240\sтыс\.$/, /Gemini 4 Neon×240\sтыс\.$/]);
+  await expect(legend).toHaveText([/Opus 5\.6Primary Agent120\sтыс\.$/, /Sol 6\.2×3240\sтыс\.$/, /Gemini 4 Neon×240\sтыс\.$/]);
   await expect(chat.locator('.tu-bar .is-unknown')).toHaveCount(0);
   await expect(chat.locator('.tu-facts > span')).toHaveText([
     '5 субагентов', 'повторно 2 из 5 сессий, 3 продолжения', 'этапы: разработка 3, ревью 2',
@@ -73,7 +73,7 @@ test('unknown and partly measured spend never reads as zero or as a full sum', a
     team({ id: 'unknown', startedAt: iso(AT - 2 * 3600_000), usage: null, compactionUsage: null, compactions: null,
       workers: [{ model: 'gpt-6.2-sol', count: 1, measured: 0, usage: null }], total: 1, reused: 0, followUps: 0,
       phases: [], permissions: { denied: 0, recovered: 0, unresolved: 0, unknown: 0 } }),
-    { id: 'old', model: 'claude-opus-5-5', startedAt: iso(AT - 3 * 3600_000), workers: [{ model: 'gpt-6.2-sol', count: 2 }], total: 2 },
+    { id: 'old', model: 'claude-opus-5-6', startedAt: iso(AT - 3 * 3600_000), workers: [{ model: 'gpt-6.2-sol', count: 2 }], total: 2 },
   ] });
 
   const partial = card(page, 'partial');

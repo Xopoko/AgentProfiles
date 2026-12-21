@@ -131,7 +131,7 @@ it('only runs a trusted local start hook on demand and releases capacity on star
 
 it('uses one Gemini pool for different efforts and accounts, including migration from Claude', async t => {
   const opts = await fixture(t);
-  const opus = 'claude-opus-5-5';
+  const opus = 'claude-opus-5-6';
   const neon = 'gemini-4-neon-high';
   const sub = opts.scheme.subagents;
   delete opts.scheme.rules.selection;

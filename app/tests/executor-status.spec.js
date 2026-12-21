@@ -132,7 +132,7 @@ test('a missing agent, a blocking account problem and a guessed reset are told a
   expect(executorStatus(codex, openai, { ok: false, problem: 'timeout' }, now)).toMatchObject({ kind: 'unknown', title: 'Не ответил вовремя' });
   const guessed = { ...healthy, exhaustedUntil: future, exhaustedEstimated: true };
   expect(executorStatus(codex, { id: 'a', ...openai }, guessed, now)).toMatchObject({ kind: 'exhausted', estimated: true });
-  expect(executorStatus({ agent: 'claude-code', model: 'claude-opus-5-5' }, { vendor: 'openrouter', kind: 'api' }, healthy, now))
+  expect(executorStatus({ agent: 'claude-code', model: 'claude-opus-5-6' }, { vendor: 'openrouter', kind: 'api' }, healthy, now))
     .toMatchObject({ kind: 'unavailable', reason: 'unsupported-source' });
 });
 

@@ -360,7 +360,7 @@ describe('saving never loses someone else\'s change', () => {
       await fs.writeFile(settingsPath, '{broken');
       const scheme = validScheme(tmp.home);
       delete scheme.sources[0].resets;
-      scheme.orchestrators[0].models = [{ model: 'claude-opus-5-5' }];
+      scheme.orchestrators[0].models = [{ model: 'claude-opus-5-6' }];
       const first = await saveScheme(scheme, 'none', tmp);
       assert.equal(first.status, 200);
       assert.match(first.applyError, /не применены/);
@@ -372,7 +372,7 @@ describe('saving never loses someone else\'s change', () => {
       const second = await saveScheme(scheme, first.etag, tmp);
       assert.equal(second.status, 200);
       assert.equal(second.applyError, undefined);
-      assert.equal(JSON.parse(await fs.readFile(settingsPath, 'utf8')).model, 'claude-opus-5-5');
+      assert.equal(JSON.parse(await fs.readFile(settingsPath, 'utf8')).model, 'claude-opus-5-6');
     } finally {
       await tmp.cleanup();
     }
@@ -388,10 +388,10 @@ describe('saving never loses someone else\'s change', () => {
       const scheme = validScheme(tmp.home);
       delete scheme.sources[0].resets;
       scheme.orchestrators[1].off = false;
-      scheme.orchestrators[0].models = [{ model: 'claude-opus-5-5' }];
+      scheme.orchestrators[0].models = [{ model: 'claude-opus-5-6' }];
       const first = await saveScheme(scheme, 'none', tmp);
       assert.match(first.applyError, /orchestration/);
-      assert.equal(JSON.parse(await fs.readFile(settingsPath, 'utf8')).model, 'claude-opus-5-5');
+      assert.equal(JSON.parse(await fs.readFile(settingsPath, 'utf8')).model, 'claude-opus-5-6');
 
       await fs.writeFile(settingsPath, '{"model":"claude-sonnet-5-5"}');
       scheme.rules.guide = 'Next edit.';

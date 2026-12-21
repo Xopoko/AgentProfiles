@@ -76,7 +76,7 @@ The mod streams a progress heartbeat once a minute to prevent the engine's 10-mi
 SendMessage follow-ups continue the same Codex thread or Copilot session, including after a restart when its saved report is available.
 Reports on disk keep the task, answer, working directory, harness and thread or session ID.
 
-See the [reference](plugins/subagents-on-codex/README.md#how-it-works) for routing and result delivery.
+The `opus` alias selects Opus 5.6 (`claude-opus-5-6`). See the [reference](plugins/subagents-on-codex/README.md#how-it-works) for routing and result delivery.
 
 ## Safety and data
 

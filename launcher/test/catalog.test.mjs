@@ -171,6 +171,8 @@ describe('catalog and humanModelName', () => {
 
       assert.equal(cat.models['claude-code'].anthropic.length, 4);
       assert.equal(cat.models['claude-code'].anthropic[0].name, 'Fable 5.2');
+      const opus = cat.models['claude-code'].anthropic.filter(({ id }) => id.startsWith('claude-opus-'));
+      assert.deepEqual(opus, [{ id: 'claude-opus-5-6', name: 'Opus 5.6' }]);
       assert.equal(cat.models['claude-code'].strata[0].wireModel, 'custom-model-35b');
 
       assert.equal(cat.models.antigravity.google.length, 2);

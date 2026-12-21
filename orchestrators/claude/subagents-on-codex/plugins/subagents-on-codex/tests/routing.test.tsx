@@ -1246,28 +1246,28 @@ check('an account whose usage is spent is skipped before Codex runs on it', asyn
 })
 
 check('a Claude model whose usage is spent hands the step to the next model, and later steps skip it', async (_, f) => {
-  await f.start({ CODEX_SUBAGENTS_CLAUDE_CHAIN: 'claude-fable-5-2,claude-opus-5-5,claude-sonnet-5-5' })
+  await f.start({ CODEX_SUBAGENTS_CLAUDE_CHAIN: 'claude-fable-5-2,claude-opus-5-6,claude-sonnet-5-5' })
   const usageFile = `${f.root}/.orchestration/usage.json`
   f.refusedModels.add('claude-fable-5-2')
   f.spentModels.add('claude-fable-5-2')
   const moved = await f.modelStep('claude-fable-5-2')
   expect(moved.result.answer).toBe('CLAUDE')
   expect(moved.chunks).toEqual([])
-  expect(f.engineSteps.map(s => s.model)).toEqual(['claude-fable-5-2', 'claude-opus-5-5'])
-  expect(f.toasts).toContain('Fable 5.2 usage is spent: going on with Opus 5.5.')
+  expect(f.engineSteps.map(s => s.model)).toEqual(['claude-fable-5-2', 'claude-opus-5-6'])
+  expect(f.toasts).toContain('Fable 5.2 usage is spent: going on with Opus 5.6.')
   expect(Object.keys(JSON.parse(f.files.get(usageFile) ?? '{}').models ?? {})).toEqual(['claude-fable-5-2'])
 
   // An agent's step, too, goes straight to the next model without asking the spent one again.
   await f.modelStep('fable', 'engine-fork')
-  expect(f.engineSteps.map(s => s.model).slice(2)).toEqual(['claude-opus-5-5'])
+  expect(f.engineSteps.map(s => s.model).slice(2)).toEqual(['claude-opus-5-6'])
   expect(f.probes).toEqual(['claude-fable-5-2'])
 
   // A failure other than a usage limit reaches the loop as it came.
-  f.refusedModels.add('claude-opus-5-5')
-  const failed = await f.modelStep('claude-opus-5-5')
+  f.refusedModels.add('claude-opus-5-6')
+  const failed = await f.modelStep('claude-opus-5-6')
   expect(failed.result.stopReason).toBeNull()
-  expect(f.engineSteps.map(s => s.model).slice(3)).toEqual(['claude-opus-5-5'])
-  expect(f.probes).toEqual(['claude-fable-5-2', 'claude-opus-5-5'])
+  expect(f.engineSteps.map(s => s.model).slice(3)).toEqual(['claude-opus-5-6'])
+  expect(f.probes).toEqual(['claude-fable-5-2', 'claude-opus-5-6'])
 
   // An agent never climbs to a model above its own, even a free one.
   f.refusedModels.add('claude-sonnet-5-5')
@@ -1279,20 +1279,20 @@ check('a Claude model whose usage is spent hands the step to the next model, and
 
 check('spent Claude models come from the shared file until their recheck, and the chain can be turned off', async (_, f) => {
   f.put(`${f.root}/.orchestration/usage.json`,
-    JSON.stringify({ sources: {}, models: { 'claude-fable-5-2': { exhaustedUntil: Date.now() + 600_000 }, 'claude-opus-5-5': { exhaustedUntil: Date.now() - 1 } } }))
-  await f.start({ CODEX_SUBAGENTS_CLAUDE_CHAIN: 'claude-fable-5-2,claude-opus-5-5,claude-sonnet-5-5' })
+    JSON.stringify({ sources: {}, models: { 'claude-fable-5-2': { exhaustedUntil: Date.now() + 600_000 }, 'claude-opus-5-6': { exhaustedUntil: Date.now() - 1 } } }))
+  await f.start({ CODEX_SUBAGENTS_CLAUDE_CHAIN: 'claude-fable-5-2,claude-opus-5-6,claude-sonnet-5-5' })
   await f.modelStep('claude-fable-5-2[1m]')
-  expect(f.engineSteps.map(s => s.model)).toEqual(['claude-opus-5-5[1m]'])
+  expect(f.engineSteps.map(s => s.model)).toEqual(['claude-opus-5-6[1m]'])
 
   // With every model spent, each move is announced and the last refusal reaches the loop.
-  for (const model of ['claude-opus-5-5', 'claude-sonnet-5-5']) {
+  for (const model of ['claude-opus-5-6', 'claude-sonnet-5-5']) {
     f.refusedModels.add(model)
     f.spentModels.add(model)
   }
-  const spent = await f.modelStep('claude-opus-5-5')
+  const spent = await f.modelStep('claude-opus-5-6')
   expect(spent.result.stopReason).toBeNull()
-  expect(f.engineSteps.map(s => s.model).slice(1)).toEqual(['claude-opus-5-5', 'claude-sonnet-5-5'])
-  expect(f.toasts).toContain('Opus 5.5 usage is spent: going on with Sonnet 5.5.')
+  expect(f.engineSteps.map(s => s.model).slice(1)).toEqual(['claude-opus-5-6', 'claude-sonnet-5-5'])
+  expect(f.toasts).toContain('Opus 5.6 usage is spent: going on with Sonnet 5.5.')
 
   await f.start({ CODEX_SUBAGENTS_CLAUDE_CHAIN: 'off' })
   const probes = f.probes.length
@@ -2589,7 +2589,7 @@ check('claude-code orchestrator chain in scheme.json is re-read before moving a 
       source: 'anthropic',
       models: [
         { model: 'claude-fable-5-2' },
-        { model: 'claude-opus-5-5', off: true },
+        { model: 'claude-opus-5-6', off: true },
         { model: 'claude-sonnet-5-5' },
       ],
     }],
@@ -2629,10 +2629,10 @@ check('claude-code orchestrator chain in scheme.json is re-read before moving a 
   expect(unconfigured.result.stopReason).toBeNull()
   expect(f.probes).toHaveLength(probes)
 
-  await f.start({ CODEX_SUBAGENTS_CLAUDE_CHAIN: 'claude-opus-5-5,claude-haiku-5-5' })
-  f.refusedModels.add('claude-opus-5-5')
-  f.spentModels.add('claude-opus-5-5')
-  const fromEnv = await f.modelStep('claude-opus-5-5')
+  await f.start({ CODEX_SUBAGENTS_CLAUDE_CHAIN: 'claude-opus-5-6,claude-haiku-5-5' })
+  f.refusedModels.add('claude-opus-5-6')
+  f.spentModels.add('claude-opus-5-6')
+  const fromEnv = await f.modelStep('claude-opus-5-6')
   expect(fromEnv.result.answer).toBe('CLAUDE')
   expect(f.engineSteps.at(-1)!.model).toBe('claude-haiku-5-5')
 })
@@ -2972,7 +2972,7 @@ check('usage.json migrates accounts.json and claude-limits.json once, recovers s
   f.put(lock, JSON.stringify({ at: Date.now() - 20_000 }))
   f.fileMtimes.set(lock, Date.now() - 20_000)
 
-  await f.start({ ...vars, CODEX_SUBAGENTS_FALLBACK: 'antigravity,copilot,local,claude', CODEX_SUBAGENTS_CLAUDE_CHAIN: 'claude-fable-5-2,claude-opus-5-5', ORCHESTRATION_HOME: customHome })
+  await f.start({ ...vars, CODEX_SUBAGENTS_FALLBACK: 'antigravity,copilot,local,claude', CODEX_SUBAGENTS_CLAUDE_CHAIN: 'claude-fable-5-2,claude-opus-5-6', ORCHESTRATION_HOME: customHome })
   expect(f.files.has(lock)).toBe(false)
   const migrated = JSON.parse(f.files.get(usagePath(f, customHome))!)
   expect(migrated.sources['openai-main'].exhaustedUntil).toBe(future)
@@ -2985,7 +2985,7 @@ check('usage.json migrates accounts.json and claude-limits.json once, recovers s
   await f.step(0, 'after-migrate')
   expect(f.calls[0]!.env?.CODEX_HOME).toBe(second)
   await f.modelStep('claude-fable-5-2')
-  expect(f.engineSteps.at(-1)!.model).toBe('claude-opus-5-5')
+  expect(f.engineSteps.at(-1)!.model).toBe('claude-opus-5-6')
 })
 
 check('rules section in prompt.compose includes syntax, guide and only models offered by enabled executors', async ($, f) => {
@@ -3045,18 +3045,18 @@ function preferenceScheme(f: Fixture, mode = 'lead') {
   return {
     version: 2,
     sources,
-    orchestrators: [{ id: 'claude', agent: 'claude-code', source: 'anthropic', off: false, models: [{ model: 'claude-opus-5-5' }] }],
+    orchestrators: [{ id: 'claude', agent: 'claude-code', source: 'anthropic', off: false, models: [{ model: 'claude-opus-5-6' }] }],
     subagents: { levels: [
       { id: 'l1', executors: [
         { id: 'codex-second', agent: 'codex', source: 'openai-second', model: 'gpt-6.3-astra' },
         { id: 'codex-main', agent: 'codex', source: 'openai-main', model: 'gpt-6.3-astra' },
       ] },
       { id: 'l2', executors: [
-        { id: 'claude-writes', agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-5', tasks: 'writers' },
+        { id: 'claude-writes', agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-6', tasks: 'writers' },
       ] },
     ] },
     rules: { selection: { mode, useNotes: true, fallback: 'gpt-6.3-astra', models: [
-      { model: 'claude-opus-5-5', tags: ['сюжет', 'режиссура'], strong: 'Сцены и диалоги', avoid: 'Логи' },
+      { model: 'claude-opus-5-6', tags: ['сюжет', 'режиссура'], strong: 'Сцены и диалоги', avoid: 'Логи' },
       { model: 'gpt-6.3-astra', tags: ['код', 'отладка'] },
     ] } },
   }
@@ -3147,13 +3147,13 @@ check('routing history preserves the full text of matching tags', async (_, f) =
 check('an explicit model stays strict and read-only routing excludes writer-only choices', async (_, f) => {
   f.put(schemePath(f), JSON.stringify(preferenceScheme(f)))
   await f.start()
-  await f.spawn({ subagentType: 'Explore', prompt: '[model: claude-opus-5-5] read files' }, 'strict')
+  await f.spawn({ subagentType: 'Explore', prompt: '[model: claude-opus-5-6] read files' }, 'strict')
   await f.step(0, 'strict')
   expect(f.calls).toEqual([])
   expect(f.engineSteps).toEqual([])
   expect(f.report('strict')).toContain('No permitted executor offers the requested model')
   expect(f.report('strict')).toContain('- Read only: true')
-  await f.spawn({ subagentType: 'Explore', prompt: '[route-model: claude-opus-5-5] read files' }, 'automatic')
+  await f.spawn({ subagentType: 'Explore', prompt: '[route-model: claude-opus-5-6] read files' }, 'automatic')
   await f.step(0, 'automatic')
   expect(option(f.calls[0]!.argv, '-m')).toBe('gpt-6.3-astra')
   expect(f.calls[0]!.argv).toContain('sandbox_mode="read-only"')
@@ -3237,7 +3237,7 @@ check('a shared-login alias uses its account reserve from a fresh matching snaps
     expect.objectContaining({ source: main.id, kind: 'skipped', reason: 'reserve-unknown' }),
   ]))
   expect(f.calls).toEqual([])
-  expect(f.engineSteps.at(-1)?.model).toBe('claude-opus-5-5')
+  expect(f.engineSteps.at(-1)?.model).toBe('claude-opus-5-6')
 })
 
 check('a fresh exhausted source is skipped at zero reserve and a stale reading is ignored', async (_, f) => {
@@ -3266,17 +3266,17 @@ check('a fresh exhausted source is skipped at zero reserve and a stale reading i
 
 check('a refused preferred native model falls back while a strict native request does not', async (_, f) => {
   f.put(schemePath(f), JSON.stringify(preferenceScheme(f)))
-  f.refusedModels.add('claude-opus-5-5')
-  f.spentModels.add('claude-opus-5-5')
+  f.refusedModels.add('claude-opus-5-6')
+  f.spentModels.add('claude-opus-5-6')
   await f.start()
-  await f.spawn({ prompt: '[route-model: claude-opus-5-5] suggest a scene' }, 'native-auto')
+  await f.spawn({ prompt: '[route-model: claude-opus-5-6] suggest a scene' }, 'native-auto')
   await f.step(0, 'native-auto')
-  expect(f.engineSteps.map(step => step.model)).toEqual(['claude-opus-5-5'])
+  expect(f.engineSteps.map(step => step.model)).toEqual(['claude-opus-5-6'])
   expect(option(f.calls[0]!.argv, '-m')).toBe('gpt-6.3-astra')
   expect(routingFrom(f.report('native-auto')).events).toEqual(expect.arrayContaining([
     expect.objectContaining({ kind: 'fallback', reason: 'model-exhausted' }),
   ]))
-  await f.spawn({ prompt: '[model: claude-opus-5-5] suggest a scene' }, 'native-strict')
+  await f.spawn({ prompt: '[model: claude-opus-5-6] suggest a scene' }, 'native-strict')
   await f.step(0, 'native-strict')
   expect(f.calls.length).toBe(1)
   expect(f.report('native-strict')).toContain('- Status: failed')
@@ -3288,7 +3288,7 @@ check('native Claude cannot launch under a different configured account', async 
   scheme.orchestrators[0]!.source = 'other-claude'
   f.put(schemePath(f), JSON.stringify(scheme))
   await f.start()
-  await f.spawn({ prompt: '[model: claude-opus-5-5] suggest a scene' })
+  await f.spawn({ prompt: '[model: claude-opus-5-6] suggest a scene' })
   await f.step()
   expect(f.engineSteps).toEqual([])
   expect(f.calls).toEqual([])
@@ -3300,23 +3300,23 @@ check('read-only scheme mode permits native Claude only when the engine already 
   f.put(schemePath(f), JSON.stringify({
     ...scheme,
     subagents: { sandbox: 'read-only', levels: [{ id: 'l1', executors: [
-      { id: 'claude-reads', agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-5' },
+      { id: 'claude-reads', agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-6' },
     ] }] },
   }))
   await f.start()
-  await f.spawn({ prompt: '[model: claude-opus-5-5] read' }, 'default-mode')
+  await f.spawn({ prompt: '[model: claude-opus-5-6] read' }, 'default-mode')
   await f.step(0, 'default-mode')
   expect(f.engineSteps).toEqual([])
   expect(f.report('default-mode')).toContain('No permitted executor')
-  await f.spawn({ prompt: '[model: claude-opus-5-5] read', permissionMode: 'plan' }, 'plan-mode')
+  await f.spawn({ prompt: '[model: claude-opus-5-6] read', permissionMode: 'plan' }, 'plan-mode')
   await f.step(0, 'plan-mode')
-  expect(f.engineSteps.at(-1)?.model).toBe('claude-opus-5-5')
+  expect(f.engineSteps.at(-1)?.model).toBe('claude-opus-5-6')
   expect(f.report('plan-mode')).toContain('- Read only: true')
   expect(f.report('default-mode')).toContain('"reason":"read-only"')
   f.put(f.root + '/project/.claude/agents/reader.md', '---\ntools: Read, Grep\n---')
   await f.spawn({ subagentType: 'reader', prompt: '[effort: minimal] read' }, 'reader-mode')
   await f.step(0, 'reader-mode')
-  expect(f.engineSteps.at(-1)).toMatchObject({ model: 'claude-opus-5-5', effort: 'low' })
+  expect(f.engineSteps.at(-1)).toMatchObject({ model: 'claude-opus-5-6', effort: 'low' })
 })
 
 check('the global switch releases the leader and new Agent calls until re-enabled', async ($, f) => {
@@ -3478,13 +3478,13 @@ check('local selection sends the task over loopback and falls back on invalid ID
   const scheme = preferenceScheme(f, 'local')
   f.put(schemePath(f), JSON.stringify(scheme))
   f.localModel = 'local-model-35b'
-  f.localPick = JSON.stringify({ model: 'claude-opus-5-5', tags: ['сюжет'], reason: 'Финал сцены' })
+  f.localPick = JSON.stringify({ model: 'claude-opus-5-6', tags: ['сюжет'], reason: 'Финал сцены' })
   await f.start()
   await f.spawn({ prompt: 'Вот сцена. Придумай финал' }, 'local-selected')
   await f.step(0, 'local-selected')
   expect(f.classifierRequests[0]?.input).toContain('Вот сцена. Придумай финал')
   expect(f.classifierRequests[0]?.input).toContain('local-model-35b')
-  expect(f.engineSteps.at(-1)?.model).toBe('claude-opus-5-5')
+  expect(f.engineSteps.at(-1)?.model).toBe('claude-opus-5-6')
   expect(f.report('local-selected')).toContain('- Status: completed')
   expect(routingFrom(f.report('local-selected')).selection).toMatchObject({ mode: 'local', tags: ['сюжет'] })
   f.localPick = JSON.stringify({ model: 'not-offered' })
@@ -3512,7 +3512,7 @@ check('long task descriptions keep the run metadata in the report header', async
   f.put(schemePath(f), JSON.stringify(preferenceScheme(f)))
   await f.start()
   const description = 'Длинное описание '.repeat(700)
-  for (const [id, model] of [['preview-codex', 'gpt-6.3-astra'], ['preview-claude', 'claude-opus-5-5']]) {
+  for (const [id, model] of [['preview-codex', 'gpt-6.3-astra'], ['preview-claude', 'claude-opus-5-6']]) {
     const prompt = 'Do the full task. '.repeat(70)
     await f.spawn({ description, prompt: '[model: ' + model + '] ' + prompt }, id)
     await f.step(0, id)
@@ -3630,7 +3630,7 @@ function levelsScheme(f: Fixture, levels: object[]) {
   const { rules: _rules, subagents: _subagents, ...scheme } = preferenceScheme(f)
   return { ...scheme, subagents: { levels } }
 }
-const opusCard = { id: 'claude-opus', agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-5' }
+const opusCard = { id: 'claude-opus', agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-6' }
 const astraCard = { id: 'codex-main', agent: 'codex', source: 'openai-main', model: 'gpt-6.3-astra' }
 
 // Codex, Antigravity and Copilot cards, one a level; `bypass` is each card's raw bypassPermissions.
@@ -3778,7 +3778,7 @@ function limitScheme(f: Fixture, cards: object[], modelLimits?: unknown, subagen
 
 for (const [card, key] of [
   [astraCard, 'gpt-6.3-astra'], [geminiCard, 'gemini-4-neon'], [copilotCard, 'vendor/cloud:1'],
-  [{ ...opusCard, model: 'Claude-Opus-5-5[1m]' }, 'claude-opus-5-5'],
+  [{ ...opusCard, model: 'Claude-Opus-5-6[1m]' }, 'claude-opus-5-6'],
 ] as const) {
   check(`the model limit of ${key} is shared with other processes and never spends the next card`, async (_, f) => {
     const next = key === astraCard.model ? geminiCard : astraCard
@@ -4139,18 +4139,18 @@ check('levels mode runs native Claude only on the leader account and with engine
   const scheme = levelsScheme(f, [{ id: 'l1', executors: [opusCard] }, { id: 'l2', executors: [astraCard] }])
   f.put(schemePath(f), JSON.stringify({ ...scheme, subagents: { ...scheme.subagents, sandbox: 'read-only' } }))
   await f.start()
-  await f.spawn({ prompt: '[model: claude-opus-5-5] read' }, 'writer')
+  await f.spawn({ prompt: '[model: claude-opus-5-6] read' }, 'writer')
   await f.step(0, 'writer')
   expect(f.engineSteps).toEqual([])
   sandbox(f.calls[0]!.argv, 'read-only')
-  await f.spawn({ prompt: '[model: claude-opus-5-5] read', permissionMode: 'plan' }, 'planner')
+  await f.spawn({ prompt: '[model: claude-opus-5-6] read', permissionMode: 'plan' }, 'planner')
   await f.step(0, 'planner')
-  expect(f.engineSteps.map(step => step.model)).toEqual(['claude-opus-5-5'])
+  expect(f.engineSteps.map(step => step.model)).toEqual(['claude-opus-5-6'])
 
   scheme.sources.push({ id: 'other-claude', kind: 'subscription', vendor: 'anthropic', name: 'Other' })
   scheme.orchestrators[0]!.source = 'other-claude'
   f.put(schemePath(f), JSON.stringify(scheme))
-  await f.spawn({ prompt: '[model: claude-opus-5-5] write' }, 'other-account')
+  await f.spawn({ prompt: '[model: claude-opus-5-6] write' }, 'other-account')
   await f.step(0, 'other-account')
   expect(f.engineSteps).toHaveLength(1)
   expect(option(f.calls[1]!.argv, '-m')).toBe('gpt-6.3-astra')
@@ -4160,7 +4160,7 @@ check('a spent Claude model or a reserve sends a levels request on along the lev
   const scheme = levelsScheme(f, [{ id: 'l1', executors: [opusCard] }, { id: 'l2', executors: [astraCard] }])
   scheme.orchestrators[0]!.models.push({ model: 'claude-sonnet-5-5' })
   f.put(schemePath(f), JSON.stringify(scheme))
-  f.put(usagePath(f), JSON.stringify({ sources: {}, models: { 'claude-opus-5-5[1m]': { exhaustedUntil: Date.now() + 3_600_000 } } }))
+  f.put(usagePath(f), JSON.stringify({ sources: {}, models: { 'claude-opus-5-6[1m]': { exhaustedUntil: Date.now() + 3_600_000 } } }))
   await f.start()
   await f.spawn({ prompt: '[model: opus] write' }, 'spent')
   await f.step(0, 'spent')
@@ -4204,8 +4204,8 @@ check('without a scheme or env no fallback or Claude chain is implied, but expli
 })
 
 check('without a scheme a spent Claude model still falls to the next chain model', async (_, f) => {
-  f.put(usagePath(f), JSON.stringify({ sources: {}, models: { 'claude-opus-5-5': { exhaustedUntil: Date.now() + 3_600_000 } } }))
-  await f.start({ CODEX_SUBAGENTS_CLAUDE_CHAIN: 'claude-fable-5-2,claude-opus-5-5,claude-sonnet-5-5' })
+  f.put(usagePath(f), JSON.stringify({ sources: {}, models: { 'claude-opus-5-6': { exhaustedUntil: Date.now() + 3_600_000 } } }))
+  await f.start({ CODEX_SUBAGENTS_CLAUDE_CHAIN: 'claude-fable-5-2,claude-opus-5-6,claude-sonnet-5-5' })
   await f.spawn({ prompt: '[model: opus] write' })
   await f.step()
   expect(f.engineSteps.map(step => step.model)).toEqual(['claude-sonnet-5-5'])
@@ -4261,7 +4261,7 @@ check('a local card runs only the models of its own source', async (_, f) => {
   f.put(`${f.root}/.copilot/providers.json`, providersJson(qwen, { id: 'foo', provider: 'remote' }))
   f.put(schemePath(f), JSON.stringify(levelsScheme(f, [
     { id: 'l1', executors: [
-      { id: 'local-claude', agent: 'claude-code', source: 'strata', model: 'local', models: ['local', 'claude-opus-5-5'], tasks: 'read-only' },
+      { id: 'local-claude', agent: 'claude-code', source: 'strata', model: 'local', models: ['local', 'claude-opus-5-6'], tasks: 'read-only' },
       astraCard,
     ] },
     { id: 'l2', executors: [{ id: 'strata-worker', agent: 'copilot', source: 'strata', model: 'qwen4' }] },
@@ -4276,7 +4276,7 @@ check('a local card runs only the models of its own source', async (_, f) => {
   await f.start({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:8796' })
   await f.spawn({ subagentType: 'Explore', prompt: '[model: opus] read' }, 'reader')
   await f.step(0, 'reader')
-  expect(f.engineSteps.map(step => step.model)).not.toContain('claude-opus-5-5')
+  expect(f.engineSteps.map(step => step.model)).not.toContain('claude-opus-5-6')
 })
 
 check('model profiles accept any core model id, merge an alias into its model and reach the lead whole', async ($, f) => {
@@ -4285,9 +4285,9 @@ check('model profiles accept any core model id, merge an alias into its model an
   scheme.rules.selection.models = [
     { model: 'opus', tags: ['сюжет'] },
     { model: 'gpt-6.3-astra', tags, strong: 'а'.repeat(900) + ' конец заметки' },
-    { model: 'claude-opus-5-5', tags: ['диалоги'] },
+    { model: 'claude-opus-5-6', tags: ['диалоги'] },
     { model: 'qwen3:32b', tags: [] },
-    { model: 'claude-opus-5-5[1m]', tags: [] },
+    { model: 'claude-opus-5-6[1m]', tags: [] },
   ] as typeof scheme.rules.selection.models
   f.put(schemePath(f), JSON.stringify(scheme))
   await f.start()
@@ -4295,14 +4295,14 @@ check('model profiles accept any core model id, merge an alias into its model an
   await f.step()
   expect(f.toasts).toEqual([])
   expect(f.calls).toEqual([])
-  expect(f.engineSteps.map(step => step.model)).toEqual(['claude-opus-5-5'])
+  expect(f.engineSteps.map(step => step.model)).toEqual(['claude-opus-5-6'])
 
   scheme.rules.selection.mode = 'lead'
   f.put(schemePath(f), JSON.stringify(scheme))
   await f.start()
   const guide = (await $.prompt.compose(composeFor(['Agent']))).sections.at(-1)?.text ?? ''
   const profiles = JSON.parse(guide.split('\n\n').at(-1)!) as { model: string; tags: string[]; strengths?: string }[]
-  expect(profiles.map(profile => profile.model)).toEqual(['claude-opus-5-5', 'gpt-6.3-astra'])
+  expect(profiles.map(profile => profile.model)).toEqual(['claude-opus-5-6', 'gpt-6.3-astra'])
   expect(profiles[0]!.tags).toEqual(['сюжет', 'диалоги'])
   expect(profiles[1]!.tags).toEqual(tags)
   expect(profiles[1]!.strengths).toContain('конец заметки')
@@ -4407,6 +4407,6 @@ check('a Workflow row counts agents that run in the Claude Code loop', async ($,
   const ui = await mountWorkflowRow($)
   try {
     await f.spawn({ tool_use_id: 'workflow-call', workflow: { runId: 'wf_native', agentIndex: 0 }, prompt: '[model: opus] task' })
-    expect(await ui.label()).toBe('agents: Claude · claude-opus-5-5 ×1')
+    expect(await ui.label()).toBe('agents: Claude · claude-opus-5-6 ×1')
   } finally { await ui.unmount() }
 })

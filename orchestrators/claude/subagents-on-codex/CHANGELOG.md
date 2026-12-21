@@ -2,11 +2,13 @@
 
 ## Unreleased
 
+- Resolve the `opus` alias to `claude-opus-5-6` in routing, model profiles and concurrency limits.
+
 - **Breaking for local autostart:** the mod no longer runs the bundled app helper or `%LOCALAPPDATA%\Programs\llama.cpp\qwen4-server.ps1`. With `subagents.autoStartLocal` (or the legacy `autoStartQwen4`/`autoStartCyberfrost`) set to `true` and Strata on `127.0.0.1:8081`, it runs the user's own `$ORCHESTRATION_HOME/start-local` (`start-local.exe` on Windows) without arguments or a shell, after an ownership and permission check outside Windows. Without the file, an already running service is used.
 - Protect the default `CODEX_HOME` and every source on its ChatGPT account from automatic resets, like `Main`, and re-read the default login just before a reset. Remove the hard-coded `account-2` home fallback.
 - A Codex card with `model: "config"` runs the CLI default without `-m`.
 - **Breaking:** copy the default `AGENTS.md` into account homes only with `CODEX_SUBAGENTS_SYNC_INSTRUCTIONS=1`. By default no home is changed and existing copies stay as they are.
-- **Breaking:** the plugin no longer assumes a fallback harness or a Claude model chain. Configure them in `scheme.json` or through the environment. Set `CODEX_SUBAGENTS_FALLBACK=antigravity,copilot,local,claude` and `CODEX_SUBAGENTS_CLAUDE_CHAIN=claude-fable-5-2,claude-opus-5-5,claude-sonnet-5-5` for the previous behaviour. Explicit `[model: …]` tags still route directly.
+- **Breaking:** the plugin no longer assumes a fallback harness or a Claude model chain. Configure them in `scheme.json` or through the environment. Set `CODEX_SUBAGENTS_FALLBACK=antigravity,copilot,local,claude` and `CODEX_SUBAGENTS_CLAUDE_CHAIN=claude-fable-5-2,claude-opus-5-6,claude-sonnet-5-5` for the previous behaviour. Explicit `[model: …]` tags still route directly.
 - Slot-limit and local start errors are now in English.
 - Point install, issue and security links at `Xopoko/AgentProfiles` and document the move from the standalone `subagents-on-codex` marketplace.
 

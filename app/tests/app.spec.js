@@ -69,11 +69,12 @@ test('the model name opens a picker, and a model another agent runs moves the ca
   await card(page, 'codex-second').locator('.sa-model').click();
   const picker = page.getByTestId('model-picker');
   await picker.getByRole('textbox', { name: 'Найти модель' }).fill('opus');
-  await picker.locator('[data-model="claude-opus-5-5"]').click();
+  await picker.locator('[data-model="claude-opus-5-6"]').click();
   await expect(picker).toHaveCount(0);
+  await expect(card(page, 'codex-second').locator('.sa-model')).toContainText('Opus 5.6');
   await expect(page.getByTestId('toast')).toContainText('субагент переключён на Claude Code · Claude');
   await expect.poll(() => lastSaved(page).then((scheme) => savedCard(scheme, 'codex-second')))
-    .toMatchObject({ agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-5' });
+    .toMatchObject({ agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-6' });
 });
 
 test('a large picker can scroll, jump beyond visible choices by keyboard and find a late model', async ({ page }) => {
@@ -209,12 +210,12 @@ test('picking a model another agent runs moves the card to that agent and accoun
   await inspector.getByRole('button', { name: /^Модель/ }).click();
   const picker = page.getByTestId('model-picker');
   await picker.getByRole('textbox', { name: 'Найти модель' }).fill('opus');
-  await picker.locator('[data-model="claude-opus-5-5"]').click();
+  await picker.locator('[data-model="claude-opus-5-6"]').click();
   await expect(page.getByTestId('executor-retarget-note')).toContainText('Claude Code');
   await expect(inspector.getByRole('combobox', { name: /^Агент/ })).toHaveValue('claude-code');
   await expect(inspector.getByRole('combobox', { name: /^Аккаунт/ })).toHaveValue('anthropic');
   await expect.poll(() => lastSaved(page).then((scheme) => savedCard(scheme, 'codex-second')))
-    .toMatchObject({ agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-5' });
+    .toMatchObject({ agent: 'claude-code', source: 'anthropic', model: 'claude-opus-5-6' });
 });
 
 test('a tag typed in the card panel turns on choosing by tags and is shared by every card of the model', async ({ page }) => {
@@ -257,9 +258,9 @@ test('a new card lands after its model group or last for a new model, and opens'
 
   await page.getByTestId('add-card').click();
   await dialog.getByTestId('account-anthropic').click();
-  await dialog.getByRole('combobox', { name: 'Модель' }).selectOption('claude-opus-5-5');
+  await dialog.getByRole('combobox', { name: 'Модель' }).selectOption('claude-opus-5-6');
   await dialog.getByRole('button', { name: 'Добавить субагента' }).click();
-  const opus = 'claude-code-anthropic-claude-opus-5-5';
+  const opus = 'claude-code-anthropic-claude-opus-5-6';
   await expect.poll(() => shownOrder(page)).toEqual([...withSol, opus]);
   await expect(card(page, opus).locator('.sa-open')).toHaveAttribute('aria-pressed', 'true');
   await expect.poll(() => savedLevels(page)).toEqual(oneCardPerLevel([...withSol, opus]));

@@ -54,7 +54,7 @@ Complete sample, valid JSON. Identifiers and model names are placeholders.
   ],
   "orchestrators": [
     { "id": "claude", "agent": "claude-code", "source": "anthropic",
-      "models": [ { "model": "claude-opus-5-5" }, { "model": "claude-sonnet-5-5" } ] },
+      "models": [ { "model": "claude-opus-5-6" }, { "model": "claude-sonnet-5-5" } ] },
     { "id": "codex", "agent": "codex", "source": "openai-work",
       "models": [ { "model": "gpt-6.2-sol", "effort": "high" } ], "off": true }
   ],
@@ -237,7 +237,7 @@ Fragment of `rules`, valid JSON.
     "fallback": "gpt-6.2-sol",
     "models": [
       { "model": "gpt-6.2-sol", "tags": ["code", "tests"], "strong": "Changes across several files" },
-      { "model": "claude-opus-5-5", "tags": ["design"], "avoid": "Bulk log analysis" }
+      { "model": "claude-opus-5-6", "tags": ["design"], "avoid": "Bulk log analysis" }
     ]
   }
 }
@@ -252,7 +252,7 @@ Fragment of `rules`, valid JSON.
 
 Profile limits. Up to 32 free-form tags of up to 64 characters each, without line breaks, and two notes (`strong`, `avoid`) of up to 2000 characters each. `useNotes: false` keeps only tags. Model ids must be unique within `models`. Order in `models` is priority. `fallback` applies in automatic modes when nothing matches. A profile without an executor stays in the catalog and adds no launches.
 
-- A profile under an alias (`opus`) is the profile of the model it resolves to (`claude-opus-5-5`) in both routers. If both exist, the first sets the position and tags and notes merge.
+- A profile under an alias (`opus`) is the profile of the model it resolves to (`claude-opus-5-6`) in both routers. If both exist, the first sets the position and tags and notes merge.
 - For each model, configured executors are tried in level order. Disabled sources, unsuitable access, unavailable services and known exhausted limits are excluded. Other accounts of the same model are tried before moving to another model.
 - An explicit request through `[model: …]` or `agent_start.model` keeps the model. In Codex a substitute can be allowed with `allow_model_fallback`. If no card offers the model, the plugin warns and selects as for an untagged task.
 
@@ -274,7 +274,7 @@ Sample, valid JSON.
     "openai-work": { "exhaustedUntil": 1797515176000, "lastResetAttempt": { "at": 1796910359755, "outcome": "reset" } }
   },
   "models": {
-    "claude-opus-5-5": { "exhaustedUntil": 1797199046000, "estimated": true },
+    "claude-opus-5-6": { "exhaustedUntil": 1797199046000, "estimated": true },
     "antigravity:gemini": { "exhaustedUntil": 1797199046000 }
   }
 }
