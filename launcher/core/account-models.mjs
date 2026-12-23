@@ -11,8 +11,8 @@ const vendors = new Map([
   ['openai', 'codex'], ['anthropic', 'claude-code'], ['github', 'copilot'], ['google', 'antigravity'],
 ]);
 
-// The CLI owns credentials. Only request account/model metadata, never start a turn.
-async function queryCli(ctx, bin, agent, home) {
+// The CLI owns credentials. Only request account metadata, never start a turn.
+async function queryCli(ctx, bin, agent, { home, claudeUsage = false } = {}) {
   const env = loginEnvironment(ctx, bin, home);
   if (agent === 'antigravity') {
     const res = await ctx.runCommand(bin, ['models'], { env, timeoutMs: TIMEOUT });
@@ -24,6 +24,7 @@ async function queryCli(ctx, bin, agent, home) {
   const options = claude ? ['--print', '--input-format', 'stream-json', '--output-format', 'stream-json',
     '--verbose', '--no-session-persistence', '--strict-mcp-config', '--tools', '', '--setting-sources', 'user']
     : copilot ? ['--headless', '--stdio'] : ['app-server'];
+  if (claudeUsage) options.push('--safe-mode');
   const { command, args } = await prepareSpawnCommand(ctx, bin, options);
   const child = ctx.spawn(command, args, {
     cwd: ctx.home, env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true,
@@ -31,7 +32,7 @@ async function queryCli(ctx, bin, agent, home) {
   let timer;
   try {
     return await new Promise((finish, reject) => {
-      const fail = () => reject(new Error('Model query failed'));
+      const fail = () => reject(new Error('Account query failed'));
       timer = setTimeout(fail, TIMEOUT);
       child.once('close', fail);
       child.on('error', fail);
@@ -48,6 +49,10 @@ async function queryCli(ctx, bin, agent, home) {
         if (claude) {
           if (msg.type !== 'control_response' || msg.response?.request_id !== '1') return;
           const body = msg.response.response;
+          if (claudeUsage) {
+            if (msg.response.subtype !== 'success' || !body?.rate_limits_available) return fail();
+            return finish(body.rate_limits);
+          }
           if (!body?.account?.subscriptionType) return fail();
           return finish(body.models.map((entry) => ({
             id: entry.resolvedModel || entry.value, name: entry.displayName,
@@ -93,7 +98,8 @@ async function queryCli(ctx, bin, agent, home) {
           }
         } catch { fail(); }
       });
-      if (claude) send({ type: 'control_request', request_id: '1', request: { subtype: 'initialize' } });
+      if (claude) send({ type: 'control_request', request_id: '1',
+        request: claudeUsage ? { subtype: 'get_usage', skip_behaviors: true } : { subtype: 'initialize' } });
       else if (copilot) send({ jsonrpc: '2.0', id: 1, method: 'models.list', params: {} });
       else send({ id: 1, method: 'initialize', params: { clientInfo: { name: 'orchestration', version: '1.0.0' } } });
     });
@@ -102,6 +108,10 @@ async function queryCli(ctx, bin, agent, home) {
     child.stdin.end();
     await stopChild(ctx, child);
   }
+}
+
+export function queryClaudeRateLimits(ctx, bin) {
+  return queryCli(ctx, bin, 'claude-code', { claudeUsage: true });
 }
 
 function serverBase(url) {
@@ -160,7 +170,7 @@ export async function accountModels(source, opts = {}) {
     if (!bin) return failure(message('core.modelsProgramMissing', 'Программа для этого аккаунта не установлена.'));
     const home = agent === 'codex' ? source.home || ctx.codexHome : undefined;
     if (home && !(await isDir(home))) return failure(message('core.modelsHomeMissing', 'Папка профиля Codex не найдена.'));
-    const entries = await queryCli(ctx, bin, agent, home);
+    const entries = await queryCli(ctx, bin, agent, { home });
     const models = [];
     for (const { id, name, hidden } of entries) {
       if (hidden || typeof id !== 'string' || !id.trim() || models.some((m) => m.id === id)) continue;

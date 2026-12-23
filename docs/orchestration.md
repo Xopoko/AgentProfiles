@@ -112,6 +112,8 @@ Agent and source compatibility. Both routers enforce it with reason `unsupported
 
 Automatic resets. With `resets: true` the plugin may spend this account's reset credit once every Codex account eligible for the task is exhausted. The bridge never spends reset credits. **The home Codex account is never reset automatically**, whatever the scheme says. Protected sources are the source whose folder is the current `CODEX_HOME` (even if renamed or missing from the list), sources with the legacy name or id `main`, and any other source signed in to the same account (matched by `chatgpt_account_id` in `auth.json`). An account that cannot be identified is also never reset. Validation rejects `resets: true` on a main source, and the window blocks the toggle for protected and unknown accounts.
 
+AgentProfiles requests the shared five-hour and weekly limits directly from Claude Code with `get_usage`. The check works with the plugin disabled and starts no model turn. If the check fails, the window uses the plugin’s `claude-usage.json` with its original measurement time.
+
 ### Personal reserve
 
 `reservePercent` keeps a share of the account for personal work. When the remaining usage is at or below the threshold, new tasks move on with reason `reserve-threshold`. Running tasks continue. Confirmed logins to the same account share the highest of their thresholds.

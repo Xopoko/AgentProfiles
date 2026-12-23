@@ -6,6 +6,9 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
 import { accountModels } from '../core/account-models.mjs';
+import { createContext } from '../core/paths.mjs';
+import { sourceReserve } from '../core/reserve.mjs';
+import { clearStatusCache, refreshReserveSnapshot, status } from '../core/status.mjs';
 
 const SECRETS = ['OPENAI_API_KEY', 'CODEX_API_KEY', 'CODEX_ACCESS_TOKEN', 'GH_TOKEN', 'GITHUB_TOKEN',
   'COPILOT_GITHUB_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL'];
@@ -155,6 +158,78 @@ test('Claude Code and Copilot replies survive being split inside a character', a
   // Without a subscription Claude Code would be billed by key.
   subscriptionType = null;
   assertFailed(await accountModels(anthropic, opts));
+});
+
+test('Claude usage reads the shared week without a plugin or a model turn, including before a protected run', async (t) => {
+  const now = Date.parse('2026-03-01T10:00:00Z');
+  const reset = '2026-03-04T06:00:00Z';
+  const limits = {
+    five_hour: null, seven_day: { utilization: 48, resets_at: reset },
+    model_scoped: [{ display_name: 'Fable', utilization: 3, resets_at: reset }],
+  };
+  const { calls, opts } = await fixture(t, ({ request_id }) => line({
+    type: 'control_response', response: {
+      request_id, subtype: 'success', response: { rate_limits_available: true, rate_limits: limits, session: 'private' },
+    },
+  }));
+  const ctx = createContext({ ...opts, now: () => now, fetch: async () => ({ ok: false }) });
+  const source = { id: 'claude', kind: 'subscription', vendor: 'anthropic', reservePercent: 15 };
+  const scheme = { sources: [source, { ...source, id: 'alias' }] };
+  const snapshot = await refreshReserveSnapshot(ctx, scheme);
+  assert.equal(sourceReserve(source, snapshot, now).remaining, 52);
+  limits.five_hour = { utilization: 90, resets_at: '2026-03-01T12:00:00Z' };
+  const { sources } = await status({ ...ctx, scheme });
+  assert.deepEqual(sources.claude.windows, [
+    { name: '5h', usedPercent: 90, resetsAt: limits.five_hour.resets_at },
+    { name: 'week', usedPercent: 48, resetsAt: reset },
+  ]);
+  assert.equal(sources.claude.problem, undefined);
+  assert.equal(sources.claude.reserve.reason, 'threshold');
+  assert.doesNotMatch(JSON.stringify(sources), /private|Fable/);
+  assert.equal(calls.length, 2);
+  for (const { command, args, env, received, killed } of calls) {
+    assert.equal(command, '/bin/claude');
+    assert.ok(killed && args.includes('--safe-mode') && args.includes('--no-session-persistence'));
+    assert.doesNotMatch(JSON.stringify(env), /private/);
+    assert.deepEqual(received, [{ type: 'control_request', request_id: '1', request: { subtype: 'get_usage', skip_behaviors: true } }]);
+  }
+});
+
+test('Claude polls honor newer measurements, ignore heartbeats and keep stale data marked on refresh failure', async (t) => {
+  let now = Date.now();
+  const { opts, calls } = await fixture(t, ({ request_id }) => line({
+    type: 'control_response', response: calls.length > 1 ? { request_id, subtype: 'error', error: 'private' } : {
+      request_id, subtype: 'success', response: { rate_limits_available: true, rate_limits: {
+        five_hour: { utilization: 100, resets_at: new Date(now - 1000).toISOString() },
+        seven_day: { utilization: 48, resets_at: new Date(now + 86_400_000).toISOString() },
+      } },
+    },
+  }));
+  const ctx = createContext({ ...opts, now: () => now, fetch: async () => ({ ok: false }) });
+  ctx.isCustom = false;
+  t.after(clearStatusCache);
+  const scheme = { sources: [{ id: 'claude', kind: 'subscription', vendor: 'anthropic', reservePercent: 10 }] };
+  const read = async () => (await status({ ...ctx, scheme })).sources.claude;
+  const observedAt = new Date(now - 3_600_000).toISOString();
+  await fs.mkdir(ctx.orchestrationHome);
+  const save = (time, usedPercent) => fs.writeFile(ctx.claudeUsagePath, JSON.stringify({
+    at: new Date(now).toISOString(), observedAt: time, windows: [{ name: 'week', usedPercent }],
+  }));
+  await save(observedAt, 3);
+  assert.equal((await read()).reserve.remaining, 52);
+  now += 15_000;
+  await save(new Date(now).toISOString(), 95);
+  assert.equal((await read()).reserve.reason, 'threshold');
+  assert.equal(calls.length, 1);
+  clearStatusCache();
+  await save(observedAt, 3);
+  now += 180_000;
+  const claude = await read();
+  assert.equal(calls.length, 2);
+  assert.equal(claude.observedAt, observedAt);
+  assert.equal(claude.problem, 'stale');
+  assert.equal(claude.reserve.reason, 'unknown');
+  assert.doesNotMatch(JSON.stringify(claude), /private/);
 });
 
 test('a local server lists its own models, and only for programs that point at it', async (t) => {

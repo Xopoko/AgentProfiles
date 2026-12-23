@@ -4,6 +4,7 @@ import { localStartCommand } from './local-agents.mjs';
 import { reportHeaders, reportRun } from './history.mjs';
 import { binaryLookup, claudeLimitKey, missingAgentIds, SUPPORTED_AGENTS } from './route.mjs';
 import { resolveAgentBinary } from './catalog.mjs';
+import { queryClaudeRateLimits } from './account-models.mjs';
 import {
   HIDDEN_ENV,
   codexProfileEnv,
@@ -485,6 +486,45 @@ async function quotaProbe(ctx, key, fn) {
   });
 }
 
+// Only account-wide limits apply to every Claude model. The same /usage
+// response can include a separate weekly allowance for e.g. Fable.
+async function probeClaudeQuota(ctx, bin) {
+  if (!bin) return null;
+  const result = await quotaProbe(ctx, `anthropic:${ctx.claudeConfigDir}`, async () => {
+    const limits = await queryClaudeRateLimits(ctx, bin).catch(() => null);
+    const windows = [];
+    for (const [name, window] of [['5h', limits?.five_hour], ['week', limits?.seven_day]]) {
+      if (window == null) continue;
+      const { utilization, resets_at: reset } = window;
+      const validReset = reset == null || (typeof reset === 'string' && Number.isFinite(Date.parse(reset)));
+      const usedPercent = validReset && Number.isFinite(utilization) && utilization >= 0 ? clampPct(utilization) : null;
+      windows.push({ name, usedPercent, resetsAt: validReset ? reset ?? null : null });
+    }
+    const ok = windows.some((w) => w.usedPercent != null && (!w.resetsAt || Date.parse(w.resetsAt) > ctx.now()));
+    return { ok, windows };
+  });
+  // A failed probe must never give an old plugin reading a new timestamp.
+  return result.ok ? result : null;
+}
+
+async function claudeStatus(ctx, bin) {
+  const live = await probeClaudeQuota(ctx, bin);
+  const saved = await readJsonFile(ctx.claudeUsagePath);
+  if (!saved || typeof saved !== 'object') {
+    return live ?? { ok: false, problem: 'no-usage-yet', error: message('core.statusNoData', 'нет данных') };
+  }
+  // The plugin can observe a change between polls. Its heartbeat alone
+  // updates "at", so prefer the time of the actual measurement.
+  const observedAt = saved.checkedAt ?? saved.observedAt ?? saved.at;
+  const at = typeof observedAt === 'string' ? Date.parse(observedAt) : observedAt;
+  const now = ctx.now();
+  const windows = Array.isArray(saved.windows) ? saved.windows : [];
+  const current = windows.some((w) => Number.isFinite(w?.usedPercent) && (!w.resetsAt || Date.parse(w.resetsAt) > now));
+  if (live && !(saved.ok !== false && current && at > live.observedAt && at <= now)) return live;
+  const stale = !Number.isFinite(at) || at > now || now - at > 15 * 60_000 || (windows.length && !current);
+  return { ok: saved.ok !== false, ...saved, windows, observedAt, ...(stale && { problem: 'stale' }) };
+}
+
 async function probeGoogleQuota(ctx, agyBin) {
   return quotaProbe(ctx, 'google:agy', async () => {
     if (!agyBin) return { ok: false, problem: 'not-installed', error: message('core.statusAgyMissing', 'agy CLI не найден.') };
@@ -645,7 +685,6 @@ export async function refreshReserveSnapshot(ctx, scheme, { sourceIds, force = f
   for (const account of accounts) {
     const { source, isSharedVendor, identity, identityKnown } = account;
     if (!account.percent || !isSharedVendor || !identityKnown || source.off || (ids && !ids.has(source.id))) continue;
-    if (source.vendor === 'anthropic') continue;
     if (!force) {
       const models = source.vendor === 'google'
         ? activeExecutors.filter((executor) => account.accountSources.includes(executor.source)).map((executor) => executor.model)
@@ -661,16 +700,18 @@ export async function refreshReserveSnapshot(ctx, scheme, { sourceIds, force = f
 
   const selected = [...candidates.values()];
   const probeContext = force ? { ...ctx, bypassCache: true } : ctx;
-  const [codexBin, agyBin] = await Promise.all([
+  const [codexBin, agyBin, claudeBin] = await Promise.all([
     selected.some(({ source }) => source.vendor === 'openai') ? resolveAgentBinary(ctx, 'codex') : null,
     selected.some(({ source }) => source.vendor === 'google') ? resolveAgentBinary(ctx, 'antigravity') : null,
+    selected.some(({ source }) => source.vendor === 'anthropic') ? resolveAgentBinary(ctx, 'claude-code') : null,
   ]);
   const observations = new Map(await Promise.all(
     selected.map(async ({ source, identity }) => {
       const result = source.vendor === 'openai'
         ? await probeOpenAiSource(probeContext, codexBin, sourceHome(ctx, source), now, identity)
         : source.vendor === 'google' ? await probeGoogleQuota(probeContext, agyBin)
-          : await probeCopilotQuota(probeContext);
+          : source.vendor === 'anthropic' ? await probeClaudeQuota(probeContext, claudeBin)
+            : await probeCopilotQuota(probeContext);
       return [source.id, reserveObservation(result)];
     }),
   ));
@@ -733,9 +774,11 @@ export async function status(envOpts = {}) {
   // Resolve binaries needed for probes once
   const needCodex = schemeSources.some((s) => !s.off && s.vendor === 'openai' && s.kind === 'subscription');
   const needAgy = schemeSources.some((s) => !s.off && s.vendor === 'google' && s.kind !== 'api');
-  const [codexBin, agyBin] = await Promise.all([
+  const needClaude = schemeSources.some((s) => !s.off && s.vendor === 'anthropic' && s.kind === 'subscription');
+  const [codexBin, agyBin, claudeBin] = await Promise.all([
     needCodex ? lookup('codex') : Promise.resolve(null),
     needAgy ? lookup('antigravity') : Promise.resolve(null),
+    needClaude ? lookup('claude-code') : null,
   ]);
 
   const [mainAccounts, accounts] = await Promise.all([
@@ -743,6 +786,7 @@ export async function status(envOpts = {}) {
     resolveReserveAccounts(ctx, schemeSources),
   ]);
   const accountInfo = new Map(accounts.map((account) => [account.source.id, account]));
+  const claudeProbe = needClaude ? claudeStatus(ctx, claudeBin) : null;
   // Probe each source in parallel
   const sourceEntries = await Promise.all(
     schemeSources.map(async (src) => {
@@ -780,37 +824,13 @@ export async function status(envOpts = {}) {
         return [src.id, { ...result, exhaustedUntil: exh.exhaustedUntil }];
       }
 
-      if (src.vendor === 'anthropic') {
-        const claudeUsage = await readJsonFile(ctx.claudeUsagePath);
-        const hasLimits = Object.keys(claudeLimits).length > 0;
-        if (claudeUsage && typeof claudeUsage === 'object') {
-          const observedAt = claudeUsage.checkedAt ?? claudeUsage.observedAt ?? claudeUsage.at;
-          const at = typeof observedAt === 'string' ? Date.parse(observedAt) : observedAt;
-          const stale = !Number.isFinite(at) || now - at > 15 * 60_000 ||
-            (Array.isArray(claudeUsage.windows) && claudeUsage.windows.length && claudeUsage.windows.every((w) => Date.parse(w?.resetsAt) <= now));
-          return [
-            src.id,
-            {
-              ok: claudeUsage.ok !== false,
-              ...claudeUsage,
-              windows: Array.isArray(claudeUsage.windows) ? claudeUsage.windows : [],
-              observedAt,
-              ...(stale && { problem: 'stale' }),
-              exhaustedUntil: exh.exhaustedUntil ?? claudeUsage.exhaustedUntil ?? null,
-              ...(hasLimits ? { models: claudeLimits } : {}),
-            },
-          ];
-        }
-        return [
-          src.id,
-          {
-            ok: false,
-            problem: 'no-usage-yet',
-            error: message('core.statusNoData', 'нет данных'),
-            exhaustedUntil: exh.exhaustedUntil,
-            ...(hasLimits ? { models: claudeLimits } : {}),
-          },
-        ];
+      if (src.vendor === 'anthropic' && src.kind === 'subscription') {
+        const usage = await claudeProbe;
+        return [src.id, {
+          ...usage,
+          exhaustedUntil: exh.exhaustedUntil ?? usage.exhaustedUntil ?? null,
+          ...(Object.keys(claudeLimits).length && { models: claudeLimits }),
+        }];
       }
 
       if (src.vendor === 'strata') {
