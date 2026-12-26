@@ -1,6 +1,7 @@
 import { blockedReason, checkWriterScope, effectiveSandbox, readDirectories } from '../core/task-access.mjs';
 import crypto from 'node:crypto';
 import path from 'node:path';
+import { BatchLedger } from '../core/batches.mjs';
 import { reserveAgent, startsLocal, ensureLocal } from '../core/local-agents.mjs';
 import { createContext } from '../core/paths.mjs';
 import { appendMetrics } from '../core/team-metrics.mjs';
@@ -309,6 +310,7 @@ export class AgentManager {
     this.agents = new Map();
     /** @type {Set<() => void>} */
     this.waiters = new Set();
+    this.batches = new BatchLedger(this);
   }
 
   async connect(parent) {
@@ -408,7 +410,7 @@ export class AgentManager {
    *   cwd?: string,
    * }} params
    */
-  async start(params, { signal, callerSandbox, parentThreadId, autoReuse = true, planning = {} } = {}) {
+  async start(params, { signal, callerSandbox, parentThreadId, autoReuse = true, planning = {}, batchRef } = {}) {
     if (!params || typeof params.task !== 'string' || !params.task.trim()) {
       throw new Error('Parameter "task" is required and must be a non-empty string.');
     }
@@ -470,7 +472,7 @@ export class AgentManager {
       const match = matches[0];
       if (matches.length === 1 && match.threadId && !match.resumeError && match.status === 'completed') {
         return this.message({ id: match.id, message: taskText, effort: requestedEffort, phase: params.phase,
-          apple_build: params.apple_build, requireReadOnly: readOnly }, { signal, callerSandbox, parentThreadId });
+          apple_build: params.apple_build, requireReadOnly: readOnly }, { signal, callerSandbox, parentThreadId, batchRef });
       }
     }
     const routingTask = {
@@ -547,6 +549,8 @@ export class AgentManager {
       availableProfiles,
       routingEvents: assignmentEvents(route, startedAt),
       effortTurns: [effortTurn(startedAt, requestedEffort, route, params.phase)],
+      // Saved with the agent before its CLI starts. Proves that this batch job was launched.
+      batchRefs: batchRef && [{ ...batchRef, turn: 1 }],
       queue: [],
       abortController: null,
       turnPromise: null,
@@ -705,7 +709,7 @@ export class AgentManager {
   }
 
   _nextMessage(agent) {
-    const { text, effort, readDirs, appleBuild, phase, callerSandbox } = agent.queue.shift();
+    const { text, effort, readDirs, appleBuild, phase, callerSandbox, batchRef } = agent.queue.shift();
     agent.callerSandbox = callerSandbox;
     if (readDirs !== undefined) agent.readDirs = readDirs;
     agent.appleBuild = appleBuild;
@@ -714,6 +718,7 @@ export class AgentManager {
       agent.route = withTaskEffort(agent.route, effort);
     }
     agent.effortTurns.push(effortTurn(new Date(this.ctx.now()).toISOString(), effort, agent.route, phase, Boolean(agent.threadId)));
+    if (batchRef) (agent.batchRefs ??= []).push({ ...batchRef, turn: agent.effortTurns.length });
     return text;
   }
 
@@ -1093,7 +1098,7 @@ export class AgentManager {
    * Returns immediately.
    */
   async message({ id, message, effort, phase, cwd, read_dirs, apple_build, requireReadOnly = false },
-    { signal, callerSandbox, parentThreadId } = {}) {
+    { signal, callerSandbox, parentThreadId, batchRef } = {}) {
     const agent = this.agents.get(id);
     if (!agent) {
       throw new Error(`Unknown agent id: ${id}`);
@@ -1137,7 +1142,7 @@ export class AgentManager {
     }
     signal?.throwIfAborted();
     if (agent.status === 'running') {
-      agent.queue.push({ text, effort, phase, readDirs, callerSandbox, appleBuild: apple_build === true });
+      agent.queue.push({ text, effort, phase, readDirs, callerSandbox, batchRef, appleBuild: apple_build === true });
       this._notifyWaiters();
       return {
         id: agent.id,
@@ -1165,7 +1170,7 @@ export class AgentManager {
     agent.notice = null;
     agent.activity = 'resuming';
     // Messages queued before a failed turn still run first, in the order they were sent.
-    agent.queue.push({ text, effort, phase, readDirs, callerSandbox, appleBuild: apple_build === true });
+    agent.queue.push({ text, effort, phase, readDirs, callerSandbox, batchRef, appleBuild: apple_build === true });
     await this._startTurn(agent, this._nextMessage(agent), true);
 
     return {

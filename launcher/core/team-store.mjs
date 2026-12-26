@@ -15,7 +15,7 @@ const fields = [
   'id', 'name', 'owner', 'parentThreadId', 'threadId', 'cwd', 'task', 'readOnly', 'sandbox',
   'requestedProfile', 'profile', 'profileMissingFor', 'extended', 'status', 'startedAt', 'updatedAt',
   'finishedAt', 'lastAnswer', 'error', 'files', 'commands', 'checks', 'metrics', 'fallbackReason',
-  'routingSelection', 'routingEvents', 'comparison', 'comparisonV2', 'effortTurns', 'delivered', 'notice', 'ordinal', 'agyTotals',
+  'routingSelection', 'routingEvents', 'comparison', 'comparisonV2', 'effortTurns', 'delivered', 'notice', 'ordinal', 'agyTotals', 'batchRefs',
 ];
 const routeFields = [
   'agent', 'executor', 'source', 'model', 'cliModel', 'effort', 'supportedEfforts',
@@ -90,13 +90,14 @@ function valid(data, id, parent) {
     && Array.isArray(data.effortTurns) && data.effortTurns.every(t => t?.at)
     && Array.isArray(data.routingEvents) && data.routingTask && typeof data.routingTask === 'object'
     && (!data.checks || (Array.isArray(data.checks) && data.checks.every(c => typeof c?.command === 'string')))
-    && (!data.error || typeof data.error === 'string');
+    && (!data.error || typeof data.error === 'string')
+    && (!data.batchRefs || (Array.isArray(data.batchRefs) && data.batchRefs.every(r => typeof r?.batch === 'string')));
 }
 
 // Bounded so a large team does not exhaust file descriptors on reconnect.
 const RESTORE_READS = 32;
 
-function alive(pid) {
+export function alive(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
@@ -124,25 +125,25 @@ export class TeamStore {
     this.revisions = new Map();
   }
 
-  async restore(scheme) {
+  // Read records concurrently but return them in name order: the result,
+  // including ties of a later stable sort, never depends on I/O timing.
+  async records() {
     const files = await fs.readdir(this.dir).catch(err => {
       if (err.code === 'ENOENT') return [];
       throw err;
     });
-    // Read records concurrently but bind them in name order: the result,
-    // including ties of the stable sort below, never depends on I/O timing.
     const names = files.filter(f => /^[\da-f]{8}\.json$/.test(f)).sort();
-    const [note, records] = await Promise.all([
-      readJsonFile(path.join(this.dir, 'checkpoint.json')),
-      mapLimit(names, RESTORE_READS, file => readJsonFile(path.join(this.dir, file))),
-    ]);
+    const records = await mapLimit(names, RESTORE_READS, file => readJsonFile(path.join(this.dir, file)));
+    return records.filter((data, i) => valid(data, names[i].slice(0, 8), this.parent));
+  }
+
+  async restore(scheme) {
+    const [note, records] = await Promise.all([readJsonFile(path.join(this.dir, 'checkpoint.json')), this.records()]);
     const checkpoint = note?.version === 1 && note.parent === this.parent && typeof note.text === 'string'
       ? note.text.slice(0, 480) : undefined;
     const agents = [];
     const shared = new Map();
-    for (const [i, file] of names.entries()) {
-      const data = records[i];
-      if (!valid(data, file.slice(0, 8), this.parent)) continue;
+    for (const data of records) {
       this.revisions.set(data.id, data.revision);
       const agent = {
         ...pick(data, fields), route: pick(data.route, routeFields),

@@ -14,6 +14,7 @@ export const listProperties = () => ({
   full: { type: 'boolean', description: 'Include executor, thread ID, timing and report path for the selected page.' },
   revision: { type: 'boolean', description: 'Return a revision for later since_revision calls.' },
   since_revision: { type: 'string', minLength: 1, maxLength: 80, description: 'Return only rows changed since this revision of the same query, plus removed_ids.' },
+  batch: { type: 'string', minLength: 1, description: 'Status of each job in this batch: agent ID, CLI session, or why it did not start. Combine only with full.' },
   checkpoint_only: { type: 'boolean', description: 'Return the team checkpoint and current guidance without rows.' },
 });
 

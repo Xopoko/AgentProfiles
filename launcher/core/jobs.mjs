@@ -36,6 +36,10 @@ export function describeJobs(tool, scheme) {
   delete schema.required;
   schema.properties.wait_sec ??= { type: 'number', minimum: 0, maximum: 3000 };
   schema.properties.wait_sec.description = `Wait inline. Jobs default to ${defaultJobWait}s, 0 returns IDs.`;
+  schema.properties.retry_batch = { type: 'string', minLength: 1,
+    description: 'batch.id. Launch only its jobs that never started because of a limit or interruption. Add only cwd, wait_sec, slot_wait_sec or checkpoint.' };
+  schema.properties.slot_wait_sec = { type: 'number', minimum: 0, maximum: 3000,
+    description: 'Batches only. Keep this call open up to N seconds to start limit-refused jobs as slots free up. Counts toward wait_sec. Default 0.' };
   tool.description += ' Use task + effort or jobs.';
 }
 

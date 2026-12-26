@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { writeFileAtomic } from './paths.mjs';
+import { readJsonFile, writeFileAtomic } from './paths.mjs';
 import { withLock } from './scheme.mjs';
 import { localStartEnabled, MAX_PARALLEL, parallelLimit } from './parallel.mjs';
 
@@ -61,6 +61,7 @@ async function flushLeases(file, batch) {
           const pool = key === null ? 'локальных субагентов' : 'субагентов ' + key;
           job.error = new Error(`Достигнут лимит ${pool} в настройках AgentProfiles (${limit}). Сейчас занято ${count}. Дождитесь завершения одной задачи и повторите запрос.`);
           job.error.code = 'AGENT_LIMIT';
+          job.error.pool = key;
           continue;
         }
       }
@@ -88,6 +89,15 @@ async function drain(file, queue) {
     }
   }
   pending.delete(file);
+}
+
+// A hint for callers waiting on a limit. Only reserveAgent grants a slot.
+export async function freeSlots(ctx, key, subagents) {
+  const file = path.join(ctx.orchestrationHome, key === null ? 'local-agents.json' : 'model-agents.json');
+  const prefix = key === null ? '' : encodeURIComponent(key) + ':';
+  const now = ctx.now();
+  const taken = Object.entries(await readJsonFile(file) ?? {}).filter(([id, expiry]) => id.startsWith(prefix) && expiry > now);
+  return parallelLimit(subagents, key) - taken.length;
 }
 
 // Shared with the Claude Code mod. Keep the existing local file for older

@@ -6,6 +6,7 @@ import { compactResult, economyTools, trimRunning } from './core/economy.mjs';
 import { guidanceUpdates } from './core/guidance-updates.mjs';
 import { deliveredTurn, feedbackEnabled, feedbackTool, requestFeedback, saveFeedback } from './core/feedback.mjs';
 import { listDelta, listProperties, validateWaitIds } from './core/agent-list.mjs';
+import { MAX_SLOT_WAIT } from './core/batches.mjs';
 import { MAX_PARALLEL } from './core/parallel.mjs';
 import { defaultJobWait, describeJobs, parseJobs, PHASES } from './core/jobs.mjs';
 import { AgentManager } from './runners/index.mjs';
@@ -280,24 +281,38 @@ function codexTurn(meta) {
 // permissions and the shared model limit before receiving an id.
 async function delegate(manager, name, params, context) {
   const { signal } = context;
-  const { checkpoint, ...args } = params;
+  const { checkpoint, slot_wait_sec: slotWait, ...args } = params;
   if (checkpoint !== undefined && (typeof checkpoint !== 'string' || checkpoint.length > 480)) {
     throw new Error('checkpoint must be a short team note (up to 480 characters).');
   }
   if (args.phase !== undefined && !PHASES.includes(args.phase)) throw new Error('Unknown work phase.');
   const reader = name === 'agent_read';
-  const { parts, jobs } = args;
-  const wait = args.wait_sec === undefined && jobs !== undefined ? defaultJobWait : args.wait_sec;
+  const { parts, jobs, retry_batch: retry } = args;
+  const wait = args.wait_sec === undefined && (jobs !== undefined || retry !== undefined) ? defaultJobWait : args.wait_sec;
   if (wait !== undefined && (!Number.isFinite(wait) || wait < 0 || wait > 3000)) {
     throw new Error('wait_sec must be between 0 and 3000.');
   }
-  const resume = (task) => manager.message({
+  if (slotWait !== undefined) {
+    if (!Number.isFinite(slotWait) || slotWait < 0 || slotWait > MAX_SLOT_WAIT) {
+      throw new Error(`slot_wait_sec must be between 0 and ${MAX_SLOT_WAIT}.`);
+    }
+    if (jobs === undefined && parts === undefined && retry === undefined) throw new Error('Use slot_wait_sec only with jobs, parts or retry_batch.');
+  }
+  const startedAt = Date.now();
+  const resume = (task, { cwd, requireReadOnly, batchRef }) => manager.message({
     id: task.id, effort: task.effort, phase: task.phase, read_dirs: task.read_dirs, apple_build: task.apple_build,
-    message: name === 'agent_message' ? task.message : task.task, requireReadOnly: reader, cwd: args.cwd,
-  }, context);
+    message: name === 'agent_message' ? task.message : task.task, requireReadOnly, cwd,
+  }, { ...context, batchRef });
   let batch;
+  let run;
   let launches;
-  if (jobs !== undefined) {
+  if (retry !== undefined) {
+    if (name === 'agent_message' || Object.keys(args).some(k => !['retry_batch', 'cwd', 'wait_sec'].includes(k))) {
+      throw new Error('Use retry_batch only with cwd, wait_sec, slot_wait_sec and checkpoint.');
+    }
+    if (args.cwd !== undefined && (typeof args.cwd !== 'string' || !args.cwd.trim())) throw new Error('Invalid cwd.');
+    run = await manager.batches.claim(retry, { tool: name, cwd: args.cwd && path.resolve(manager.defaultCwd, args.cwd.trim()) });
+  } else if (jobs !== undefined) {
     batch = parseJobs(name, args);
   } else {
     if (!EFFORT_LEVELS.includes(args.effort)) {
@@ -314,7 +329,7 @@ async function delegate(manager, name, params, context) {
         'alternative_models', 'selection_reason', 'allow_model_fallback'].some(key => args[key] !== undefined)) {
         throw new Error('A follow-up keeps its session settings. Omit routing, name and access overrides with id.');
       }
-      launches = [await resume(args)];
+      launches = [await resume(args, { cwd: args.cwd, requireReadOnly: reader })];
     } else {
       const task = reader ? { ...args, read_only: true } : args;
       if (parts === undefined) {
@@ -333,27 +348,33 @@ async function delegate(manager, name, params, context) {
     // Never collapse independent jobs onto a single conversation. An explicit
     // id also reserves that owner even if a sibling happens to share its name.
     const named = batch.map(task => task.name?.trim() || manager.agents.get(task.id)?.owner);
-    const planning = context.planning ?? {};
-    launches = await Promise.all(batch.map(async task => {
-      try {
-        if (task.id) return await resume(task);
-        const autoReuse = parts === undefined && named.filter(n => n === task.name?.trim()).length === 1;
-        return await manager.start(task, { ...context, autoReuse, planning });
-      } catch (error) {
-        return { status: 'failed', error: error.message };
-      }
-    }));
+    const sharedCwd = typeof args.cwd === 'string' && Boolean(args.cwd.trim());
+    run = await manager.batches.create({
+      tool: name, sharedCwd, cwd: path.resolve(manager.defaultCwd, sharedCwd ? args.cwd.trim() : '.'),
+      jobs: batch.map(({ cwd, parts: _, wait_sec, ...job }) => ({
+        job, autoReuse: parts === undefined && named.filter(n => n === job.name?.trim()).length === 1,
+      })),
+    });
+  }
+  if (run) {
+    launches = await manager.batches.launch(run, ({ job, autoReuse }, planning, batchRef) => job.id
+      ? resume(job, { cwd: run.sharedCwd ? run.cwd : undefined, requireReadOnly: run.tool === 'agent_read', batchRef })
+      : manager.start({ ...job, cwd: run.cwd }, { ...context, autoReuse, planning, batchRef }),
+    { slotWaitMs: (slotWait ?? 0) * 1000, signal, planning: context.planning });
   }
 
   const ids = launches.map(a => a.id).filter(Boolean);
   if (ids.length && checkpoint !== undefined) await manager.setCheckpoint(checkpoint.trim());
+  const receipt = async () => ({ batch: await manager.batches.receipt(run, retry !== undefined) });
   if (wait && ids.length) {
-    const waited = await manager.wait({ ids, timeout_sec: wait, signal, onDelivery: context.onDelivery });
-    if (!batch) return waited.agents[0];
+    // One budget for both waits keeps the call within the client's tool timeout.
+    const left = slotWait ? Math.max(0, wait - (Date.now() - startedAt) / 1000) : wait;
+    const waited = await manager.wait({ ids, timeout_sec: left, signal, onDelivery: context.onDelivery });
+    if (!run) return waited.agents[0];
     const byId = new Map(waited.agents.map(a => [a.id, a]));
-    return { ...waited, agents: launches.map(a => byId.get(a.id) ?? a) };
+    return { ...waited, ...await receipt(), agents: launches.map(a => byId.get(a.id) ?? a) };
   }
-  return batch ? { agents: launches } : launches[0];
+  return run ? { agents: launches, ...await receipt() } : launches[0];
 }
 
 function okToolResult(payload) {
@@ -630,10 +651,15 @@ export function createMcpServer(opts = {}) {
           }
           if (toolName === 'agent_list') {
             if (args.checkpoint_only === true) {
-              await reply({ checkpoint: manager.checkpoint ?? null });
+              await reply({ checkpoint: manager.checkpoint ?? null, ...await manager.batches.open() });
               return;
             }
-            const page = manager.list(args);
+            if (args.batch !== undefined) {
+              if (Object.keys(args).some(k => !['batch', 'full'].includes(k))) throw new Error('Combine batch only with full.');
+              await reply(await manager.batches.status(args.batch, args));
+              return;
+            }
+            const page = { ...manager.list(args), ...(args.context === true && await manager.batches.open()) };
             const detailed = args.full === true || args.context === true;
             await reply(listDelta(manager, args, detailed ? page : compactResult(page, { list: true })));
             return;
