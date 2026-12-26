@@ -148,6 +148,16 @@ Codex uses a single launch tool, `agent_start`, only when every active card has 
 
 Open **Settings → Routing → Token savings**. Codex gets short reports and can send several tasks with shared instructions in one call. It can continue the same session for follow-ups. A writing Claude Code subagent gets six core tools by default. The Primary Agent can still ask for a full report or the full tool set.
 
+## Watch and replay sessions
+
+Open **Sessions** to browse local Codex and Claude Code logs, including archived Codex sessions. Search the loaded list by title, project, model or thread ID. **Show older sessions** extends the list. You can also use the radio icon beside a running task or follow the links in **History** to the worker or the lead when the report includes a thread ID.
+
+**Follow live** checks the selected log every 1.5 seconds while the window is visible. Recent logs and running tasks start in this mode. You see a call as soon as the program logs it, which can be after the command finishes. Select a step to stop following. Press Play to replay from that step, or from the beginning if you're on the last step. The speed is in steps per second.
+
+Each step adds a segment. Changing action category turns the path clockwise. The circle marks the start and the square marks the selected step. Click a segment again to see an earlier pass. Select a category to highlight it, or zoom in and drag to explore the path. Command categories are approximate. Line numbers appear only when the logged output can be mapped to source lines.
+
+The viewer reads local logs and never executes recorded commands. It displays the latest 2,500 actions per log file. Split threads appear as separate files. An **Excerpt** label flags partial logs or shortened output. Session titles, paths and command output can contain private information. Check them before sharing a screenshot.
+
 ## Review history
 
 **History** shows runs for 7 or 30 days by day, model and project. Above the chart you see the run count, completion rate, median duration, fallbacks and limit resets. Use the arrows to change the period and move across chart days. The legend shows the breakdown for the selected day.

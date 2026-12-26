@@ -22,6 +22,7 @@ import { useHistoryPages } from './hooks/useHistoryPages.js';
 
 const AccountsView = lazy(() => import('./components/AccountsView.jsx'));
 const HistoryView = lazy(() => import('./components/HistoryView.jsx'));
+const SessionsView = lazy(() => import('./components/sessions/SessionsView.jsx'));
 const ModelDialog = lazy(() => import('./components/ModelDialog.jsx'));
 const SourceDialog = lazy(() => import('./components/SourceDialog.jsx'));
 
@@ -41,8 +42,9 @@ const baseName = (file) => String(file || '').split(/[\\/]/).pop();
 // The core starts its message with the same words the toast already says.
 const applyReason = (text) => String(text || '').replace(/^Схема сохранена, но настройки агентов не применены:\s*/, '');
 
-// Older views still ask for their own sections; all of them now live in three.
+// Older views still ask for their own sections.
 const VIEW_OF = {
+  sessions: 'sessions',
   graph: 'subagents', models: 'subagents', scheme: 'subagents', subagents: 'subagents', executor: 'subagents',
   sources: 'accounts', agents: 'accounts', accounts: 'accounts',
   runs: 'history', stats: 'history', monitoring: 'history', history: 'history',
@@ -136,6 +138,8 @@ export default function App() {
   const [selected, setSelected] = useState(null);
   const [settings, setSettings] = useState(null);
   const [runId, setRunId] = useState(null);
+  const [sessionTarget, setSessionTarget] = useState(null);
+  const sessionsRef = useRef(null);
   const [dialog, setDialog] = useState(null);
   const [loading, setLoading] = useState(true);
   const [bootError, setBootError] = useState(null);
@@ -450,16 +454,18 @@ export default function App() {
     refreshingRef.current = true;
     setRefreshing(true);
     announce(t('app.refreshingData'));
-    const [settingsOk, snapshot, catalogOk, historyOk, eventsOk] = await Promise.all([
+    const [settingsOk, snapshot, catalogOk, historyOk, eventsOk, sessionsOk] = await Promise.all([
       refreshScheme(), refreshStatus(true), refreshCatalog(true),
       view === 'history' ? loadHistory(statsDays) : Promise.resolve(true),
       loadHistory(1, { updateEvents: true }),
+      sessionsRef.current?.refresh() ?? Promise.resolve(true),
     ].map((read) => read.catch(() => false)));
     const failed = [];
     if (!settingsOk) failed.push(t('app.settingsPart'));
     if (!catalogOk) failed.push(t('app.catalogPart'));
     if (!historyOk) failed.push(t('app.historyPart'));
     if (!eventsOk) failed.push(t('app.eventsPart'));
+    if (!sessionsOk) failed.push(t('sessions.title'));
     if (!snapshot) failed.push(t('app.statusPart'));
     if (snapshot) {
       for (const source of schemeRef.current.sources) {
@@ -774,6 +780,7 @@ export default function App() {
       return;
     }
     setView(next);
+    if (next === 'sessions' && view !== next) setSessionTarget(id ?? null);
     if (next === 'history') setRunId(id ?? null);
     if (target === 'executor' && id) setSelected({ type: 'executor', id });
     if (target === 'models' && id) {
@@ -1040,11 +1047,16 @@ export default function App() {
                   onMutate={mutateScheme}
                   onAddCard={readOnly ? null : () => setDialog({ kind: 'model' })}
                   onOpenRun={(id) => navigate('history', id)}
+                  onOpenSession={(target) => navigate('sessions', target)}
                   onOpenAccount={(id) => navigate('accounts', id)}
                   onDuplicateExecutor={duplicateExecutor}
                   onDeleteExecutor={deleteExecutor}
                   onDeleteSource={deleteSource}
                 />
+              ) : view === 'sessions' ? (
+                <Suspense fallback={<div className="state-center" role="status">{t('runs.loading')}</div>}>
+                  <SessionsView ref={sessionsRef} target={sessionTarget} running={status.running} visible={visible} />
+                </Suspense>
               ) : (
                 <Suspense fallback={<div className="state-center" role="status">{t('history.loading')}</div>}>
                   <HistoryView

@@ -15,6 +15,7 @@ export {
   resolveAgentBinary,
 } from './catalog.mjs';
 export { createAnalyticsReader } from './analytics.mjs';
+export { createSessionReader } from './session-reader.mjs';
 export { activity, createHistoryReader, history, parseReportHeader } from './history.mjs';
 export { accountModels } from './account-models.mjs';
 export { loginProvider } from './login.mjs';

@@ -1,11 +1,12 @@
 import { t, navigationKey } from '../i18n/index.js';
 import React, { useRef } from 'react';
-import { Check, History, ListOrdered, Redo2, RotateCw, Settings2, Undo2 } from 'lucide-react';
+import { Check, History, ListOrdered, Redo2, RotateCw, Route, Settings2, Undo2 } from 'lucide-react';
 import './TopBar.css';
 
 const VIEWS = [
   { id: 'subagents', get label() { return t('app.subagents'); }, Icon: ListOrdered },
   { id: 'history', get label() { return t('app.history'); }, Icon: History },
+  { id: 'sessions', get label() { return t('sessions.title'); }, Icon: Route },
 ];
 
 // What the window did with the settings file. Errors are announced where they

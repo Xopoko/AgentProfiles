@@ -55,11 +55,18 @@ let statusTimer = null;
 let statusInFlight = null;
 let lastStatus = null;
 let lastStatusAt = 0;
+let sessionReader;
 let schemeWatcher = null;
 let watchDebounce = null;
 let selfWriteUntil = 0;
 let savesInFlight = 0;
 let windowEtag = null;
+
+function closeSessions() {
+  const reader = sessionReader;
+  sessionReader = null;
+  return reader?.close();
+}
 
 const chrome = () => (nativeTheme.shouldUseDarkColors ? CHROME.dark : CHROME.light);
 const orchestrationHome = () => process.env.ORCHESTRATION_HOME || path.join(os.homedir(), '.orchestration');
@@ -470,6 +477,14 @@ function registerIpc() {
     return readHistory(query);
   });
 
+  handle('sessions:list', async (query) => {
+    const mod = await ensureCore();
+    sessionReader ??= mod.createSessionReader();
+    return sessionReader.list(query);
+  });
+  handle('sessions:read', (id, cursor) => sessionReader?.read(id, cursor) ?? null);
+  handle('sessions:close', closeSessions);
+
   let readAnalytics;
   handle('analytics', async (includeLogs) => {
     const mod = await ensureCore();
@@ -502,8 +517,12 @@ function createWindow() {
   });
 
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  win.webContents.on('render-process-gone', () => activeLogin?.abort());
-  win.webContents.on('did-start-loading', () => activeLogin?.abort());
+  function resetPage() {
+    activeLogin?.abort();
+    closeSessions();
+  }
+  win.webContents.on('render-process-gone', resetPage);
+  win.webContents.on('did-start-loading', resetPage);
   win.webContents.on('will-navigate', (event, url) => {
     if (!isAllowedUrl(url)) event.preventDefault();
   });
@@ -558,6 +577,7 @@ function createWindow() {
   });
 
   win.on('closed', () => {
+    closeSessions();
     stopStatusPolling();
     stopSchemeWatcher();
     win = null;

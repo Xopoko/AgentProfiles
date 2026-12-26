@@ -24,6 +24,7 @@ Choose which model and account handle each coding task. While you work in Codex 
 - **Decide how to pick a model.** Run in queue order, match tasks to tags, let the primary agent weigh past results, or ask a local Strata model to choose.
 - **Reserve quota for later.** Set account reserves and concurrency limits. Inspect the next eligible worker before delegating.
 - **Trace a decision.** Open **History** to see which model ran, what it returned, and why a task switched accounts.
+- **Watch a session.** Follow Codex and Claude Code tool calls live or [replay a local session](app/README.md#watch-and-replay-sessions) to inspect commands, file reads and edits.
 
 ## Quick start
 

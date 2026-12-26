@@ -625,7 +625,10 @@
 
 .sa-rail-section h2 { margin-bottom: 10px; font-size: 17px; }
 
-.sa-running li button {
+.sa-live-list li { display: flex; align-items: center; gap: 8px; }
+.sa-live-list li .sa-watch { color: var(--accent); flex: none; }
+.sa-running li button:not(.sa-watch) {
+  min-width: 0;
   display: grid;
   grid-template-columns: 24px minmax(0, 1fr) auto;
   align-items: center;

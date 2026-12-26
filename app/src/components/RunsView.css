@@ -448,3 +448,6 @@
   .ap-run-table col:nth-child(2) { width: 23%; }
   .ap-run-table col:nth-child(3), .ap-run-table col:nth-child(5) { width: 17%; }
 }
+
+.ap-run-sessions { display: flex; flex-wrap: wrap; margin-inline-start: -8px; }
+.ap-run-sessions .ap-link { white-space: normal; text-align: start; }

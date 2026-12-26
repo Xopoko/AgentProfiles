@@ -15,6 +15,7 @@ import { locale, t } from '../i18n/index.js';
 import { isIssue } from '../../../launcher/core/run-search.mjs';
 import { useElapsedClock } from '../hooks/usePageVisible.js';
 import { useRunSearch } from '../hooks/useRunSearch.js';
+import { sessionForRun } from '../domain/sessions.js';
 import { findShortcut, SearchField } from './SearchField.jsx';
 import './RunsView.css';
 
@@ -500,6 +501,8 @@ function RunDetails({ runs, run, teams, onPick, onNavigate, onClose, names, cata
   const tags = choiceTags(selection);
   const hasSelection = mode || selection?.reason || tags.length > 0;
   const ScopeIcon = run.readOnly ? Eye : run.fullAccess ? ShieldAlert : PencilLine;
+  const session = sessionForRun(run);
+  const parent = sessionForRun(run, true);
   const summary = typeof run.summary === 'string' ? run.summary.trim() : '';
   const error = typeof run.error === 'string' ? run.error.trim() : '';
 
@@ -538,6 +541,16 @@ function RunDetails({ runs, run, teams, onPick, onNavigate, onClose, names, cata
           </div>
           <h3>{run.task || t('runs.untitled')}</h3>
           <RunId key={run.id} id={run.id} />
+          {window.api?.sessions && (session || parent) && (
+            <div className="ap-run-sessions">
+              {session && <button className="ap-link" onClick={() => onNavigate('sessions', session)}>
+                <Activity size={15} />{t('sessions.open')}
+              </button>}
+              {parent && <button className="ap-link" onClick={() => onNavigate('sessions', parent)}>
+                <ArrowUpRight size={15} />{t('sessions.parent')}
+              </button>}
+            </div>
+          )}
           {typeof run.readOnly === 'boolean' && (
             <div className="ap-row ap-run-access">
               <ScopeIcon size={16} />

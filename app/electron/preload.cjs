@@ -31,6 +31,11 @@ contextBridge.exposeInMainWorld(
     updateAgent: (agentId) => ipcRenderer.invoke('orch:agent:update', agentId),
     status: (opts) => ipcRenderer.invoke('orch:status', opts),
     activity: () => ipcRenderer.invoke('orch:activity'),
+    sessions: Object.freeze({
+      list: ({ limit, offset, provider, threadId } = {}) => ipcRenderer.invoke('orch:sessions:list', { limit, offset, provider, threadId }),
+      read: (id, cursor) => ipcRenderer.invoke('orch:sessions:read', id, cursor),
+      close: () => ipcRenderer.invoke('orch:sessions:close'),
+    }),
     analytics: (includeLogs = false) => ipcRenderer.invoke('orch:analytics', includeLogs === true),
     // Days alone, or a page of runs: { days, offset, limit }.
     history: (opts) => ipcRenderer.invoke(

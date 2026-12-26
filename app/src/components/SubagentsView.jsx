@@ -3,9 +3,10 @@ import { runMatcher, termMatcher } from '../../../launcher/core/run-search.mjs';
 import React, { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle, ArrowRightLeft, Check, ChevronDown, ChevronRight, ChevronUp, Cpu, GripVertical, ListOrdered,
-  Pencil, Plus, RotateCcw, Search, ShieldAlert, Sparkles, Tags, UsersRound, X,
+  Pencil, Plus, Radio, RotateCcw, Search, ShieldAlert, Sparkles, Tags, UsersRound, X,
 } from 'lucide-react';
 import { cardAccess } from '../domain/access.js';
+import { sessionForRun } from '../domain/sessions.js';
 import { TASK_SCOPES, agentLabel, effortName, liveModelLabel, modelLabel, sameModel } from '../domain/catalog.js';
 import { executorStatus } from '../domain/executorStatus.js';
 import { formatElapsed, formatShortDateTime, formatTimeHM } from '../domain/format.js';
@@ -496,7 +497,7 @@ function RecentChoices({ runs, catalog, onOpenRun }) {
 
 const RUNNING_PREVIEW = 6;
 
-function RunningList({ runs, catalog, nowMs, sources, pending, error, onOpenRun }) {
+function RunningList({ runs, catalog, nowMs, sources, pending, error, onOpenRun, onOpenSession }) {
   const inputRef = useRef(null);
   const [query, setQuery] = useState('');
   const [expanded, setExpanded] = useState(false);
@@ -527,6 +528,7 @@ function RunningList({ runs, catalog, nowMs, sources, pending, error, onOpenRun 
         <ul className="sa-running sa-live-list" data-testid="running-list">
           {shown.map((run) => {
             const quiet = quietMark(run);
+            const session = window.api?.sessions && sessionForRun(run);
             return (
               <li key={run.id}>
                 <button type="button" onClick={() => onOpenRun(run.id)}>
@@ -541,6 +543,12 @@ function RunningList({ runs, catalog, nowMs, sources, pending, error, onOpenRun 
                     <bdi title={run.id}>{run.id}</bdi>
                   </span>
                 </button>
+                {session && (
+                  <button type="button" className="icon-btn sa-watch" title={t('sessions.open')}
+                    aria-label={t('sessions.open') + ' · ' + run.id} onClick={() => onOpenSession(session)}>
+                    <Radio size={17} />
+                  </button>
+                )}
               </li>
             );
           })}
@@ -600,7 +608,7 @@ function EventList({ events, executors, sources, catalog }) {
 
 export function SubagentsView({
   scheme, catalog, status, statusPending, statusError, statusStale, routePreview, previousPreview, nowMs, runs, events, problems, selected,
-  accountsPanel, onSelect, onMutate, onAddCard, onOpenRun, onOpenAccount, onDuplicateExecutor, onDeleteExecutor, onDeleteSource,
+  accountsPanel, onSelect, onMutate, onAddCard, onOpenRun, onOpenSession, onOpenAccount, onDuplicateExecutor, onDeleteExecutor, onDeleteSource,
 }) {
   const rootRef = useRef(null);
   const [picker, setPicker] = useState(null);
@@ -962,6 +970,7 @@ export function SubagentsView({
               pending={statusPending}
               error={statusError}
               onOpenRun={onOpenRun}
+              onOpenSession={onOpenSession}
             />
             {(mode === 'lead' || mode === 'smart') && <RecentChoices runs={runs || []} catalog={catalog} onOpenRun={onOpenRun} />}
             <EventList events={events || []} executors={executorsById} sources={sources} catalog={catalog} />
